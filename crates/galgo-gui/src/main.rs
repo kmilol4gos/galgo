@@ -4136,6 +4136,21 @@ fn view(app: &App) -> Element<'_, Message> {
     if app.settings.is_some() {
         return chrome::floating(base, chrome::settings_panel(app), 820.0, Message::CloseSettings);
     }
+    // Diálogos de proyecto: cerrar (con paneles vivos), nombre de un proyecto nuevo y papel de un panel. Mientras están
+    // abiertos, las teclas van a ellos (ver el manejo de teclado) y no al terminal.
+    if let Some(key) = app.cerrar_proyecto.as_deref() {
+        return chrome::floating(base, chrome::cerrar_proyecto_panel(app, key), 420.0, Message::CancelCloseWorkspace);
+    }
+    if let Some(nombre) = app.nombre_proyecto.as_deref() {
+        let panel = chrome::campo_dialogo("Nuevo proyecto", "Nombre del proyecto", nombre, "Enter crea");
+        return chrome::floating(base, panel, 380.0, Message::CancelarNombreProyecto);
+    }
+    if let Some((id, papel)) = app.papel_en_edicion.as_ref() {
+        let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+        let etiqueta = format!("Papel de «{nombre}» (lo que se muestra antes del agente)");
+        let panel = chrome::campo_dialogo("Renombrar", &etiqueta, papel, "Enter guarda");
+        return chrome::floating(base, panel, 380.0, Message::CancelarPapel);
+    }
     match body_mode(app) {
         Body::Palette => chrome::floating(base, chrome::palette_panel(app), 600.0, Message::ClosePalette),
         Body::Launcher => chrome::floating(base, chrome::launcher_panel(app), 440.0, Message::CloseLauncher),

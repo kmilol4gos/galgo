@@ -340,23 +340,35 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
     mouse_area(b).on_middle_press(Message::CloseTabIn(key.to_string(), i)).into()
 }
 
-/// «+ Proyecto», siempre visible en la barra. Con el campo abierto, muestra el nombre que se escribe y cómo seguir.
-fn proyecto_control(app: &App) -> Element<'_, Message> {
-    if let Some((id, papel)) = app.papel_en_edicion.as_ref() {
-        let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
-        return container(text(format!("Papel de {nombre}: {papel}▏    Enter guarda · Esc cancela")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT))
-            .padding([0, 10])
-            .into();
-    }
-    if let Some(nombre) = app.nombre_proyecto.as_deref() {
-        return container(text(format!("Nombre del proyecto: {nombre}▏    Enter crea · Esc cancela")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT))
-            .padding([0, 10])
-            .into();
-    }
+/// «+ Proyecto», siempre visible en la barra. Escribir el nombre ocurre en un diálogo centrado (`campo_dialogo`).
+fn proyecto_control(_app: &App) -> Element<'_, Message> {
     let boton = theme::btn(text("+ Proyecto").size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT))
         .padding([4, 10])
         .on_press(Message::AbrirNuevoProyecto);
     tooltip(boton, container(text("Nuevo proyecto  ⌘⇧N").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Bottom).into()
+}
+
+/// Diálogo sencillo para escribir un texto: título, campo y «Enter crea · Esc cancela». El cursor es una barra dibujada
+/// (no un carácter de fuente), así no se rompe con ninguna tipografía.
+pub fn campo_dialogo<'a>(titulo: &str, etiqueta: &str, texto: &str, accion: &str) -> Element<'a, Message> {
+    let cursor = container(Space::new(Length::Fixed(2.0), Length::Fixed(16.0))).style(theme::surface(theme::ACCENT));
+    let campo = container(row![text(texto.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::TEXT), cursor].spacing(1).align_y(Alignment::Center))
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(iced::Background::Color(theme::BG)),
+            border: iced::Border { color: theme::BORDER, width: 1.0, radius: theme::RADIUS.into() },
+            ..Default::default()
+        });
+    let panel = column![
+        text(titulo.to_string()).size(theme::TITLE_SIZE).color(theme::TEXT),
+        text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(MUTED),
+        campo,
+        text(format!("{accion} · Esc cancela")).size(theme::SMALL_SIZE).color(MUTED),
+    ]
+    .spacing(10)
+    .padding(18);
+    panel.into()
 }
 
 /// Menú contextual: flota bajo la barra, centrado, sin velo. Sus ítems y su elección vienen de `items_menu`.
