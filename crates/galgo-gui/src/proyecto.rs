@@ -195,7 +195,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
                 .on_press(Message::ProyectoExtra);
             fila = fila.push(boton);
         }
-        fila.push(Space::with_width(Length::Fill)).push(agregar_boton(app)).into()
+        fila.push(agregar_boton(app)).into()
     };
     let mut pila = column![contenido].spacing(0);
     if let Some((Menu::Agregar, sel)) = app.menu.filter(|(m, _)| *m == Menu::Agregar) {

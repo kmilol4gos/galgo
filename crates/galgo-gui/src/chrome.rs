@@ -405,7 +405,8 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     }
     // Con un solo panel no hay cabecera en el marco: sus acciones de split van aquí, en la barra superior.
     let un_panel = focus.as_ref().and_then(|k| app.layouts.active_tab(k)).is_some_and(|t| matches!(t.root, layout::Node::Leaf(_)));
-    if un_panel {
+    // En un proyecto se ve un panel cada vez: dividir no mostraría nada.
+    if un_panel && crate::proyecto::activa(app).is_none() {
         bar = bar
             .push(icon_button(split_icon(true), "Dividir a la derecha  ⌘D", Message::SplitFocused(true)))
             .push(icon_button(split_icon(false), "Dividir hacia abajo  ⌘⇧D", Message::SplitFocused(false)));
