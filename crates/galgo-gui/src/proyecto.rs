@@ -75,6 +75,41 @@ pub fn color(m: Marca) -> Color {
     }
 }
 
+/// Forma de la marca, dibujada (sin emoji): la forma y el color van juntos y ninguno basta por sí solo.
+/// «Sin datos» se explica al pasar el puntero, con su palabra.
+pub fn forma(m: Marca) -> Element<'static, Message> {
+    let c = color(m);
+    let anillo = move |interior: bool| -> Element<'static, Message> {
+        let dentro: Element<'static, Message> = if interior {
+            container(Space::new(Length::Fixed(4.0), Length::Fixed(4.0)))
+                .style(move |_| container::Style { background: Some(iced::Background::Color(c)), border: iced::Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() })
+                .into()
+        } else {
+            Space::new(Length::Fixed(4.0), Length::Fixed(4.0)).into()
+        };
+        container(dentro)
+            .width(Length::Fixed(10.0))
+            .height(Length::Fixed(10.0))
+            .center_x(Length::Fixed(10.0))
+            .center_y(Length::Fixed(10.0))
+            .style(move |_| container::Style { border: iced::Border { color: c, width: 1.5, radius: 5.0.into() }, ..Default::default() })
+            .into()
+    };
+    let figura: Element<'static, Message> = match m {
+        Marca::Espera => chrome::dot(c, 8.0),
+        Marca::Trabajando => anillo(true),
+        Marca::Calma | Marca::SinDatos => anillo(false),
+        Marca::Fallo => container(text("×").size(15.0).color(c)).width(Length::Fixed(10.0)).center_x(Length::Fixed(10.0)).into(),
+        Marca::Visto => container(text("✓").size(12.0).color(c)).width(Length::Fixed(10.0)).center_x(Length::Fixed(10.0)).into(),
+    };
+    if m == Marca::SinDatos {
+        let aviso = container(text(palabra(m)).size(theme::SMALL_SIZE).color(theme::TEXT)).padding([3, 8]).style(theme::overlay);
+        iced::widget::tooltip(figura, aviso, iced::widget::tooltip::Position::Bottom).into()
+    } else {
+        figura
+    }
+}
+
 /// Proyecto activo: el workspace con nombre del panel enfocado, si tiene paneles.
 pub fn activa(app: &App) -> Option<String> {
     let key = focus_key(app)?;
@@ -110,7 +145,7 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     let m = marca(p, app.attention.is_unread(p.id));
     let seleccionado = app.selected == Some(p.id);
     let mut fila = row![
-        chrome::dot(color(m), 7.0),
+        forma(m),
         text(etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(if seleccionado { theme::TEXT } else { theme::TEXT_SOFT }),
     ]
     .spacing(7)

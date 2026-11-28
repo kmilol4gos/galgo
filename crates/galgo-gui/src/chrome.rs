@@ -268,7 +268,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     // La marca del proyecto (la más urgente de sus paneles): forma y palabra, y el color solo como refuerzo.
     let mut fila = row![].spacing(6).align_y(Alignment::Center);
     if let Some(m) = crate::proyecto::marca_proyecto(app, &key) {
-        fila = fila.push(dot(crate::proyecto::color(m), 7.0));
+        fila = fila.push(crate::proyecto::forma(m));
         if !crate::proyecto::palabra(m).is_empty() {
             fila = fila.push(text(crate::proyecto::palabra(m)).size(theme::SMALL_SIZE).color(crate::proyecto::color(m)));
         }
