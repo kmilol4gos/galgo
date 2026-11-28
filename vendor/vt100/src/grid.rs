@@ -87,9 +87,10 @@ impl Grid {
         }
 
         // xterm always resets the scroll region and scrollback offset when the
-        // screen is resized.
+        // screen is resized. La región ocupa la pantalla NUEVA: antes se usaba el alto anterior, y al crecer las filas
+        // añadidas quedaban fuera de la región (vim tras redimensionar no pintaba sus últimas filas).
         self.scroll_top = 0;
-        self.scroll_bottom = self.size.rows() - 1;
+        self.scroll_bottom = size.rows() - 1;
         if let Some(scrollback) = &mut self.scrollback {
             scrollback.offset = 0;
         }
@@ -1234,6 +1235,66 @@ mod reflow_tests {
         assert_eq!(visibles.len(), 6, "{visibles:?}");
         assert_eq!(visibles[2], "prompt-de-", "el bloque se corta al ancho nuevo: {visibles:?}");
         assert_eq!(visibles[4], "❯", "{visibles:?}");
+    }
+
+    /// Al crecer el alto, la región de desplazamiento ocupa la pantalla nueva: una línea escrita abajo se ve, y las filas
+    /// añadidas no quedan fuera de la región (vim tras redimensionar no pintaba sus últimas filas).
+    #[test]
+    fn al_crecer_el_alto_la_region_de_desplazamiento_es_la_pantalla_nueva() {
+        let mut p = Parser::new(nz(4), nz(10), 0);
+        p.process(b"\x1b[1;4r");
+        p.set_size(nz(8), nz(10));
+        assert_eq!(p.screen().grid().scroll_bottom, 7, "la región cubre las ocho filas");
+        p.process(b"\x1b[8;1Hultima");
+        let fila: String = p.screen().grid().rows[7].cells_slice().iter().map(|c| c.contents().to_string()).collect::<String>();
+        assert!(fila.starts_with("ultima"), "la última fila se pinta: {fila:?}");
+    }
+
+    /// Pantalla alternativa (vim): al crecer, las filas nuevas se pintan y se ven.
+    #[test]
+    fn pantalla_alternativa_al_crecer_pinta_las_filas_nuevas() {
+        let mut p = Parser::new(nz(24), nz(20), 0);
+        p.process(b"\x1b[?1049h");
+        for n in 1..=24 {
+            p.process(format!("\x1b[{n};1Hfila{n:02}").as_bytes());
+        }
+        p.set_size(nz(40), nz(20));
+        p.process(b"\x1b[30;1Hnueva30");
+        let g = p.screen().grid();
+        assert_eq!(g.rows.len(), 40, "la cuadrícula tiene las 40 filas");
+        let texto_30: String = g.rows[29].cells_slice().iter().map(|c| c.contents().to_string()).collect();
+        assert!(texto_30.starts_with("nueva30"), "{texto_30:?}");
+    }
+
+    /// Pantalla alternativa: al estrechar solo el ancho (las filas no cambian), las filas se siguen pintando.
+    #[test]
+    fn pantalla_alternativa_al_estrechar_conserva_las_filas() {
+        let mut p = Parser::new(nz(40), nz(140), 0);
+        p.process(b"\x1b[?1049h");
+        for n in 1..=40 {
+            p.process(format!("\x1b[{n};1Hfila{n:02}").as_bytes());
+        }
+        p.set_size(nz(40), nz(100));
+        let g = p.screen().grid();
+        let texto_40: String = g.rows[39].cells_slice().iter().map(|c| c.contents().to_string()).collect();
+        assert!(texto_40.starts_with("fila40"), "{texto_40:?}");
+        let texto_35: String = g.rows[34].cells_slice().iter().map(|c| c.contents().to_string()).collect();
+        assert!(texto_35.starts_with("fila35"), "{texto_35:?}");
+    }
+
+    /// Pantalla alternativa: el redibujado completo tras estrechar (borrar y repintar) deja las 40 filas visibles.
+    #[test]
+    fn pantalla_alternativa_redibujada_tras_estrechar_muestra_todas_las_filas() {
+        let mut p = Parser::new(nz(40), nz(140), 0);
+        p.process(b"\x1b[?1049h\x1b[H\x1b[2J");
+        p.set_size(nz(40), nz(100));
+        let mut dibujo = String::from("\x1b[H\x1b[2J");
+        for n in 1..=40 {
+            dibujo.push_str(&format!("\x1b[{n};1Hlinea{n:02}"));
+        }
+        p.process(dibujo.as_bytes());
+        let texto = p.screen().contents();
+        assert!(texto.contains("linea40"), "la fila 40 se ve: {:?}", texto.lines().count());
     }
 
     #[test]

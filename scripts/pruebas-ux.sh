@@ -23,6 +23,8 @@ SWIFT
 swiftc -o "$SALIDA/ventana" "$SALIDA/ventana.swift" || exit 1
 
 T=""; P=""
+# Carpeta ya confiada para claude (el escenario 4 no debe encontrar diálogos de confianza).
+DEMO_CLAUDE="${GALGO_DEMO_CLAUDE:-$CARPETA}"
 nuevo() { # arranca un daemon aislado
   T=$(mktemp -d); export GALGO_SOCKET="$T/g.sock"
 }
@@ -57,7 +59,7 @@ foto 06-vim 3; foto 07-vim-redimensionado 5
 "$G" send shell "$(printf '\033:q!')" >/dev/null; foto 08-tras-vim 3; cerrar
 
 echo "4. claude y redimensionar (carpeta ya confiada; no se responde ningún diálogo)"
-nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
+nuevo; "$G" spawn shell --cwd "$DEMO_CLAUDE" -- /bin/zsh >/dev/null
 abrir "esperar 80" "ventana 800 500" "ventana 1100 700"
 /bin/sleep 3; "$G" send shell 'claude --model haiku' >/dev/null
 /bin/sleep 7; "$G" send shell 'en dos líneas: qué es una tupla en python; no escribas archivos' >/dev/null
@@ -65,7 +67,9 @@ foto 09-claude 9; foto 10-claude-redimensionado 8; cerrar
 
 echo "5. proyecto: crear, agregar, cambiar"
 nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
-abrir "esperar 24" "tecla cmd+shift+n" "texto inventia" "esperar 16" "tecla enter" "esperar 20" "agregar" "esperar 16" "elegir 0" "esperar 20" "ventana 700 480"
-foto 11-dialogo-proyecto 6; foto 12-proyecto-creado 5; foto 13-menu-agregar 5; foto 14-dos-terminales 5; foto 15-ventana-estrecha 8; cerrar
+# Cada orden del guion dura lo suyo (esperar N = N × 250 ms). El shell de un proyecto nuevo tarda en nacer (zsh con
+# p10k): el proyecto aparece con su primer panel tras unos segundos, y las órdenes que dependen de él van después.
+abrir "esperar 24" "tecla cmd+shift+n" "texto inventia" "esperar 16" "tecla enter" "esperar 28" "agregar" "esperar 12" "elegir 0" "esperar 16" "ventana 700 480"
+foto 11-dialogo-proyecto 8; foto 12-proyecto-creado 6; foto 13-menu-agregar 3; foto 14-dos-terminales 5; foto 15-ventana-estrecha 3; cerrar
 
 echo "capturas en $SALIDA: hay que mirarlas una a una"
