@@ -1908,6 +1908,44 @@ grep -q "^claude: no instalado" "$TMP/c160/out" || grep -q "^claude: instalado" 
 galgo stop >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "161. zsh con prompt de dos líneas y segmento a la derecha: una ráfaga de redimensionados deja un solo prompt"
+if command -v zsh >/dev/null 2>&1; then
+  export GALGO_SOCKET="$TMP/c161/g.sock"; mkdir -p "$TMP/c161/z" && chmod 700 "$TMP/c161"
+  # Mismo mecanismo que powerlevel10k: la primera línea ocupa todo el ancho (el segmento de la derecha va al final), se
+  # recalcula y se redibuja al cambiar el ancho. Con el reflow de la pantalla visible, esto dejaba el prompt partido.
+  cat > "$TMP/c161/z/.zshrc" <<'ZSHRC_EOF'
+_p10kish() {
+  local dcha='reloj'
+  local relleno=$(( COLUMNS - 20 - ${#dcha} ))
+  (( relleno < 1 )) && relleno=1
+  PROMPT="%F{cyan}carpeta%f  %F{green}rama%f${(l:$relleno:: :)}%F{yellow}${dcha}%f"$'\n%# '
+}
+precmd() { _p10kish }
+TRAPWINCH() { _p10kish; zle && zle reset-prompt && zle -R }
+ZSHRC_EOF
+  galgo spawn zp161 --cwd "$TMP/c161" -- env ZDOTDIR="$TMP/c161/z" zsh -i >/dev/null 2>&1
+  sleep 2
+  python3 - "$GALGO_SOCKET" zp161 <<'PY_EOF'
+import json, socket, sys, time
+sock, pane = sys.argv[1], sys.argv[2]
+for cols in [150, 140, 130, 120, 110, 100, 96, 110, 130, 150]:
+    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); c.connect(sock)
+    c.sendall((json.dumps({"op": "resize", "pane": pane, "rows": 40, "cols": cols}) + "\n").encode())
+    c.recv(65536); c.close()
+    time.sleep(0.03)
+PY_EOF
+  sleep 2
+  galgo read zp161 > "$TMP/c161/pantalla" 2>&1
+  # Se cuentan ocurrencias, no líneas: el fallo dejaba «carpeta» dos veces en la misma línea.
+  [ "$(grep -o 'carpeta' "$TMP/c161/pantalla" | wc -l | tr -d ' ')" = 1 ]; check "un solo prompt tras la ráfaga" $?
+  [ "$(grep -o 'reloj' "$TMP/c161/pantalla" | wc -l | tr -d ' ')" = 1 ]; check "el segmento de la derecha aparece una vez" $?
+  galgo kill zp161 --remove >/dev/null 2>&1
+  galgo stop >/dev/null 2>&1
+  export GALGO_SOCKET="$TMP/galgo.sock"
+else
+  check "zsh con prompt de dos líneas" 77
+fi
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"
