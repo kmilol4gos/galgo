@@ -276,6 +276,8 @@ struct App {
     menu: Option<(Menu, usize)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
     papel_en_edicion: Option<(u32, String)>,
+    /// Redimensionados vistos pero aún no enviados: panel → (tamaño, desde cuándo se pidió). Solo se envían estables.
+    resize_pendiente: std::collections::HashMap<u32, ((u16, u16), std::time::Instant)>,
     /// Agentes instalados según el PATH del daemon (claude, opencode, pi), leídos al abrir «+ Agregar».
     programas: Vec<String>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
@@ -2127,6 +2129,10 @@ fn selection_text(snap: &Snapshot, sel: Selection) -> String {
 /// Solo se llama al escribir en un panel o al redimensionar la ventana: mirar un panel no cambia su tamaño.
 /// M3: el tamaño de cada panel de la pestaña visible es el de su rectángulo. Devuelve el `Resize` de los que
 /// cambiaron desde el último envío. Un fantasma (sin PTY) rechaza el `Resize` en el daemon y esa respuesta se descarta.
+/// Un tamaño nuevo solo se envía al PTY si se mantiene este tiempo: arrastrar la ventana no manda un redimensionado
+/// por cada paso (cada uno redibuja el prompt del shell).
+const RESIZE_ASENTADO: std::time::Duration = std::time::Duration::from_millis(150);
+
 fn layout_resizes(app: &mut App) -> Vec<Request> {
     let Some(key) = focus_key(app) else { return Vec::new() };
     let rects = visible_rects(app, &key);
@@ -2138,12 +2144,39 @@ fn layout_resizes(app: &mut App) -> Vec<Request> {
             Some(key) if app.selected == Some(id) => proyecto::grid(app, key),
             _ => grid_in(rect),
         };
-        if app.sizes.get(&id) != Some(&grid) {
-            app.sizes.insert(id, grid);
-            out.push(Request::Resize { pane: id.to_string(), rows: grid.0, cols: grid.1 });
+        // Igual al tamaño vigente: nada que enviar ni que esperar.
+        if app.sizes.get(&id) == Some(&grid) {
+            app.resize_pendiente.remove(&id);
+            continue;
+        }
+        let ahora = std::time::Instant::now();
+        match app.resize_pendiente.get(&id).copied() {
+            // Mismo tamaño que el que se espera desde hace RESIZE_ASENTADO: se envía.
+            Some((pedido, desde)) if pedido == grid => {
+                if ahora.duration_since(desde) >= RESIZE_ASENTADO {
+                    app.resize_pendiente.remove(&id);
+                    app.sizes.insert(id, grid);
+                    out.push(Request::Resize { pane: id.to_string(), rows: grid.0, cols: grid.1 });
+                }
+            }
+            // Tamaño nuevo, o cambió mientras esperaba: se empieza a contar de nuevo.
+            _ => {
+                app.resize_pendiente.insert(id, (grid, ahora));
+            }
         }
     }
     out
+}
+
+/// Solo tests: deja pasar el tiempo de asentamiento sin esperar y devuelve lo que se envía al PTY.
+#[cfg(test)]
+fn asentar(app: &mut App) -> Vec<Request> {
+    layout_resizes(app);
+    let viejo = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for (_, desde) in app.resize_pendiente.values_mut() {
+        *desde = viejo;
+    }
+    layout_resizes(app)
 }
 
 /// Envía los `Resize` pendientes del layout (llamado desde el tick de pantalla y al escribir o cambiar la ventana).
@@ -4512,7 +4545,7 @@ mod tests {
         p1.workspace = Some("w".into());
         app.panes = vec![p1];
         app.layouts.sync_nombrado(&pane_nombres(&app));
-        assert!(matches!(layout_resizes(&mut app).as_slice(), [Request::Resize { pane, .. }] if pane == "1"));
+        assert!(matches!(asentar(&mut app).as_slice(), [Request::Resize { pane, .. }] if pane == "1"));
         assert!(layout_resizes(&mut app).is_empty());
     }
 
@@ -4964,6 +4997,36 @@ mod tests {
         assert!(app.nombre_proyecto.is_none() && !app.explicit.contains_key("x"), "Esc cancela");
     }
 
+    /// Un redimensionado se envía cuando el tamaño se asienta; un tamaño igual al vigente no se envía nunca; una ráfaga
+    /// de tamaños distintos no manda uno por paso.
+    #[test]
+    fn redimensionados_se_agrupan_y_no_repiten_el_tamano() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let mut p = pane_info(1, "p", Status::Idle);
+        p.workspace = Some("w".into());
+        app.panes.push(p);
+        app.layouts.new_tab("w", 1);
+        app.selected = Some(1);
+        // Primer paso: se espera, no se envía.
+        assert!(layout_resizes(&mut app).is_empty(), "todavía no está asentado");
+        // Otro tamaño en la ráfaga: vuelve a contar, sigue sin enviar.
+        app.window = (900.0, 700.0);
+        assert!(layout_resizes(&mut app).is_empty(), "una ráfaga no manda redimensionados por paso");
+        // Asentado: se envía una vez.
+        let viejo = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        for (_, desde) in app.resize_pendiente.values_mut() {
+            *desde = viejo;
+        }
+        let envios = layout_resizes(&mut app);
+        assert_eq!(envios.len(), 1, "un solo redimensionado, al asentarse");
+        // Igual al vigente: nunca se vuelve a enviar.
+        for (_, desde) in app.resize_pendiente.values_mut() {
+            *desde = viejo;
+        }
+        assert!(layout_resizes(&mut app).is_empty(), "el tamaño vigente no se reenvía");
+        assert!(app.resize_pendiente.is_empty());
+    }
+
     #[test]
     fn workspace_explicito_se_guarda_y_se_restaura() {
         let dir = std::env::temp_dir().join(format!("galgo-ws-{}", std::process::id()));
@@ -5304,6 +5367,7 @@ mod tests {
         assert_eq!(app.maximized, Some(1));
         assert_eq!(pane_rect(&app, 1), Some(terminal_area_for(&app)), "ocupa el área entera");
         assert!(pane_rect(&app, 2).is_none(), "el otro no se ve");
+        asentar(&mut app);
         assert_eq!(app.sizes.get(&1), Some(&grid_in(terminal_area_for(&app))), "y se redimensiona a ella");
         let _ = update(&mut app, Message::Select(2));
         assert_eq!(app.maximized, None, "enfocar otro devuelve el split");
@@ -5335,6 +5399,7 @@ mod tests {
         assert!(app.drag_divider.is_none());
         let r1 = pane_rect(&app, 1).unwrap();
         assert!((r1.w - area.w * 0.3).abs() < 1.5, "el izquierdo ocupa el 30 %: {}", r1.w);
+        asentar(&mut app);
         assert_eq!(app.sizes.get(&1), Some(&grid_in(r1)), "y se redimensiona a su parte");
     }
 
@@ -5877,7 +5942,7 @@ mod tests {
         let mut dos = pane_info(2, "shell", Status::Idle);
         dos.workspace = Some("r/main".into());
         let _ = update(&mut app, Message::PaneLaunched(Ok(serde_json::to_value(dos).unwrap())));
-        let envios = layout_resizes(&mut app);
+        let envios = asentar(&mut app);
         let mitad = grid_in(layout::halves(terminal_area_for(&app), true).0);
         assert_eq!(app.sizes.get(&1), Some(&mitad), "el original cabe en su mitad");
         assert!(envios.iter().any(|r| matches!(r, Request::Resize { pane, .. } if pane == "1")), "{envios:?}");
