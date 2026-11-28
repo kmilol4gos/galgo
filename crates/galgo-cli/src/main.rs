@@ -280,7 +280,7 @@ fn run() -> Result<()> {
         Cmd::Kill { pane, remove, descartar } => Request::Kill { pane: pane.clone(), remove: *remove, descartar: *descartar },
         Cmd::Stop => Request::Shutdown,
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
-        Cmd::Mover { pane, proyecto } => Request::SetWorkspace { pane: pane.clone(), workspace: proyecto.clone() },
+        Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone() },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },
         Cmd::Tasks { all, pane } => Request::Tasks { pane: if *all { None } else { pane.clone() } },
         Cmd::Task { action: TaskCmd::Done { id, summary, fail } } => {

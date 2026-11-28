@@ -1815,8 +1815,12 @@ impl Daemon {
             | Request::Resize { pane, .. }
             | Request::Watch { pane }
             | Request::Kill { pane, .. }
-            | Request::Worktree { pane, .. }
-            | Request::SetWorkspace { pane, .. } => alcance(pane)?,
+            | Request::Worktree { pane, .. } => alcance(pane)?,
+            Request::SetWorkspace { panes, .. } => {
+                for pane in panes {
+                    alcance(pane)?;
+                }
+            }
             Request::Spawn { .. } if orquestado => bail!("un agente orquestado no lanza paneles"),
             Request::Shutdown => bail!("un panel no detiene el daemon"),
             _ => {}
@@ -2242,19 +2246,24 @@ impl Daemon {
                 st.panes.get_mut(&id).unwrap().title = (!title.is_empty()).then_some(title);
                 Ok(json!({}))
             }
-            Request::SetWorkspace { pane, workspace } => {
+            Request::SetWorkspace { panes, workspace } => {
                 let workspace = workspace.trim().to_string();
                 check_text("el proyecto", &workspace, MAX_LABEL)?;
                 if workspace.is_empty() {
                     bail!("el proyecto no puede estar vacío");
                 }
+                if panes.is_empty() {
+                    bail!("no hay paneles que mover");
+                }
                 let mut st = self.state.lock().unwrap();
-                let id = st.resolve(&pane)?;
-                let p = st.panes.get_mut(&id).unwrap();
-                if p.orquestador {
+                // Todos o ninguno: si uno no se puede mover, ninguno cambia.
+                let ids: Vec<u32> = panes.iter().map(|p| st.resolve(p)).collect::<Result<_>>()?;
+                if ids.iter().any(|id| st.panes[id].orquestador) {
                     bail!("un agente orquestado no cambia de proyecto: su delegación es de su workspace");
                 }
-                p.workspace = Some(workspace);
+                for id in ids {
+                    st.panes.get_mut(&id).unwrap().workspace = Some(workspace.clone());
+                }
                 Ok(json!({}))
             }
             Request::Delegate { to, task, context } => {
@@ -3415,12 +3424,15 @@ mod tests_fantasmas {
         st.panes.insert(2, o);
         let d = daemon_con(st);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(d.handle(None, Request::SetWorkspace { pane: "claude".into(), workspace: " optica ".into() })).unwrap();
+        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["claude".into()], workspace: " optica ".into() })).unwrap();
         assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"));
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { pane: "1".into(), workspace: "  ".into() })).is_err());
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { pane: "1".into(), workspace: "a\u{1b}b".into() })).is_err());
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { pane: "jefe".into(), workspace: "optica".into() })).is_err(), "un orquestado no se mueve");
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "  ".into() })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "a\u{1b}b".into() })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["jefe".into()], workspace: "optica".into() })).is_err(), "un orquestado no se mueve");
         assert_eq!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("plataforma"));
+        // Un lote con un orquestado no mueve ni a los demás.
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into(), "jefe".into()], workspace: "galgo".into() })).is_err());
+        assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"), "todo o nada"); 
     }
 
     /// Paso 2 (rex): el título de la tarea llega a la lista de paneles; uno vacío lo borra; un título con caracteres
