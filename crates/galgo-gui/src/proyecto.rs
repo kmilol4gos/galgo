@@ -157,7 +157,8 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
         texto.into()
     };
     let mut fila = row![forma(m), nombre_el].spacing(7).align_y(Alignment::Center);
-    if !palabra(m).is_empty() {
+    // «sin datos» no se escribe: sale al pasar el puntero por su marca.
+    if !palabra(m).is_empty() && m != Marca::SinDatos {
         fila = fila.push(text(palabra(m)).size(theme::SMALL_SIZE).color(color(m)));
     }
     let linea_foco: Element<'static, Message> = if seleccionado {
@@ -165,8 +166,9 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     } else {
         Space::new(Length::Fill, Length::Fixed(2.0)).into()
     };
-    let caja = column![fila, linea_foco].spacing(4);
-    mouse_area(container(caja).padding([5, 0])).on_press(Message::Select(p.id)).into()
+    // Ancho del contenido: sin esto la línea de foco (Fill) reparte la fila entre todas las entradas.
+    let caja = column![fila, linea_foco].spacing(4).width(Length::Shrink);
+    mouse_area(container(caja).width(Length::Shrink).padding([5, 0])).on_press(Message::Select(p.id)).into()
 }
 
 /// Fila del equipo: una entrada por panel. Con más de `MAX_EQUIPO`, «+N» despliega la lista completa en vertical.
@@ -183,7 +185,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         }
         lista.into()
     } else {
-        let mut fila = row![].spacing(18).align_y(Alignment::Center);
+        let mut fila = row![].spacing(24).align_y(Alignment::Center);
         for p in paneles.iter().take(MAX_EQUIPO) {
             fila = fila.push(entrada(app, p));
         }
