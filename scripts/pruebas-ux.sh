@@ -66,10 +66,19 @@ abrir "esperar 80" "ventana 800 500" "ventana 1100 700"
 foto 09-claude 9; foto 10-claude-redimensionado 8; cerrar
 
 echo "5. proyecto: crear, agregar, cambiar"
+# Cada paso va en su propia sesión de ventana: el guion avanza a su ritmo y no conviene depender de tiempos exactos.
+# Cada captura cae en un estado estable (el guion espera mucho después de cada acción). El proyecto y sus paneles
+# persisten entre sesiones: la disposición se guarda y el daemon sigue vivo (solo se cierra la ventana).
+cerrar_ventana() { kill "$P" 2>/dev/null; wait "$P" 2>/dev/null; }
 nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
-# Cada orden del guion dura lo suyo (esperar N = N × 250 ms). El shell de un proyecto nuevo tarda en nacer (zsh con
-# p10k): el proyecto aparece con su primer panel tras unos segundos, y las órdenes que dependen de él van después.
-abrir "esperar 24" "tecla cmd+shift+n" "texto inventia" "esperar 16" "tecla enter" "esperar 28" "agregar" "esperar 12" "elegir 0" "esperar 16" "ventana 700 480"
-foto 11-dialogo-proyecto 8; foto 12-proyecto-creado 6; foto 13-menu-agregar 3; foto 14-dos-terminales 5; foto 15-ventana-estrecha 3; cerrar
-
+abrir "esperar 24" "tecla cmd+shift+n" "texto inventia" "esperar 400"
+foto 11-dialogo-proyecto 12; cerrar_ventana
+abrir "esperar 24" "tecla cmd+shift+n" "texto inventia" "tecla enter" "esperar 400"
+foto 12-proyecto-creado 14; cerrar_ventana
+abrir "esperar 24" "agregar" "esperar 400"
+foto 13-menu-agregar 14; cerrar_ventana
+abrir "esperar 24" "agregar" "elegir 0" "esperar 400"
+foto 14-dos-terminales 16; cerrar_ventana
+abrir "esperar 24" "ventana 700 480" "esperar 400"
+foto 15-ventana-estrecha 12; cerrar
 echo "capturas en $SALIDA: hay que mirarlas una a una"
