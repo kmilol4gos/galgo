@@ -270,6 +270,8 @@ struct App {
     mover_pendiente: Option<(String, u32)>,
     /// Panel enfocado antes del actual (Ctrl+Tab vuelve a él).
     panel_anterior: Option<u32>,
+    /// Nombre de un proyecto nuevo que se escribe en la barra (Enter crea, Esc cancela). `None` si no se escribe.
+    nombre_proyecto: Option<String>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
     equipo_extra: bool,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
@@ -449,6 +451,10 @@ enum Message {
     PillHover(Option<String>),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
     RenombrarProyecto(String),
+    /// «+ Proyecto» (y ⌘⇧N): abre el campo de nombre en la barra. Enter crea el proyecto; Esc cancela.
+    AbrirNuevoProyecto,
+    CancelarNombreProyecto,
+    CrearProyecto,
     /// Teclado de proyecto: saltar a quien espera (rota), volver al panel anterior, o cambiar de proyecto.
     SaltarAEspera,
     PanelAnterior,
@@ -1128,21 +1134,14 @@ fn names(app: &App) -> Vec<&str> {
 /// Crea un workspace en `path`: un shell en esa carpeta, con nombre libre y sin formulario.
 /// Abre una terminal en `path`. Con `agrupar` (Cmd+Shift+N) el workspace se llama como la carpeta, numerado si ya
 /// existe, y se agrupa en la barra. Sin carpeta que elegir: la terminal hereda el cwd del panel enfocado.
-fn open_terminal(app: &mut App, path: String, agrupar: bool) -> Task<Message> {
+fn open_terminal(app: &mut App, path: String) -> Task<Message> {
     traza("shell: petición de spawn");
+    spawn_shell_en(app, path, None)
+}
+
+/// Un shell nuevo en `path`, dentro del proyecto `grupo` si lo hay. Al llegar, su panel toma el foco.
+fn spawn_shell_en(app: &mut App, path: String, grupo: Option<String>) -> Task<Message> {
     let (rows, cols) = grid_for(app.window);
-    let grupo = agrupar.then(|| {
-        let base = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "proyecto".into());
-        let mut taken: Vec<&str> = app.explicit.keys().map(String::as_str).collect();
-        taken.extend(app.layouts.by_key.keys().map(String::as_str));
-        let nombre = launch::free_name(&base, &taken);
-        app.explicit.insert(nombre.clone(), path.clone());
-        // Crear pide solo el nombre: la pastilla entra en modo de renombrar, y la pista de proyecto nuevo se queda hasta
-        // la primera orden.
-        app.renombrando = Some((nombre.clone(), String::new()));
-        app.proyecto_nuevo = Some(nombre.clone());
-        nombre
-    });
     let name = launch::free_name("shell", &names(app));
     app.spawn_size = Some((rows, cols));
     let req = launch::shell_request(&name, &login_shell(), &path, grupo, rows, cols);
@@ -2911,12 +2910,31 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.agent_form = None;
             spawn_task(app, req)
         }
-        Message::OpenNewNamedWorkspace => {
-            // Sin diálogos: agrupa desde el cwd del panel enfocado; el nombre sale de la carpeta.
-            let cwd = cwd_nuevo(app);
-            open_terminal(app, cwd, true)
+        Message::OpenNewNamedWorkspace | Message::AbrirNuevoProyecto => {
+            // Crear pide solo el nombre, escrito en la barra. La carpeta será la del panel enfocado.
+            app.nombre_proyecto = Some(String::new());
+            Task::none()
         }
-        Message::RetryStart => open_terminal(app, home_dir(), false),
+        Message::CancelarNombreProyecto => {
+            app.nombre_proyecto = None;
+            Task::none()
+        }
+        Message::CrearProyecto => {
+            let Some(texto) = app.nombre_proyecto.clone() else { return Task::none() };
+            let limpio: String = texto.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+            if limpio.is_empty() {
+                // Un nombre vacío no crea nada: el campo sigue abierto.
+                return Task::none();
+            }
+            app.nombre_proyecto = None;
+            let cwd = cwd_nuevo(app);
+            let taken: Vec<&str> = app.explicit.keys().map(String::as_str).chain(app.layouts.by_key.keys().map(String::as_str)).collect();
+            let key = launch::free_name(&limpio, &taken);
+            app.explicit.insert(key.clone(), cwd.clone());
+            app.proyecto_nuevo = Some(key.clone());
+            spawn_shell_en(app, cwd, Some(key))
+        }
+        Message::RetryStart => open_terminal(app, home_dir()),
         Message::CloseWorkspace(key) => {
             // Un resultado sin leer en el proyecto: se lee o se descarta antes. Así no se oculta nada que el daemon
             // se niega a quitar.
@@ -3092,7 +3110,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         }
                         // Sin disposición pendiente: un shell en ~. Con una pendiente, sus paneles se relanzan (no se abre otro).
                         if app.panes.is_empty() && app.ws_pendiente.is_none() && app.layouts.by_key.is_empty() {
-                            arranque = Some(open_terminal(app, home_dir(), false));
+                            arranque = Some(open_terminal(app, home_dir()));
                         }
                     }
                     app.layouts.sync_nombrado(&pane_nombres(app));
@@ -3297,6 +3315,27 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+            // Nombre de un proyecto nuevo (en la barra): escribe, Enter crea, Esc cancela; nada llega al terminal.
+            if app.nombre_proyecto.is_some() {
+                return match &key {
+                    Key::Named(Named::Enter) => update(app, Message::CrearProyecto),
+                    Key::Named(Named::Escape) => update(app, Message::CancelarNombreProyecto),
+                    Key::Named(Named::Backspace) => {
+                        if let Some(n) = app.nombre_proyecto.as_mut() {
+                            n.pop();
+                        }
+                        Task::none()
+                    }
+                    _ => {
+                        if !modifiers.command() {
+                            if let (Some(t), Some(n)) = (text.as_deref().filter(|t| !t.chars().any(char::is_control)), app.nombre_proyecto.as_mut()) {
+                                n.push_str(t);
+                            }
+                        }
+                        Task::none()
+                    }
+                };
+            }
             // Cerrar un proyecto con paneles vivos: Enter confirma, Esc cancela; nada llega al terminal.
             if app.cerrar_proyecto.is_some() {
                 return match &key {
@@ -4718,6 +4757,28 @@ mod tests {
         assert_eq!(app.layouts.key_of(1).as_deref(), Some("b"), "confirmado, la pestaña pasa al proyecto nuevo");
         assert_eq!(app.panes[0].workspace.as_deref(), Some("b"));
         assert!(!app.layouts.by_key.contains_key("a"), "el proyecto de origen se quedó sin pestañas");
+    }
+
+    /// «+ Proyecto» (y ⌘⇧N) abre el campo en la barra: se escribe el nombre, Enter crea el proyecto con su terminal y
+    /// Esc cancela sin crear nada. Un nombre vacío no crea nada.
+    #[test]
+    fn nuevo_proyecto_se_escribe_en_la_barra() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        assert_eq!(app.nombre_proyecto.as_deref(), Some(""));
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
+        assert!(app.explicit.is_empty() && app.nombre_proyecto.is_some(), "vacío no crea nada");
+        for c in ["P", "l", "a", "t", "a"] {
+            let _ = update(&mut app, Message::Event(key_press(Key::Character(c.into()), Some(c))));
+        }
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
+        assert!(app.nombre_proyecto.is_none(), "al crear, el campo se cierra");
+        assert!(app.explicit.contains_key("Plata"), "el proyecto nace con el nombre escrito: {:?}", app.explicit);
+        assert_eq!(app.proyecto_nuevo.as_deref(), Some("Plata"));
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        let _ = update(&mut app, Message::Event(key_press(Key::Character("x".into()), Some("x"))));
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Escape), None)));
+        assert!(app.nombre_proyecto.is_none() && !app.explicit.contains_key("x"), "Esc cancela");
     }
 
     #[test]

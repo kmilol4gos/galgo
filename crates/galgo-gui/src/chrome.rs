@@ -340,6 +340,19 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
     mouse_area(b).on_middle_press(Message::CloseTabIn(key.to_string(), i)).into()
 }
 
+/// «+ Proyecto», siempre visible en la barra. Con el campo abierto, muestra el nombre que se escribe y cómo seguir.
+fn proyecto_control(app: &App) -> Element<'_, Message> {
+    if let Some(nombre) = app.nombre_proyecto.as_deref() {
+        return container(text(format!("Nombre del proyecto: {nombre}▏    Enter crea · Esc cancela")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT))
+            .padding([0, 10])
+            .into();
+    }
+    let boton = theme::btn(text("+ Proyecto").size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT))
+        .padding([4, 10])
+        .on_press(Message::AbrirNuevoProyecto);
+    tooltip(boton, container(text("Nuevo proyecto  ⌘⇧N").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Bottom).into()
+}
+
 pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     // Una sola fila (terminal primero): sin miga; el hueco de los semáforos de macOS arrastra la ventana.
     let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow)].spacing(4).align_y(Alignment::Center).height(TABS_H - 1.0);
@@ -377,6 +390,7 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
             .push(icon_button(split_icon(false), "Dividir hacia abajo  ⌘⇧D", Message::SplitFocused(false)));
     }
     bar = bar
+        .push(proyecto_control(app))
         .push(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab))
         .push(mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow))
         .push(icon_button(text("⌘").size(14).color(MUTED).into(), "Paleta de comandos  ⌘⇧P", Message::OpenPalette))
