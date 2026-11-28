@@ -2740,6 +2740,7 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
         Some(pid) => d.state.lock().unwrap().panel_de_ascendencia(pid),
         None => None,
     };
+    let par = peer::pid_del_par(stream.as_raw_fd());
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
     // Líneas que llegan mientras se atiende una espera; se procesan en orden.
@@ -2753,6 +2754,10 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
             },
         };
         let mut client_ack = false;
+        // Un cierre del daemon se lleva todos los paneles: se anota quién lo pidió (cadena de procesos) en galgod.log.
+        if matches!(serde_json::from_str::<Request>(&line), Ok(Request::Shutdown)) {
+            anotar_cierre(&format!("petición de cierre: {}", cadena_de_procesos(par)));
+        }
         let (resp, ack) = match serde_json::from_str::<Request>(&line) {
             // La suscripción es dueña de la conexión: al terminar, se cierra.
             Ok(Request::Watch { pane }) => {
@@ -2808,10 +2813,35 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
     }
 }
 
+/// Línea con la hora en galgod.log (stderr del daemon).
+fn anotar_cierre(texto: &str) {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    eprintln!("galgod [unix {unix}] {texto}");
+}
+
+/// «pid args ← pid args ← …»: quién pidió algo, hasta cuatro generaciones.
+fn cadena_de_procesos(pid: Option<i32>) -> String {
+    let mut partes = Vec::new();
+    let mut actual = pid;
+    while let Some(p) = actual.filter(|p| *p > 1) {
+        let out = Command::new("ps").args(["-o", "ppid=,args=", "-p", &p.to_string()]).output();
+        let texto = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let (padre, args) = texto.split_once(char::is_whitespace).unwrap_or((texto.as_str(), ""));
+        partes.push(format!("{p} {}", args.trim().chars().take(160).collect::<String>()));
+        actual = padre.trim().parse().ok().filter(|_| partes.len() < 4);
+    }
+    if partes.is_empty() {
+        "proceso desconocido".into()
+    } else {
+        partes.join(" ← ")
+    }
+}
+
 /// Espera una señal de cierre, escribe el estado pendiente y sale.
 async fn on_signal(d: Arc<Daemon>, kind: tokio::signal::unix::SignalKind) {
     let Ok(mut sig) = tokio::signal::unix::signal(kind) else { return };
     sig.recv().await;
+    anotar_cierre(&format!("señal de cierre {}", kind.as_raw_value()));
     let socket = d.socket.clone();
     let _ = tokio::task::spawn_blocking(move || d.persist_now()).await;
     let _ = std::fs::remove_file(socket);
