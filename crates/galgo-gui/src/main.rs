@@ -763,10 +763,19 @@ fn focus_context(app: &App) -> (Option<String>, Option<String>) {
         .map_or((None, None), |p| (p.workspace.clone(), p.cwd.clone()))
 }
 
+/// Tamaño con el que nace un panel nuevo: el de su sitio final. Si va a un proyecto, la columna de ese proyecto; si no, la
+/// ventana. Así el PTY no nace con un tamaño y se redimensiona enseguida (cada cambio redibuja el prompt).
+fn tamano_nuevo(app: &App, proyecto_key: Option<&str>) -> (u16, u16) {
+    match proyecto_key.filter(|k| app.explicit.contains_key(*k)) {
+        Some(k) => proyecto::grid(app, k),
+        None => grid_for(app.window),
+    }
+}
+
 /// Petición de un panel nuevo en el contexto del enfocado. Sin carpeta conocida, el directorio de inicio.
 fn context_request(app: &App, agent: launch::Agent) -> galgo_proto::Request {
-    let (rows, cols) = grid_for(app.window);
     let (workspace, cwd) = focus_context(app);
+    let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
     let cwd = cwd.unwrap_or_else(home_dir);
     let name = launch::free_name(agent.label(), &names(app));
     let model = app.launch_model.get(agent.label()).map(String::as_str).filter(|m| *m != launch::DEFAULT_MODEL);
@@ -1206,16 +1215,15 @@ pub enum Menu {
 
 /// Un shell nuevo en `path`, dentro del proyecto `grupo` si lo hay. Al llegar, su panel toma el foco.
 fn spawn_shell_en(app: &mut App, path: String, grupo: Option<String>) -> Task<Message> {
-    let (rows, cols) = grid_for(app.window);
+    let (rows, cols) = tamano_nuevo(app, grupo.as_deref());
     let name = launch::free_name("shell", &names(app));
     let req = launch::shell_request(&name, &login_shell(), &path, grupo, rows, cols);
-    lanzar(app, path, req)
+    lanzar(app, path, req, (rows, cols))
 }
 
 /// Pide al daemon un panel nuevo (`req`, ya con su tamaño) en `path`. Al llegar, el panel toma el foco.
-fn lanzar(app: &mut App, path: String, req: Request) -> Task<Message> {
-    let (rows, cols) = grid_for(app.window);
-    app.spawn_size = Some((rows, cols));
+fn lanzar(app: &mut App, path: String, req: Request, tamano: (u16, u16)) -> Task<Message> {
+    app.spawn_size = Some(tamano);
     Task::perform(
         async move {
             let result = tokio::task::spawn_blocking(move || request(req)).await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -2584,8 +2592,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::TickList if !app.listing => { app.listing = true; Task::batch([load_panes(), load_limits()]) }
         Message::TickList => Task::none(),
         Message::NewTab => {
-            let (rows, cols) = grid_for(app.window);
             let (workspace, cwd) = focus_context(app);
+            let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
             let name = launch::free_name("shell", &names(app));
             let cwd = cwd.unwrap_or_else(home_dir);
             let req = launch::shell_request(&name, &login_shell(), &cwd, workspace, rows, cols);
@@ -3073,10 +3081,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let Some(key) = proyecto::activa(app) else { return Task::none() };
             app.menu = None;
             let cwd = cwd_nuevo(app);
-            let (rows, cols) = grid_for(app.window);
+            let (rows, cols) = tamano_nuevo(app, Some(&key));
             let name = launch::free_name(&programa, &names(app));
             let req = launch::programa_en_shell(&name, &login_shell(), &cwd, Some(key), &programa, rows, cols);
-            lanzar(app, cwd, req)
+            lanzar(app, cwd, req, (rows, cols))
         }
         Message::CrearProyecto => {
             let Some(texto) = app.nombre_proyecto.clone() else { return Task::none() };

@@ -525,4 +525,15 @@ mod tests {
         let suelto = App::default();
         assert!(crate::items_menu(&suelto, Menu::Contexto(9)).iter().any(|(e, _)| e == "Cerrar panel"));
     }
+
+    /// Un panel nuevo de un proyecto nace con el tamaño de su columna (no con el de la ventana), y uno sin proyecto con
+    /// el de la ventana: así el PTY no se redimensiona enseguida.
+    #[test]
+    fn el_panel_nuevo_nace_con_el_tamano_de_su_sitio() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        assert_eq!(crate::tamano_nuevo(&app, Some("plataforma")), grid(&app, "plataforma"));
+        assert_eq!(crate::tamano_nuevo(&app, None), crate::grid_for(app.window));
+        assert_eq!(crate::tamano_nuevo(&app, Some("sin-proyecto")), crate::grid_for(app.window), "una clave que no es proyecto cuenta como ventana");
+    }
 }
