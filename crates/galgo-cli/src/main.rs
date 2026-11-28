@@ -110,6 +110,9 @@ enum Cmd {
         /// Quita además el panel de la lista.
         #[arg(long)]
         remove: bool,
+        /// Con --remove: descarta los resultados sin confirmar que no tienen manager (se pierden).
+        #[arg(long)]
+        descartar: bool,
     },
     /// Detiene el daemon.
     Stop,
@@ -267,7 +270,7 @@ fn run() -> Result<()> {
         },
         Cmd::Inbox { pane } => Request::Inbox { pane: pane.clone() },
         Cmd::Ack { msg, pane } => Request::Ack { pane: pane.clone(), msg: *msg },
-        Cmd::Kill { pane, remove } => Request::Kill { pane: pane.clone(), remove: *remove },
+        Cmd::Kill { pane, remove, descartar } => Request::Kill { pane: pane.clone(), remove: *remove, descartar: *descartar },
         Cmd::Stop => Request::Shutdown,
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },

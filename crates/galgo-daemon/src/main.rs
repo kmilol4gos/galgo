@@ -670,13 +670,14 @@ impl State {
 
     /// Por qué no se puede quitar el panel `id` sin perder algo: mensajes sin confirmar, o tareas delegadas por él que
     /// siguen abiertas, y no hay un manager vivo al que pasarlas (revisión 20, A1). `None` si se puede quitar.
-    fn bloqueo_de_cierre(&self, id: u32) -> Option<String> {
+    fn bloqueo_de_cierre(&self, id: u32, descartar: bool) -> Option<String> {
         let p = self.panes.get(&id)?;
         if p.manager.is_some_and(|m| self.panes.contains_key(&m)) {
             return None;
         }
         let pendientes = p.inbox.iter().filter(|m| !m.acked).count();
-        if pendientes > 0 {
+        // Con `descartar`, una persona ha confirmado que se pierden: no se bloquea por los resultados.
+        if pendientes > 0 && !descartar {
             return Some(format!(
                 "el panel {} tiene {pendientes} mensaje(s) sin confirmar y no tiene manager al que pasarlos; confírmalos con galgo ack o reasigna un manager",
                 p.name
@@ -835,6 +836,7 @@ impl State {
             agent: p.hooked || is_agent_cmd(&p.cmd) || p.usage.is_some() || p.usage_report.is_some(),
             hooked: p.hooked,
             frenado: p.turnos_automaticos >= FRENO_TURNOS,
+            resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
         }
     }
 }
@@ -2380,8 +2382,8 @@ impl Daemon {
                 self.notify.notify_waiters();
                 Ok(json!({}))
             }
-            Request::Kill { pane, remove: false } => self.kill_pane(&pane).await,
-            Request::Kill { pane, remove: true } => self.close_pane(&pane).await,
+            Request::Kill { pane, remove: false, .. } => self.kill_pane(&pane).await,
+            Request::Kill { pane, remove: true, descartar } => self.close_pane(&pane, descartar).await,
             Request::Shutdown => {
                 let socket = self.socket.clone();
                 let me = Arc::clone(self);
@@ -2400,7 +2402,7 @@ impl Daemon {
     /// Termina el proceso de un panel. El panel sigue en la lista como `exited`.
     async fn kill_pane(self: &Arc<Self>, pane: &str) -> Result<Value> {
         let pane = pane.to_string();
-        if let Some(out) = self.forget_ghost(&pane)? {
+        if let Some(out) = self.forget_ghost(&pane, false)? {
             return Ok(out);
         }
         let (id, name, sid, exited, orphans) = {
@@ -2460,14 +2462,14 @@ impl Daemon {
     /// Cerrar una pestaña: termina el proceso y quita el panel. Con resultados sin confirmar y sin manager que los
     /// reciba se rechaza (nunca se descarta un resultado); un panel con worktree propio se queda, porque
     /// `galgo worktree` lo necesita para ver, fusionar o descartar sus cambios.
-    async fn close_pane(self: &Arc<Self>, pane: &str) -> Result<Value> {
+    async fn close_pane(self: &Arc<Self>, pane: &str, descartar: bool) -> Result<Value> {
         let id = self.state.lock().unwrap().resolve(pane)?;
         let key = id.to_string();
-        if let Some(out) = self.forget_ghost(&key)? {
+        if let Some(out) = self.forget_ghost(&key, descartar)? {
             return Ok(out);
         }
         // A3 (revisión 20): lo que impediría quitar el panel se comprueba antes de matar su proceso.
-        if let Some(motivo) = self.state.lock().unwrap().bloqueo_de_cierre(id) {
+        if let Some(motivo) = self.state.lock().unwrap().bloqueo_de_cierre(id, descartar) {
             bail!(motivo);
         }
         // «Ya terminó» no es un error al cerrar: es justo lo que queda por quitar.
@@ -2493,33 +2495,39 @@ impl Daemon {
                 return Ok(json!({ "kept": p.name }));
             }
         }
-        Ok(self.forget(&key, true)?.unwrap_or_else(|| json!({})))
+        Ok(self.forget(&key, true, descartar)?.unwrap_or_else(|| json!({})))
     }
 
     /// Quita un panel restaurado (sin proceso). Su inbox sin confirmar pasa a su manager vivo. Si tiene
     /// mensajes pendientes y no hay manager al que pasarlos, se rechaza sin tocar nada: nunca se descarta
     /// un resultado en silencio.
-    fn forget_ghost(&self, pane: &str) -> Result<Option<Value>> {
-        self.forget(pane, false)
+    fn forget_ghost(&self, pane: &str, descartar: bool) -> Result<Option<Value>> {
+        self.forget(pane, false, descartar)
     }
 
     /// Quita un panel sin proceso: un fantasma, o también uno terminado si `terminado` (al cerrar su pestaña).
-    fn forget(&self, pane: &str, terminado: bool) -> Result<Option<Value>> {
+    fn forget(&self, pane: &str, terminado: bool, descartar: bool) -> Result<Option<Value>> {
         let mut st = self.state.lock().unwrap();
         let id = st.resolve(pane)?;
         if !(st.panes[&id].ghost || terminado && st.panes[&id].exited) {
             return Ok(None);
         }
-        if let Some(motivo) = st.bloqueo_de_cierre(id) {
+        if let Some(motivo) = st.bloqueo_de_cierre(id, descartar) {
             bail!(motivo);
         }
         let manager = st.panes[&id].manager.filter(|m| st.panes.contains_key(m));
         st.reasignar_tareas_de(id, manager);
         let ghost = st.panes.remove(&id).unwrap();
         let mut moved = 0usize;
+        let mut descartados = 0usize;
         for m in ghost.inbox.into_iter().filter(|m| !m.acked) {
-            st.panes.get_mut(&manager.unwrap()).unwrap().inbox.push(m);
-            moved += 1;
+            match manager {
+                Some(mg) => {
+                    st.panes.get_mut(&mg).unwrap().inbox.push(m);
+                    moved += 1;
+                }
+                None => descartados += 1,
+            }
         }
         // Lo que apuntaba a este fantasma pasa a su manager (o queda sin manager): ningún resultado se queda colgado.
         for p in st.panes.values_mut() {
@@ -2528,7 +2536,7 @@ impl Daemon {
             }
         }
         st.touch();
-        let out = json!({ "removed": ghost.name, "moved": moved });
+        let out = json!({ "removed": ghost.name, "moved": moved, "descartados": descartados });
         drop(st);
         self.untrack_usage(id);
         Ok(Some(out))
@@ -3089,7 +3097,7 @@ mod tests_fantasmas {
         w.inbox.push(msg(10, 2, "resultado"));
         st.panes.insert(2, w);
         let d = daemon_con(st);
-        let out = d.forget_ghost("w").unwrap().expect("era un fantasma");
+        let out = d.forget_ghost("w", false).unwrap().expect("era un fantasma");
         assert_eq!(out["moved"], 1);
         let st = d.state.lock().unwrap();
         assert!(!st.panes.contains_key(&2), "el fantasma desaparece");
@@ -3104,7 +3112,24 @@ mod tests_fantasmas {
         vivo.ghost = false;
         st.panes.insert(5, vivo);
         let d = daemon_con(st);
-        assert!(d.forget_ghost("vivo").unwrap().is_none());
+        assert!(d.forget_ghost("vivo", false).unwrap().is_none());
+    }
+
+    /// Un fantasma con resultado sin confirmar y sin manager: sin `descartar` se niega (no se pierde nada en silencio);
+    /// con `descartar` (la persona lo ha confirmado) se quita y dice cuántos resultados se descartaron.
+    #[test]
+    fn descartar_un_fantasma_con_resultado_pendiente_lo_dice() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut w = fantasma(2, "w", None);
+        w.inbox.push(msg(10, 2, "importante"));
+        st.panes.insert(2, w);
+        let d = daemon_con(st);
+        let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let negado = r.block_on(d.handle(None, Request::Kill { pane: "w".into(), remove: true, descartar: false }));
+        assert!(negado.is_err(), "sin confirmación no se pierde nada");
+        let out = r.block_on(d.handle(None, Request::Kill { pane: "w".into(), remove: true, descartar: true })).unwrap();
+        assert_eq!(out["descartados"], 1, "{out}");
+        assert!(!d.state.lock().unwrap().panes.contains_key(&2), "el fantasma se quita");
     }
 
     /// M1: sin manager vivo, un fantasma con mensajes pendientes no se quita (no se pierde ningún resultado).
@@ -3115,7 +3140,7 @@ mod tests_fantasmas {
         w.inbox.push(msg(10, 2, "importante"));
         st.panes.insert(2, w);
         let d = daemon_con(st);
-        assert!(d.forget_ghost("w").is_err());
+        assert!(d.forget_ghost("w", false).is_err());
         let st = d.state.lock().unwrap();
         assert!(st.panes.contains_key(&2), "el fantasma sigue");
         assert_eq!(st.panes[&2].inbox[0].summary, "importante");
@@ -3963,17 +3988,17 @@ mod orquestador_tests {
         st.tasks.push(tarea_abierta(7, 2, 3, None, 0));
         // Sin manager vivo, con una tarea abierta como remitente: no se puede quitar.
         st.panes.get_mut(&2).unwrap().manager = None;
-        assert!(st.bloqueo_de_cierre(2).unwrap().contains("tarea"));
+        assert!(st.bloqueo_de_cierre(2, false).unwrap().contains("tarea"));
         // Con manager vivo: la tarea pasa a su nombre y el cierre es posible.
         st.panes.get_mut(&2).unwrap().manager = Some(1);
-        assert!(st.bloqueo_de_cierre(2).is_none());
+        assert!(st.bloqueo_de_cierre(2, false).is_none());
         st.reasignar_tareas_de(2, Some(1));
         assert_eq!((st.tasks[0].from, st.tasks[0].from_name.as_str()), (1, "jefe"));
         // Una tarea ya cerrada no bloquea.
         st.tasks[0].status = TaskStatus::Lista;
         st.panes.get_mut(&1).unwrap().manager = None;
         st.panes.get_mut(&2).unwrap().manager = None;
-        assert!(st.bloqueo_de_cierre(2).is_none());
+        assert!(st.bloqueo_de_cierre(2, false).is_none());
     }
 
     fn tarea_abierta(id: u64, from: u32, to: u32, ws: Option<&str>, created_unix: u64) -> Task {

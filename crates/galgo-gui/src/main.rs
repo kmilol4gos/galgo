@@ -317,6 +317,10 @@ struct App {
     attention: Attention,
     /// Pide confirmación antes de cerrar el panel seleccionado.
     confirm_close: bool,
+    /// La confirmación es para descartar el resultado sin leer de un panel terminado (se pierde; lo dice el diálogo).
+    confirm_descarte: bool,
+    /// Ya se eligió el panel enfocado del primer listado: después manda el usuario.
+    foco_inicial_hecho: bool,
     /// Shells ya terminados cuyo cierre se pidió (una sola vez cada uno).
     cierres_pedidos: std::collections::HashSet<u32>,
     /// El usuario cerró el último panel (o su shell terminó): al vaciarse el listado se cierra la ventana.
@@ -595,6 +599,37 @@ fn needs_confirm(p: &PaneInfo) -> bool {
     // agente (aunque esté en Done o Failed, puede tener estado) piden confirmación; uno ya terminado, no.
     let shell_libre = !p.agent && !p.hooked && p.programa.as_deref().is_some_and(|n| SHELLS.contains(&n));
     !matches!(p.status, Status::Exited) && !shell_libre
+}
+
+/// Un panel terminado con un resultado sin confirmar: cerrarlo pierde ese resultado, así que pide confirmación explícita.
+fn pide_descarte(p: &PaneInfo) -> bool {
+    p.status == Status::Exited && p.resultado_pendiente.is_some()
+}
+
+/// Lo que dice el cuerpo de un panel terminado: qué pasó y cómo cerrarlo, en una o dos líneas.
+fn texto_fantasma(p: &PaneInfo) -> (String, String) {
+    let titulo = format!("El proceso de «{}» terminó.", p.name);
+    let detalle = match &p.resultado_pendiente {
+        Some(r) => format!(
+            "Tiene un resultado sin leer: {}. Cierra la pestaña (⌘W) para quitarlo; te pedirá confirmar, porque se pierde.",
+            recortar(r, 160)
+        ),
+        None => "No queda nada que leer. Cierra la pestaña (⌘W) para quitarla.".into(),
+    };
+    (titulo, detalle)
+}
+
+fn recortar(texto: &str, max: usize) -> String {
+    if texto.chars().count() <= max {
+        texto.to_string()
+    } else {
+        format!("{}…", texto.chars().take(max - 1).collect::<String>())
+    }
+}
+
+/// Panel que enfoca la GUI cuando no hay otro: uno vivo antes que uno terminado.
+fn foco_inicial(panes: &[PaneInfo]) -> Option<u32> {
+    panes.iter().find(|p| p.status != Status::Exited).or(panes.first()).map(|p| p.id)
 }
 
 /// M2: con el formulario abierto, Cmd+W cierra el formulario (no el panel de detrás) y Cmd+N sigue valiendo;
@@ -1314,6 +1349,7 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     app.snap_offset = 0;
     app.scroll = 0;
     app.confirm_close = false;
+    app.confirm_descarte = false;
     clear_selection(app);
     app.attention.mark_read(id);
     if app.loading {
@@ -2270,9 +2306,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::CloseFocused => {
-            let vivo = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).is_some_and(needs_confirm);
-            if vivo {
+            let (vivo, descarte) = match app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)) {
+                Some(p) => (needs_confirm(p), pide_descarte(p)),
+                None => (false, false),
+            };
+            if vivo || descarte {
                 app.confirm_close = true;
+                app.confirm_descarte = descarte;
                 Task::none()
             } else {
                 update(app, Message::ConfirmClose)
@@ -2603,7 +2643,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.explicit.remove(&key);
             let ids: Vec<u32> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str())).map(|p| p.id).collect();
             app.layouts.by_key.remove(&key);
-            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true }, |_| Message::Echo)))
+            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
         }
         Message::WorkspaceOpened(_, Ok(data)) => {
             traza("shell: spawn respondido");
@@ -2710,8 +2750,19 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         }
                     }
                     if app.selected.is_none() {
-                        if let Some(id) = app.panes.first().map(|p| p.id) {
+                        if let Some(id) = foco_inicial(&app.panes) {
                             app.selected = Some(id);
+                        }
+                    }
+                    // Al abrir, el foco va a un panel vivo: un terminado (un fantasma con resultado pendiente) no es lo
+                    // primero que se ve. Solo en el primer listado con paneles; después manda el usuario.
+                    if !app.foco_inicial_hecho && !app.panes.is_empty() {
+                        app.foco_inicial_hecho = true;
+                        let enfocado_muerto = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).is_some_and(|p| p.status == Status::Exited);
+                        if enfocado_muerto {
+                            if let Some(id) = foco_inicial(&app.panes).filter(|id| app.selected != Some(*id)) {
+                                restaurar = Task::batch([restaurar, select(app, id)]);
+                            }
                         }
                     }
                     // A2: cualquier listado con paneles desarma la salida: otra pestaña abierta mientras tanto cuenta.
@@ -2725,7 +2776,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     for id in shells_terminados(&app.panes) {
                         app.cierre_ultimo |= app.panes.len() == 1;
                         if app.cierres_pedidos.insert(id) {
-                            restaurar = Task::batch([restaurar, send_request(Request::Kill { pane: id.to_string(), remove: true }, Message::Killed)]);
+                            restaurar = Task::batch([restaurar, send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, Message::Killed)]);
                         }
                     }
                     let alerts = app.attention.observe(&app.panes, app.selected);
@@ -3170,19 +3221,23 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         // ---- Cerrar el panel seleccionado, con confirmación ----
         Message::AskClose => {
             app.confirm_close = app.selected.is_some();
+            app.confirm_descarte = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).is_some_and(pide_descarte);
             Task::none()
         }
         Message::CancelClose => {
             app.confirm_close = false;
+            app.confirm_descarte = false;
             Task::none()
         }
         Message::ConfirmClose => {
             app.confirm_close = false;
+            // Solo el diálogo de descarte lo pone: sin él, el daemon se niega si hay resultados sin confirmar.
+            let descartar = std::mem::take(&mut app.confirm_descarte);
             app.cierre_ultimo = app.panes.len() == 1 && app.selected.is_some();
             // M1: el foco se decide antes de cerrar, mientras el panel y su hermano aún están en el layout.
             app.pending_focus = app.selected.and_then(|id| successor(app, id));
             match app.selected {
-                Some(id) => send_request(Request::Kill { pane: id.to_string(), remove: true }, Message::Killed),
+                Some(id) => send_request(Request::Kill { pane: id.to_string(), remove: true, descartar }, Message::Killed),
                 None => Task::none(),
             }
         }
@@ -3844,7 +3899,7 @@ mod tests {
             programa: None, titulo_osc: None,
             usage: None,
             title: None,
-            agent: false, hooked: false, frenado: false,
+            agent: false, hooked: false, frenado: false, resultado_pendiente: None,
         }
     }
 
@@ -4691,6 +4746,41 @@ mod tests {
     }
 
     /// Cerrar la última pestaña marca la ventana para salir; con otra abierta, no.
+    /// Al abrir, el foco va a un panel vivo aunque el primero de la lista sea un fantasma con resultado pendiente.
+    #[test]
+    fn al_abrir_se_enfoca_un_panel_vivo_no_un_fantasma() {
+        let mut fantasma = pane_info(1, "claude · galgo-demo", Status::Exited);
+        fantasma.resultado_pendiente = Some("w terminó: hecho".into());
+        let vivo = pane_info(2, "shell", Status::Idle);
+        assert_eq!(foco_inicial(&[fantasma.clone(), vivo.clone()]), Some(2));
+        assert_eq!(foco_inicial(&[fantasma.clone()]), Some(1), "sin vivos, el primero");
+        let mut app = App::default();
+        let _ = update(&mut app, Message::Panes(Ok(vec![fantasma, vivo])));
+        assert_eq!(app.selected, Some(2), "la GUI abre enfocada en el panel vivo");
+    }
+
+    /// Cerrar un fantasma con resultado pendiente pide confirmación explícita que dice qué se pierde; sin resultado
+    /// pendiente, el cierre no pregunta.
+    #[test]
+    fn cerrar_un_fantasma_con_resultado_pide_descartar_explicito() {
+        let mut con = pane_info(1, "claude", Status::Exited);
+        con.resultado_pendiente = Some("w terminó: hecho".into());
+        let sin = pane_info(2, "bash", Status::Exited);
+        let mut app = App { panes: vec![con.clone(), sin.clone()], selected: Some(1), ..Default::default() };
+        let _ = update(&mut app, Message::CloseFocused);
+        assert!(app.confirm_close && app.confirm_descarte, "el diálogo de descarte se abre, no se descarta en silencio");
+        let _ = update(&mut app, Message::CancelClose);
+        assert!(!app.confirm_close && !app.confirm_descarte);
+        app.selected = Some(2);
+        let _ = update(&mut app, Message::CloseFocused);
+        assert!(!app.confirm_close, "un terminado sin resultado se cierra sin preguntar");
+        let (titulo, detalle) = texto_fantasma(&con);
+        assert!(titulo.contains("terminó"), "{titulo}");
+        assert!(detalle.contains("sin leer") && detalle.contains("⌘W"), "{detalle}");
+        let (_, sin_texto) = texto_fantasma(&sin);
+        assert!(sin_texto.contains("No queda nada que leer"), "{sin_texto}");
+    }
+
     #[test]
     fn cerrar_la_ultima_pestana_cierra_la_ventana() {
         let mut app = App { panes: vec![pane_info(1, "a", Status::Exited), pane_info(2, "b", Status::Idle)], selected: Some(1), ..Default::default() };
@@ -5085,7 +5175,7 @@ mod render {
     use iced_runtime::user_interface::{Cache, UserInterface};
 
     fn pane_info(id: u32, name: &str, status: Status) -> PaneInfo {
-        PaneInfo { id, name: name.into(), status, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false }
+        PaneInfo { id, name: name.into(), status, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None }
     }
 
     fn snap(lines: &[&str], cols: u16) -> Snapshot {
@@ -5446,7 +5536,7 @@ mod lanzador_tests {
             programa: None, titulo_osc: None,
             usage: None,
             title: None,
-            agent: false, hooked: false, frenado: false,
+            agent: false, hooked: false, frenado: false, resultado_pendiente: None,
         };
         let mut app = App { panes: vec![uno], window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::LauncherModel("claude".into(), "opus".into()));
@@ -5507,7 +5597,7 @@ mod atencion_tests {
     /// M1 (review-14): un resultado sin leer se distingue en la fila del agente; un Done ya visto no.
     #[test]
     fn r14_fila_muestra_la_insignia_de_sin_leer() {
-        let mut working = PaneInfo { id: 1, name: "codex".into(), status: Status::Working, manager: None, cmd: vec!["codex".into()], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false };
+        let mut working = PaneInfo { id: 1, name: "codex".into(), status: Status::Working, manager: None, cmd: vec!["codex".into()], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None };
         let mut app = App::default();
         app.attention.observe(&[working.clone()], None);
         working.status = Status::Done;
@@ -5551,7 +5641,7 @@ mod arrastre_tests {
     /// M3 (review-14): arrastrar la barra no cambia el panel, la vista ni las capas.
     #[test]
     fn r14_arrastrar_la_barra_no_toca_el_estado() {
-        let p = PaneInfo { id: 1, name: "p".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false };
+        let p = PaneInfo { id: 1, name: "p".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None };
         let mut app = App { window: (1100.0, 700.0), panes: vec![p], selected: Some(1), ..Default::default() };
         let _ = update(&mut app, Message::DragWindow);
         assert_eq!(app.selected, Some(1));
@@ -5578,7 +5668,7 @@ mod capas_tests {
     /// no maximiza el panel de detrás.
     #[test]
     fn r14_atajos_no_actuan_bajo_las_capas() {
-        let mut uno = PaneInfo { id: 1, name: "a".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some("w".into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false };
+        let mut uno = PaneInfo { id: 1, name: "a".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some("w".into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None };
         let dos = PaneInfo { id: 2, name: "b".into(), ..uno.clone() };
         uno.id = 1;
         let mut app = App { panes: vec![uno, dos], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
@@ -5601,7 +5691,7 @@ mod r14_b_tests {
     use super::*;
 
     fn pane(id: u32, ws: &str) -> PaneInfo {
-        PaneInfo { id, name: format!("p{id}"), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(ws.into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false }
+        PaneInfo { id, name: format!("p{id}"), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(ws.into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None }
     }
 
     /// B4 (review-14): elegir un workspace por clave lleva a su panel aunque cambie el orden de la lista.

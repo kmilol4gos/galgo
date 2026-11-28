@@ -301,6 +301,10 @@ pub enum Request {
         /// `exited` para poder leer su pantalla y su resultado.
         #[serde(default)]
         remove: bool,
+        /// Con `remove`: descarta los resultados sin confirmar que no tienen manager al que pasarlos. Solo lo pide una
+        /// persona, con la confirmación explícita de la GUI o `galgo kill --descartar`.
+        #[serde(default)]
+        descartar: bool,
     },
     Shutdown,
 }
@@ -485,6 +489,9 @@ pub struct PaneInfo {
     /// El freno de turnos automáticos está activo: sus resultados esperan a que una persona escriba en el panel (A1).
     #[serde(default)]
     pub frenado: bool,
+    /// Resultado sin confirmar que espera en el panel (el primero): «<de> <verbo>: <resumen>». Lo ve la GUI en un fantasma.
+    #[serde(default)]
+    pub resultado_pendiente: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -575,7 +582,7 @@ mod tests_grupos {
             programa: None, titulo_osc: None,
             usage: None,
             title: None,
-            agent: false, hooked: false, frenado: false,
+            agent: false, hooked: false, frenado: false, resultado_pendiente: None,
         }
     }
 

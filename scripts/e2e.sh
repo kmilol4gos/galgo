@@ -1748,6 +1748,18 @@ grep -qxF "b'hola'" "$TMP/fake154/trozos" && ! grep -qxF "b'\\r'" "$TMP/fake154/
 for p in m154 w154 rec154; do galgo kill "$p" --remove >/dev/null 2>&1; done
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "155. un panel terminado con un resultado sin confirmar no se quita en silencio: kill --remove se niega; con --descartar se quita y lo dice"
+export GALGO_SOCKET="$TMP/c155/g.sock"; mkdir -p "$TMP/c155" && chmod 700 "$TMP/c155"
+galgo spawn m155 -- cat >/dev/null; galgo spawn w155 --manager m155 -- bash --norc >/dev/null
+galgo send w155 'galgo done --summary "lista155"' >/dev/null; sleep 1
+galgo kill m155 >/dev/null; sleep 0.3
+galgo --json ls | python3 -c 'import json,sys; p=next(p for p in json.load(sys.stdin) if p["name"]=="m155"); sys.exit(0 if p["status"]=="exited" and "lista155" in (p.get("resultado_pendiente") or "") else 1)'; check "el panel terminado informa su resultado pendiente" $?
+galgo kill m155 --remove >/dev/null 2>&1; [ $? -ne 0 ]; check "quitarlo sin --descartar se niega (no se pierde el resultado)" $?
+galgo --json kill m155 --remove --descartar | grep -q '"descartados": 1'; check "con --descartar se quita y dice cuántos resultados descartó" $?
+galgo ls | grep -q m155; [ $? -ne 0 ]; check "ya no está en la lista" $?
+galgo kill w155 --remove >/dev/null 2>&1
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"

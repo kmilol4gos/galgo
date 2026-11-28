@@ -450,7 +450,10 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
         (true, true) => CursorStyle::Blink,
         (true, false) => CursorStyle::Idle,
     };
-    let inner: Element<'_, Message> = if focused {
+    // Un panel terminado no tiene pantalla: su cuerpo explica qué pasó y cómo cerrarlo (sin parecer un fallo).
+    let inner: Element<'_, Message> = if let Some(p) = app.panes.iter().find(|p| p.id == id).filter(|p| p.status == Status::Exited) {
+        fantasma_view(p)
+    } else if focused {
         match shown(app) {
             // Con `lazy`, el árbol de la pantalla solo se reconstruye cuando cambia lo que se muestra (y en cada fase del cursor).
             Some(snap) => {
@@ -534,16 +537,36 @@ fn sep<'a>() -> Element<'a, Message> {
     text("·").size(theme::SMALL_SIZE).color(theme::DIM).into()
 }
 
+/// Cuerpo de un panel terminado: una o dos líneas con el estilo de la terminal (texto plano, sin tarjetas).
+fn fantasma_view(p: &PaneInfo) -> Element<'_, Message> {
+    let (titulo, detalle) = texto_fantasma(p);
+    container(column![text(titulo).size(theme::BODY_SIZE).color(TEXT), text(detalle).size(theme::SMALL_SIZE).color(theme::DIM)].spacing(6))
+        .padding([14, 16])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
 /// Diálogo de cierre. Va en una capa propia: la barra de estado está oculta por defecto y ahí no se veía.
 pub fn close_confirm_panel(app: &App) -> Element<'_, Message> {
-    let name = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map_or("", |p| p.name.as_str());
+    let panel = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id));
+    let name = panel.map_or("", |p| p.name.as_str());
+    // Con un resultado sin leer, el diálogo dice qué se pierde: nunca se descarta en silencio.
+    let (titulo, detalle, boton) = match panel.filter(|p| app.confirm_descarte && pide_descarte(p)) {
+        Some(p) => (
+            format!("¿Cerrar «{name}» y descartar su resultado?"),
+            format!("Se pierde sin leer: {}.", recortar(p.resultado_pendiente.as_deref().unwrap_or(""), 160)),
+            "Descartar y cerrar  ⏎",
+        ),
+        None => (format!("¿Cerrar «{name}»?"), "Hay un proceso en marcha y terminará.".to_string(), "Cerrar  ⏎"),
+    };
     column![
-        text(format!("¿Cerrar «{name}»?")).size(15.0),
-        text("Hay un proceso en marcha y terminará.").size(theme::SMALL_SIZE).color(MUTED),
+        text(titulo).size(15.0),
+        text(detalle).size(theme::SMALL_SIZE).color(MUTED),
         row![
             Space::with_width(Length::Fill),
             theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(MUTED)).padding([4, 12]).on_press(Message::CancelClose),
-            theme::btn(text("Cerrar  ⏎").size(theme::SMALL_SIZE).color(theme::FAILED)).padding([4, 12]).on_press(Message::ConfirmClose),
+            theme::btn(text(boton).size(theme::SMALL_SIZE).color(theme::FAILED)).padding([4, 12]).on_press(Message::ConfirmClose),
         ]
         .spacing(8),
     ]
