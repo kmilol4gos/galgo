@@ -321,6 +321,12 @@ struct App {
     confirm_descarte: bool,
     /// Ya se eligió el panel enfocado del primer listado: después manda el usuario.
     foco_inicial_hecho: bool,
+    /// Un equipo (jefe + worker) se está lanzando: no se lanza otro hasta que termine.
+    duo_en_curso: bool,
+    /// Worker del equipo que aún no ha arrancado, y el id de su jefe (para deshacer el jefe si el worker falla).
+    duo_worker: Option<(String, u32)>,
+    /// Línea de ayuda temporal al abrir un equipo, y cuándo se puso.
+    aviso_ayuda: Option<(String, std::time::Instant)>,
     /// Shells ya terminados cuyo cierre se pidió (una sola vez cada uno).
     cierres_pedidos: std::collections::HashSet<u32>,
     /// El usuario cerró el último panel (o su shell terminó): al vaciarse el listado se cierra la ventana.
@@ -376,6 +382,10 @@ struct App {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// Paleta: «Equipo: jefe + worker». Abre una pestaña nueva con jefe y worker en modo orquestador.
+    LaunchDuo,
+    /// Respuesta al lanzar el jefe del equipo.
+    DuoJefe(DuoPlan, Result<serde_json::Value, String>),
     TickScreen,
     /// Zoom de la letra del terminal: +1 / -1 pasos, o 0 para volver al tamaño base.
     Zoom(i32),
@@ -517,13 +527,14 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin workspace"));
         items.push(PaletteItem { label: format!("Panel · {}", p.name), detail, message: Message::Select(p.id) });
     }
-    let commands: [(&str, &str, Message); 26] = [
+    let commands: [(&str, &str, Message); 27] = [
         ("Nuevo workspace con grupo…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al workspace…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
         ("Equipo: Claude manager + Codex worker + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(0))),
         ("Equipo: Claude manager + PI worker", "", Message::TeamRequested(TeamSource::Preset(1))),
         ("Equipo: opencode + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(2))),
+        ("Equipo: jefe + worker", "", Message::LaunchDuo),
         ("Nuevo terminal en este workspace", "Cmd+T", Message::NewTab),
         ("Lanzar agente…", "Cmd+Shift+L", Message::OpenLauncher),
         ("Cerrar panel", "Cmd+W", Message::CloseFocused),
@@ -864,6 +875,105 @@ fn launch_team(app: &mut App, key: Option<String>, root: String, team: team::Tea
             Err(e) => Message::TeamLaunched(clave.clone(), None, vec![(String::new(), Err(e))]),
         },
     )
+}
+
+/// Lo que hace falta para lanzar un equipo: nombres libres, workspace explícito y rutas del binario y del socket.
+#[derive(Debug, Clone)]
+struct DuoPlan {
+    key: String,
+    root: String,
+    jefe: String,
+    worker: String,
+    rows: u16,
+    cols: u16,
+    mcp: String,
+    sock: String,
+    galgo: String,
+}
+
+/// Plan de un equipo nuevo: un workspace y dos nombres que no chocan con los que ya existen. Puro.
+fn plan_equipo(nombres: &[&str], workspaces: &[&str], root: &str, (rows, cols): (u16, u16), rutas: (&str, &str, &str)) -> DuoPlan {
+    let key = launch::free_name("equipo", workspaces);
+    let jefe = launch::free_name("jefe", nombres);
+    let con_jefe: Vec<&str> = nombres.iter().copied().chain(std::iter::once(jefe.as_str())).collect();
+    let worker = launch::free_name("worker", &con_jefe);
+    let (mcp, sock, galgo) = rutas;
+    DuoPlan {
+        key,
+        root: root.to_string(),
+        jefe,
+        worker,
+        rows,
+        cols,
+        mcp: mcp.to_string(),
+        sock: sock.to_string(),
+        galgo: galgo.to_string(),
+    }
+}
+
+/// Lanza el equipo «jefe + worker» desde la paleta. Pestaña nueva; el foco queda en el jefe. Si `claude` falta o falla
+/// el worker, no queda medio equipo: se dice qué pasó y el jefe ya lanzado se quita.
+fn launch_duo(app: &mut App) -> Task<Message> {
+    if app.duo_en_curso {
+        return Task::none();
+    }
+    let galgo = match settings::hooks_binary() {
+        Ok(g) => g,
+        Err(e) => {
+            app.error = Some(format!("no se lanzó el equipo: {e}"));
+            return Task::none();
+        }
+    };
+    let mcp = std::path::Path::new(&galgo).parent().map(|d| d.join("galgo-mcp")).unwrap_or_else(|| "galgo-mcp".into());
+    if !mcp.is_file() {
+        app.error = Some(format!("no se lanzó el equipo: no encuentro galgo-mcp junto a {galgo}"));
+        return Task::none();
+    }
+    let root = cwd_nuevo(app);
+    let nombres: Vec<String> = names(app).into_iter().map(String::from).collect();
+    let nombres: Vec<&str> = nombres.iter().map(String::as_str).collect();
+    let mut workspaces: Vec<&str> = app.explicit.keys().map(String::as_str).collect();
+    workspaces.extend(app.layouts.by_key.keys().map(String::as_str));
+    let size = grid_for(app.window);
+    let sock = galgo_proto::socket_path().to_string_lossy().into_owned();
+    let mcp = mcp.to_string_lossy().into_owned();
+    let plan = plan_equipo(&nombres, &workspaces, &root, size, (&mcp, &sock, &galgo));
+    let req = match launch::duo_request(&plan.jefe, "manager", None, &plan.key, &root, size.0, size.1, &mcp, &sock, &galgo) {
+        Ok(r) => r,
+        Err(e) => {
+            app.error = Some(format!("no se lanzó el equipo: {e}"));
+            return Task::none();
+        }
+    };
+    app.explicit.insert(plan.key.clone(), root);
+    app.roles.insert(plan.jefe.clone(), "manager".into());
+    app.inflight.push(plan.jefe.clone());
+    app.duo_en_curso = true;
+    app.spawn_size = Some(size);
+    Task::perform(
+        async move { tokio::task::spawn_blocking(move || request(req)).await.map_err(|e| e.to_string()).and_then(|r| r) },
+        move |r| Message::DuoJefe(plan.clone(), r),
+    )
+}
+
+/// Traduce el fallo de lanzar `claude` a un mensaje para la persona.
+fn mensaje_equipo(e: &str) -> String {
+    let falta = ["No such file", "no such file", "not found", "No se encuentra"].iter().any(|m| e.contains(m));
+    if falta {
+        "claude no está en el PATH del daemon: no se lanzó el equipo".into()
+    } else {
+        format!("no se lanzó el equipo: {e}")
+    }
+}
+
+/// Título de pestaña con el rol del equipo: «jefe · …» y «worker · …» dicen quién es quién.
+fn titulo_con_rol(p: &PaneInfo, rol: Option<&str>) -> String {
+    let base = titulo_pestana(p);
+    match rol {
+        Some("manager") => format!("jefe · {base}"),
+        Some("worker") => format!("worker · {base}"),
+        _ => base,
+    }
 }
 
 /// Texto envuelto en bracketed paste: los saltos de línea llegan como texto y no como envíos (ni Enter ni `\r`).
@@ -2270,8 +2380,19 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.layouts.split(focus, vertical, p.id);
                     }
                     app.layouts.sync_nombrado(&pane_nombres(app));
-                    app.layouts.focus(p.id);
-                    let task = select(app, p.id);
+                    // El worker de un equipo llega aquí: el foco queda en el jefe, y se avisa cómo se usa.
+                    let duo_jefe = match app.duo_worker.clone() {
+                        Some((worker, jefe)) if worker == p.name => {
+                            app.duo_worker = None;
+                            app.duo_en_curso = false;
+                            app.aviso_ayuda = Some(("Escribe la tarea en el jefe; él la delega al worker".into(), std::time::Instant::now()));
+                            Some(jefe)
+                        }
+                        _ => None,
+                    };
+                    let foco = duo_jefe.unwrap_or(p.id);
+                    app.layouts.focus(foco);
+                    let task = select(app, foco);
                     Task::batch([task, load_panes()])
                 }
                 Err(_) => load_panes(),
@@ -2284,7 +2405,56 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::LaunchFailed(name, e) => {
             app.inflight.retain(|n| *n != name);
             app.pending_split.remove(&name);
-            app.error = Some(e);
+            match app.duo_worker.clone() {
+                // El worker del equipo no arrancó: el jefe ya lanzado se quita, y se dice.
+                Some((worker, jefe)) if worker == name => {
+                    app.duo_worker = None;
+                    app.duo_en_curso = false;
+                    app.error = Some(format!("el worker no arrancó ({e}); se quitó el jefe para no dejar medio equipo"));
+                    send_request(Request::Kill { pane: jefe.to_string(), remove: true, descartar: false }, Message::Killed)
+                }
+                _ => {
+                    app.error = Some(e);
+                    Task::none()
+                }
+            }
+        }
+        Message::LaunchDuo => launch_duo(app),
+        Message::DuoJefe(plan, Ok(data)) => match serde_json::from_value::<PaneInfo>(data) {
+            Ok(p) => {
+                app.inflight.retain(|n| *n != plan.jefe);
+                app.roles.insert(plan.jefe.clone(), "manager".into());
+                app.sizes.insert(p.id, (plan.rows, plan.cols));
+                app.panes.push(p.clone());
+                // El jefe nace en su propia pestaña (su workspace es el del equipo); el worker se parte a su lado.
+                app.layouts.sync_nombrado(&pane_nombres(app));
+                app.layouts.focus(p.id);
+                let req = match launch::duo_request(&plan.worker, "worker", Some(&plan.jefe), &plan.key, &plan.root, plan.rows, plan.cols, &plan.mcp, &plan.sock, &plan.galgo) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        app.duo_en_curso = false;
+                        app.error = Some(format!("no se lanzó el worker: {e}; se quitó el jefe"));
+                        return send_request(Request::Kill { pane: p.id.to_string(), remove: true, descartar: false }, Message::Killed);
+                    }
+                };
+                app.duo_worker = Some((plan.worker.clone(), p.id));
+                app.pending_split.insert(plan.worker.clone(), (p.id, true));
+                app.roles.insert(plan.worker.clone(), "worker".into());
+                let lanzar = spawn_task_sized(app, req, (plan.rows, plan.cols));
+                Task::batch([select(app, p.id), lanzar, load_panes()])
+            }
+            Err(_) => {
+                app.duo_en_curso = false;
+                load_panes()
+            }
+        },
+        Message::DuoJefe(plan, Err(e)) => {
+            app.inflight.retain(|n| *n != plan.jefe);
+            app.roles.remove(&plan.jefe);
+            app.roles.remove(&plan.worker);
+            app.explicit.remove(&plan.key);
+            app.duo_en_curso = false;
+            app.error = Some(mensaje_equipo(&e));
             Task::none()
         }
         Message::SelectRowAt(n) => match app.layouts.en_orden().get(n).map(|(k, i)| ((*k).clone(), *i)) {
@@ -3495,6 +3665,18 @@ fn copia_desde_programa(app: &mut App, id: u32, texto: String) -> Task<Message> 
 
 /// El aviso de copia, abajo a la derecha, mientras esté vigente (3 s): no bloquea nada y se cubre con el resto.
 fn aviso_sobre<'a>(app: &App, base: Element<'a, Message>) -> Element<'a, Message> {
+    // Ayuda de un equipo recién abierto: una línea abajo a la izquierda, unos segundos.
+    let base = match app.aviso_ayuda.as_ref().filter(|(_, cuando)| cuando.elapsed() <= std::time::Duration::from_secs(8)) {
+        Some((texto, _)) => {
+            let ayuda = container(text(texto.clone()).size(theme::SMALL_SIZE).color(theme::TEXT)).padding([6, 12]).style(theme::surface(theme::SIDEBAR));
+            stack(vec![
+                base,
+                container(ayuda).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Left).align_y(iced::alignment::Vertical::Bottom).padding(16).into(),
+            ])
+            .into()
+        }
+        None => base,
+    };
     let Some((pestana, n, cuando)) = app.aviso_copia.as_ref() else { return base };
     if cuando.elapsed() > std::time::Duration::from_secs(3) {
         return base;
@@ -4746,6 +4928,50 @@ mod tests {
     }
 
     /// Cerrar la última pestaña marca la ventana para salir; con otra abierta, no.
+    /// Un segundo equipo en la misma carpeta no se mezcla con el primero: workspace y nombres distintos.
+    #[test]
+    fn un_segundo_equipo_no_choca_de_nombres_ni_de_workspace() {
+        let rutas = ("/b/galgo-mcp", "/s.sock", "/b/galgo");
+        let primero = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas);
+        assert_eq!((primero.key.as_str(), primero.jefe.as_str(), primero.worker.as_str()), ("equipo", "jefe", "worker"));
+        let segundo = plan_equipo(&["jefe", "worker"], &["equipo"], "/tmp/casa", (40, 140), rutas);
+        assert_eq!((segundo.key.as_str(), segundo.jefe.as_str(), segundo.worker.as_str()), ("equipo-2", "jefe-2", "worker-2"));
+    }
+
+    /// El equipo: el jefe llega, el worker se parte a su lado y el foco vuelve al jefe al llegar el worker.
+    #[test]
+    fn el_equipo_enfoca_al_jefe_y_el_worker_se_parte_a_su_lado() {
+        let rutas = ("/b/galgo-mcp", "/s.sock", "/b/galgo");
+        let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas);
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let jefe = pane_info(7, "jefe", Status::Idle);
+        let _ = update(&mut app, Message::DuoJefe(plan.clone(), Ok(serde_json::to_value(&jefe).unwrap())));
+        assert_eq!(app.duo_worker, Some(("worker".to_string(), 7)), "el worker queda pendiente de su jefe");
+        assert_eq!(app.pending_split.get("worker"), Some(&(7, true)), "el worker se parte a la derecha del jefe");
+        assert_eq!(app.roles.get("jefe").map(String::as_str), Some("manager"));
+        assert_eq!(app.roles.get("worker").map(String::as_str), Some("worker"));
+        let worker = pane_info(8, "worker", Status::Idle);
+        let _ = update(&mut app, Message::PaneLaunched(Ok(serde_json::to_value(&worker).unwrap())));
+        assert_eq!(app.selected, Some(7), "el foco queda en el jefe");
+        assert!(app.duo_worker.is_none() && !app.duo_en_curso, "el equipo terminó de lanzarse");
+        assert!(app.aviso_ayuda.as_ref().is_some_and(|(t, _)| t.contains("delega al worker")), "la ayuda temporal");
+        assert_eq!(titulo_con_rol(&jefe, Some("manager")), format!("jefe · {}", titulo_pestana(&jefe)));
+    }
+
+    /// Si el worker no arranca, el jefe se quita y se dice: no queda medio equipo. Si `claude` falta, lo dice claro.
+    #[test]
+    fn un_worker_que_falla_deshace_al_jefe_y_claude_que_falta_se_dice() {
+        let mut app = App { duo_en_curso: true, duo_worker: Some(("worker".into(), 7)), ..Default::default() };
+        let _ = update(&mut app, Message::LaunchFailed("worker".into(), "boom".into()));
+        assert!(app.duo_worker.is_none() && !app.duo_en_curso);
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("se quitó el jefe")), "{:?}", app.error);
+        let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), ("/b/galgo-mcp", "/s.sock", "/b/galgo"));
+        let mut app = App { duo_en_curso: true, ..Default::default() };
+        let _ = update(&mut app, Message::DuoJefe(plan, Err("No such file or directory (os error 2)".into())));
+        assert!(!app.duo_en_curso);
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("claude no está en el PATH del daemon")), "{:?}", app.error);
+    }
+
     /// Al abrir, el foco va a un panel vivo aunque el primero de la lista sea un fantasma con resultado pendiente.
     #[test]
     fn al_abrir_se_enfoca_un_panel_vivo_no_un_fantasma() {

@@ -1760,6 +1760,58 @@ galgo ls | grep -q m155; [ $? -ne 0 ]; check "ya no está en la lista" $?
 galgo kill w155 --remove >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "156. equipo jefe + worker (la construcción de la paleta): delegan entre sí en una carpeta sin git y en HOME; dos equipos no se mezclan; sin claude no queda nada"
+export GALGO_SOCKET="$TMP/c156/g.sock"; mkdir -p "$TMP/c156/casa" "$TMP/c156/home" "$TMP/c156/fb" && chmod 700 "$TMP/c156"
+cat > "$TMP/c156/fb/agente.sh" <<'FAKE_EOF'
+#!/bin/sh
+emite() { echo "{\"hook_event_name\":\"$1\"}" | galgo hook claude >/dev/null 2>&1; }
+printf '%s\n' "$@" > "$TMP_ARGS_DIR/$GALGO_PANE_NAME.args" 2>/dev/null
+emite Stop
+while printf '> '; IFS= read -r linea; do
+  case "$linea" in
+    *DELEGAR:*)
+      to=$(echo "$linea" | sed -n 's/.*DELEGAR:\([A-Za-z0-9_-]*\).*/\1/p')
+      galgo delegate "$to" crea x.txt >"$TMP_ARGS_DIR/$GALGO_PANE_NAME.delegate.$to" 2>&1; emite Stop ;;
+    *"tarea #"*)
+      id=$(echo "$linea" | sed -n 's/.*tarea #\([0-9][0-9]*\).*/\1/p')
+      galgo task done "$id" "hecho" >/dev/null 2>&1 ;;
+  esac
+  emite Stop   # cada entrada (tarea, resultado o aviso) cierra un turno, como en Claude
+done
+FAKE_EOF
+printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$TMP/c156/fb/agente.sh" > "$TMP/c156/fb/claude"; chmod +x "$TMP/c156/fb/agente.sh" "$TMP/c156/fb/claude"
+ANTES_PATH="$PATH"; export PATH="$TMP/c156/fb:$PATH" TMP_ARGS_DIR="$TMP/c156"
+galgo spawn jefe --orquestador --rol manager --workspace equipo --cwd "$TMP/c156/casa" -- claude >/dev/null
+galgo spawn worker --orquestador --rol worker --manager jefe --workspace equipo --cwd "$TMP/c156/casa" -- claude >/dev/null
+galgo spawn jefe-2 --orquestador --rol manager --workspace equipo-2 --cwd "$TMP/c156/casa" -- claude >/dev/null
+galgo spawn worker-2 --orquestador --rol worker --manager jefe-2 --workspace equipo-2 --cwd "$TMP/c156/casa" -- claude >/dev/null
+galgo spawn jefe-3 --orquestador --rol manager --workspace equipo-3 --cwd "$TMP/c156/home" -- claude >/dev/null
+galgo spawn worker-3 --orquestador --rol worker --manager jefe-3 --workspace equipo-3 --cwd "$TMP/c156/home" -- claude >/dev/null
+for i in $(seq 1 60); do python3 -c 'import json,subprocess,sys
+ps=json.loads(subprocess.run(["galgo","--json","ls"],capture_output=True,text=True).stdout)
+sys.exit(0 if all(p.get("hooked") for p in ps if p["name"] in ("jefe","worker","jefe-2","worker-2","jefe-3","worker-3")) else 1)' && break; sleep 0.25; done
+[ ! -e "$TMP/c156/casa/.git" ] && ! git -C "$TMP/c156/casa" rev-parse >/dev/null 2>&1; check "la carpeta de prueba no es un repo git" $?
+galgo send jefe "DELEGAR:worker" >/dev/null
+ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "jefe → worker" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "el jefe delega al worker en una carpeta sin git y el resultado vuelve" $?
+galgo send worker "DELEGAR:jefe" >/dev/null
+ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "worker → jefe" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "el worker delega de vuelta al jefe (la relación va en los dos sentidos)" $?
+galgo send jefe-2 "DELEGAR:worker-2" >/dev/null
+ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "jefe-2 → worker-2" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "el segundo equipo, en la misma carpeta, delega dentro de sí" $?
+galgo send jefe "DELEGAR:worker-2" >/dev/null; sleep 1.5
+grep -q "otro workspace" "$TMP/c156/jefe.delegate.worker-2" 2>/dev/null; check "un equipo no delega en el otro (otro workspace)" $?
+galgo send jefe-3 "DELEGAR:worker-3" >/dev/null
+ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "jefe-3 → worker-3" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "el equipo en HOME (sin git) también delega" $?
+galgo --json ls | python3 -c 'import json,sys; ps={p["name"]:p for p in json.load(sys.stdin)}; sys.exit(0 if ps["worker-2"].get("workspace")=="equipo-2" and ps["jefe"].get("workspace")=="equipo" else 1)'; check "cada equipo conserva su workspace" $?
+galgo spawn sinclaude --orquestador --rol manager --cwd "$TMP/c156/casa" -- /nonexistent/dir/claude >/dev/null 2>&1; [ $? -ne 0 ]; check "sin claude, el lanzamiento falla" $?
+galgo ls | grep -q sinclaude; [ $? -ne 0 ]; check "y no queda ningún panel a medias" $?
+for p in jefe worker jefe-2 worker-2 jefe-3 worker-3; do galgo kill "$p" --remove >/dev/null 2>&1; done
+export PATH="$ANTES_PATH"; unset TMP_ARGS_DIR
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"

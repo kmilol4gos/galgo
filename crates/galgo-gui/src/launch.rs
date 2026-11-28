@@ -240,9 +240,54 @@ pub fn agent_request(
     }
 }
 
+/// Equipo de dos desde la paleta: jefe (manager) y worker, ambos claude en modo orquestador. Los argumentos de arranque
+/// (MCP, rol y hook) son los de la CLI (`galgo spawn --orquestador`), no una copia; el workspace es explícito, así que
+/// delegan entre sí en cualquier carpeta (con o sin git).
+#[allow(clippy::too_many_arguments)]
+pub fn duo_request(
+    name: &str,
+    rol: &str,
+    manager: Option<&str>,
+    workspace: &str,
+    cwd: &str,
+    rows: u16,
+    cols: u16,
+    mcp: &str,
+    sock: &str,
+    galgo: &str,
+) -> Result<Request, String> {
+    let cmd = galgo_proto::orquestacion::argv(&["claude".to_string()], name, rol, mcp, sock, galgo)?;
+    Ok(Request::Spawn {
+        name: name.to_string(),
+        cmd,
+        cwd: Some(cwd.to_string()),
+        manager: manager.map(str::to_string),
+        inject: false,
+        rows,
+        cols,
+        workspace: Some(workspace.to_string()),
+        worktree: None,
+        orquestador: true,
+    })
+}
+
 #[cfg(test)]
 mod agente_tests {
     use super::*;
+
+    /// Equipo: el jefe no tiene manager, el worker sí; ambos en modo orquestador con su rol, en el workspace del equipo.
+    #[test]
+    fn el_equipo_usa_los_argumentos_del_orquestador_y_su_workspace() {
+        let jefe = duo_request("jefe", "manager", None, "equipo", "/tmp/x", 40, 140, "/b/galgo-mcp", "/s.sock", "/b/galgo").unwrap();
+        let Request::Spawn { cmd, manager, workspace, orquestador, .. } = jefe else { panic!("spawn") };
+        assert!(orquestador && manager.is_none() && workspace.as_deref() == Some("equipo"));
+        assert_eq!(cmd[0], "claude");
+        assert!(cmd.iter().any(|a| a == "--settings") && cmd.iter().any(|a| a == "--mcp-config"), "{cmd:?}");
+        let worker = duo_request("worker", "worker", Some("jefe"), "equipo", "/tmp/x", 40, 140, "/b/galgo-mcp", "/s.sock", "/b/galgo").unwrap();
+        let Request::Spawn { manager, .. } = worker else { panic!("spawn") };
+        assert_eq!(manager.as_deref(), Some("jefe"));
+        assert!(duo_request("x", "jefe", None, "w", "/", 1, 1, "/m", "/s", "/g").is_err(), "rol inventado");
+    }
 
     /// Rol y aislamiento: nombres estables que van y vuelven; un valor desconocido no entra.
     #[test]

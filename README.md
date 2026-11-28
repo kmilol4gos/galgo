@@ -53,12 +53,19 @@ On macOS, with no dialog taking keyboard focus:
 
 Galgo can coordinate agent panels through its CLI, hooks, and MCP server. This is **experimental and has not been validated as an end-to-end workflow with real agents**; do not rely on it for unattended work. Hooks are opt-in and only report from galgo panels. See the [Spanish guide](docs/guia-uso.md) and [hook notes](docs/hooks-agents.md) for setup, coverage, and limitations. OpenCode hooks are not implemented.
 
+### Equipo jefe + worker (⌘ ⇧ P)
+
+The command palette has **«Equipo: jefe + worker»**. It opens a new tab with two Claude panels side by side: `jefe` (manager, on the left, focused) and `worker`, both in orchestrator mode, in the folder of the focused panel (your home folder if there is none). Write the task in `jefe`; it delegates to `worker`, and the result comes back to `jefe` by itself. Each team gets its own workspace (`equipo`, `equipo-2`…), so a second team in the same folder does not mix with the first, and the pair works outside git repositories. Trust and permission dialogs are always answered by you. If `claude` is not on the daemon's PATH, galgo says so and starts nothing; if the worker fails to start, the manager is removed again.
+
+The same team can be started from the terminal with `galgo spawn --orquestador --rol manager --workspace <name> -- claude` and `galgo spawn --orquestador --rol worker --manager <jefe> --workspace <name> -- claude`.
+
 ## Known limitations
 
 - Only macOS has been tested; Linux is not verified.
 - The app is unsigned and not notarized. Gatekeeper may block a downloaded build; review macOS security prompts before opening it.
 - The repository vendors patched copies of `iced_winit` and `vt100` under `vendor/`.
 - The app launcher invokes a login shell to obtain PATH. A daemon that was already running retains its existing environment.
+- A team survives closing and reopening the app while the daemon keeps running. If the daemon itself restarts, a missing team agent is relaunched as a plain shell, not as an orchestrated agent.
 - Release archives target the architecture named in the archive, not a universal binary. See [release instructions](docs/release.md).
 
 ## License
