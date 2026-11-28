@@ -391,7 +391,8 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     }
     bar = bar
         .push(proyecto_control(app))
-        .push(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab))
+        // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
+        .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })
         .push(mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow))
         .push(icon_button(text("⌘").size(14).color(MUTED).into(), "Paleta de comandos  ⌘⇧P", Message::OpenPalette))
         .push(Space::with_width(8));
