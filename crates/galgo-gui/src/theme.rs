@@ -20,19 +20,22 @@ pub const BORDER: Color = Color::from_rgb(0.275, 0.259, 0.231);
 pub const TEXT: Color = Color::from_rgb(0.925, 0.890, 0.824);
 /// Texto de las filas no seleccionadas: un punto más apagado que `TEXT`.
 pub const TEXT_SOFT: Color = Color::from_rgb(0.788, 0.749, 0.682);
-pub const MUTED: Color = Color::from_rgb(0.561, 0.518, 0.459);
-pub const DIM: Color = Color::from_rgb(0.420, 0.388, 0.345);
+/// Texto de tercer nivel. Aclarado hasta 4,5:1 sobre la selección (antes 2,6:1).
+pub const MUTED: Color = Color::from_rgb(0.726, 0.699, 0.662);
+/// Texto de apoyo: como `MUTED` (antes 1,6:1 sobre la selección). Ya no es un gris casi invisible.
+pub const DIM: Color = Color::from_rgb(0.716, 0.700, 0.679);
 /// Acento suave: azul apagado, para foco y selección. El cursor lo usa semitransparente.
-pub const ACCENT: Color = Color::from_rgb(0.435, 0.608, 0.820);
+pub const ACCENT: Color = Color::from_rgb(0.585, 0.712, 0.868);
 /// Relleno del cursor de bloque: el acento con transparencia, para no tapar el carácter bajo él.
 pub const CURSOR: Color = Color { a: 0.55, ..ACCENT };
 /// Cursor de un panel sin foco: el mismo acento, más tenue, para que se vea dónde está sin competir.
 pub const CURSOR_IDLE: Color = Color { a: 0.22, ..ACCENT };
-pub const WORKING: Color = Color::from_rgb(0.435, 0.659, 0.784);
-pub const BLOCKED: Color = Color::from_rgb(0.878, 0.659, 0.290);
-pub const DONE: Color = Color::from_rgb(0.561, 0.749, 0.498);
-pub const FAILED: Color = Color::from_rgb(0.851, 0.451, 0.420);
-pub const IDLE: Color = Color::from_rgb(0.369, 0.337, 0.286);
+pub const WORKING: Color = Color::from_rgb(0.545, 0.725, 0.826);
+pub const BLOCKED: Color = Color::from_rgb(0.879, 0.663, 0.299);
+pub const DONE: Color = Color::from_rgb(0.563, 0.750, 0.501);
+pub const FAILED: Color = Color::from_rgb(0.901, 0.635, 0.614);
+/// Marca de «en calma» y «sin datos»: no es texto, basta 3:1 (antes 1,8:1).
+pub const IDLE: Color = Color::from_rgb(0.587, 0.566, 0.532);
 
 /// Fuente de la interfaz: proporcional, como el chrome de Rex. El monoespacio queda para el terminal y los datos
 /// técnicos (ramas, rutas), con `MONO`.
@@ -252,6 +255,43 @@ pub fn field(_: &Theme, status: iced::widget::text_input::Status) -> iced::widge
         placeholder: DIM,
         value: TEXT,
         selection: Color { a: 0.35, ..ACCENT },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Luminancia relativa de WCAG de un color (0 negro, 1 blanco).
+    fn luminancia(c: Color) -> f32 {
+        let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    /// Razón de contraste de WCAG entre dos colores.
+    fn razon(a: Color, b: Color) -> f32 {
+        let (la, lb) = (luminancia(a), luminancia(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    /// Todo texto de la interfaz llega a 4,5:1 sobre cada superficie donde puede aparecer, también la selección.
+    #[test]
+    fn el_texto_cumple_4_5_sobre_todas_las_superficies() {
+        let superficies = [BG, SIDEBAR, SELECTED];
+        for (nombre, c) in [("TEXT", TEXT), ("TEXT_SOFT", TEXT_SOFT), ("MUTED", MUTED), ("DIM", DIM), ("FAILED", FAILED), ("WORKING", WORKING), ("DONE", DONE), ("BLOCKED", BLOCKED), ("ACCENT", ACCENT)] {
+            for s in superficies {
+                let r = razon(c, s);
+                assert!(r >= 4.5, "{nombre} sobre {s:?}: {r:.2}:1 (hacen falta 4,5)");
+            }
+        }
+    }
+
+    /// Las marcas de estado que no son texto (el anillo de «en calma») llegan a 3:1 sobre el fondo y la barra.
+    #[test]
+    fn las_marcas_de_estado_llegan_a_3_a_1() {
+        for s in [BG, SIDEBAR] {
+            assert!(razon(IDLE, s) >= 3.0, "IDLE sobre {s:?}: {:.2}:1", razon(IDLE, s));
+        }
     }
 }
 
