@@ -190,7 +190,8 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         }
         fila.into()
     };
-    Some(container(contenido).padding([6, 0]).width(Length::Fill).into())
+    // Alineada con el texto de la terminal: el mismo margen interior que la columna.
+    Some(container(contenido).padding(iced::Padding { top: 6.0, bottom: 6.0, left: LEAF_PAD, right: LEAF_PAD }).width(Length::Fill).into())
 }
 
 /// Aviso de una línea: solo de quien te espera, si no es el panel que se ve. Con varios, el primero y «+N».
@@ -208,7 +209,7 @@ pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let linea = row![chrome::dot(theme::BLOCKED, 7.0), text(texto).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)]
         .spacing(8)
         .align_y(Alignment::Center);
-    Some(mouse_area(container(linea).padding([6, 0]).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
+    Some(mouse_area(container(linea).padding(iced::Padding { top: 6.0, bottom: 6.0, left: LEAF_PAD, right: LEAF_PAD }).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
 }
 
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.

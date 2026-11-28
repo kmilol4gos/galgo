@@ -1801,7 +1801,7 @@ galgo send jefe-2 "DELEGAR:worker-2" >/dev/null
 ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "jefe-2 → worker-2" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "el segundo equipo, en la misma carpeta, delega dentro de sí" $?
 galgo send jefe "DELEGAR:worker-2" >/dev/null; sleep 1.5
-grep -q "otro workspace" "$TMP/c156/jefe.delegate.worker-2" 2>/dev/null; check "un equipo no delega en el otro (otro workspace)" $?
+grep -q "otro proyecto" "$TMP/c156/jefe.delegate.worker-2" 2>/dev/null; check "un equipo no delega en el otro (otro proyecto)" $?
 galgo send jefe-3 "DELEGAR:worker-3" >/dev/null
 ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "jefe-3 → worker-3" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "el equipo en HOME (sin git) también delega" $?
