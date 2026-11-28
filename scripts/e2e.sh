@@ -1882,6 +1882,22 @@ sleep 8
 for p in jefe158 worker158; do galgo kill "$p" --remove >/dev/null 2>&1; done
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "159. mover un panel a otro proyecto: cambia su workspace; un nombre vacío se rechaza"
+export GALGO_SOCKET="$TMP/c159/g.sock"; mkdir -p "$TMP/c159" && chmod 700 "$TMP/c159"
+# en_proyecto PROYECTO PANEL: el panel aparece bajo el encabezado de ese proyecto en `galgo ls`.
+en_proyecto() { galgo ls | awk -v p="$1" -v n="$2" 'index($0,"── ")==1 { en = index($0, "── " p " ") == 1; next } en && $2 == n { f = 1 } END { exit !f }'; }
+galgo spawn uno159 --workspace plata159 -- bash --norc >/dev/null
+galgo spawn dos159 --workspace plata159 -- bash --norc >/dev/null
+galgo mover uno159 optica159 >/dev/null; check "mover un panel a otro proyecto" $?
+en_proyecto optica159 uno159; check "el panel aparece en su proyecto nuevo" $?
+! en_proyecto plata159 uno159; check "el proyecto de origen ya no lo tiene" $?
+en_proyecto plata159 dos159; check "el otro panel del origen se queda donde estaba" $?
+! galgo mover dos159 "   " >/dev/null 2>&1; check "un proyecto vacío se rechaza" $?
+en_proyecto plata159 dos159; check "y el panel sigue en su proyecto" $?
+galgo kill uno159 --remove >/dev/null 2>&1; galgo kill dos159 --remove >/dev/null 2>&1
+galgo stop >/dev/null 2>&1
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"

@@ -304,6 +304,12 @@ pub enum Request {
         pane: String,
         title: String,
     },
+    /// Mueve un panel a otro proyecto (workspace con nombre). Un agente orquestado no cambia de proyecto: su
+    /// delegación se limita a su workspace.
+    SetWorkspace {
+        pane: String,
+        workspace: String,
+    },
     Inbox {
         pane: String,
     },

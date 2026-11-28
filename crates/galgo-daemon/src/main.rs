@@ -1733,7 +1733,7 @@ impl Daemon {
             req,
             Request::Spawn { .. } | Request::Done { .. } | Request::Hook { .. }
                 | Request::Ack { .. } | Request::Kill { .. } | Request::Wait { .. }
-                | Request::Delegate { .. } | Request::TaskDone { .. }
+                | Request::Delegate { .. } | Request::TaskDone { .. } | Request::SetWorkspace { .. }
         );
         let out = match req {
             Request::Wait { waiter, target, timeout_secs, .. } => {
@@ -1815,7 +1815,8 @@ impl Daemon {
             | Request::Resize { pane, .. }
             | Request::Watch { pane }
             | Request::Kill { pane, .. }
-            | Request::Worktree { pane, .. } => alcance(pane)?,
+            | Request::Worktree { pane, .. }
+            | Request::SetWorkspace { pane, .. } => alcance(pane)?,
             Request::Spawn { .. } if orquestado => bail!("un agente orquestado no lanza paneles"),
             Request::Shutdown => bail!("un panel no detiene el daemon"),
             _ => {}
@@ -2239,6 +2240,21 @@ impl Daemon {
                 let id = st.resolve(&pane)?;
                 let title = title.trim().to_string();
                 st.panes.get_mut(&id).unwrap().title = (!title.is_empty()).then_some(title);
+                Ok(json!({}))
+            }
+            Request::SetWorkspace { pane, workspace } => {
+                let workspace = workspace.trim().to_string();
+                check_text("el proyecto", &workspace, MAX_LABEL)?;
+                if workspace.is_empty() {
+                    bail!("el proyecto no puede estar vacío");
+                }
+                let mut st = self.state.lock().unwrap();
+                let id = st.resolve(&pane)?;
+                let p = st.panes.get_mut(&id).unwrap();
+                if p.orquestador {
+                    bail!("un agente orquestado no cambia de proyecto: su delegación es de su workspace");
+                }
+                p.workspace = Some(workspace);
                 Ok(json!({}))
             }
             Request::Delegate { to, task, context } => {
@@ -3381,6 +3397,30 @@ mod tests_fantasmas {
         let mut st = State { epoch: 3, ..State::default() };
         st.panes.insert(2, fantasma(2, "m", None));
         assert!(st.ghost_plan("m", Some(2)).is_err());
+    }
+
+    /// Mover un panel a otro proyecto cambia su workspace en la lista; un agente orquestado no se mueve; un nombre
+    /// vacío o con control se rechaza.
+    #[test]
+    fn mover_de_proyecto_cambia_el_workspace() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut p = fantasma(1, "claude", None);
+        p.ghost = false;
+        p.workspace = Some("plataforma".into());
+        st.panes.insert(1, p);
+        let mut o = fantasma(2, "jefe", None);
+        o.ghost = false;
+        o.orquestador = true;
+        o.workspace = Some("plataforma".into());
+        st.panes.insert(2, o);
+        let d = daemon_con(st);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(d.handle(None, Request::SetWorkspace { pane: "claude".into(), workspace: " optica ".into() })).unwrap();
+        assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"));
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { pane: "1".into(), workspace: "  ".into() })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { pane: "1".into(), workspace: "a\u{1b}b".into() })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { pane: "jefe".into(), workspace: "optica".into() })).is_err(), "un orquestado no se mueve");
+        assert_eq!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("plataforma"));
     }
 
     /// Paso 2 (rex): el título de la tarea llega a la lista de paneles; uno vacío lo borra; un título con caracteres
