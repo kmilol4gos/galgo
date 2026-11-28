@@ -169,7 +169,7 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     };
     // Ancho del contenido: sin esto la línea de foco (Fill) reparte la fila entre todas las entradas.
     let caja = column![fila, linea_foco].spacing(4).width(Length::Shrink);
-    mouse_area(container(caja).width(Length::Shrink).padding([5, 0])).on_press(Message::Select(p.id)).into()
+    mouse_area(container(caja).width(Length::Shrink).padding([5, 0])).on_press(Message::Select(p.id)).on_right_press(Message::AbrirMenu(Menu::Contexto(p.id))).into()
 }
 
 /// Fila del equipo: una entrada por panel. Con más de `MAX_EQUIPO`, «+N» despliega la lista completa en vertical.
@@ -248,9 +248,10 @@ pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
     let equipo = 34.0 + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
+    // Solo el «+ Agregar» ocupa filas; el contextual flota sobre la barra y no mueve nada.
     let menu = match app.menu {
         Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
-        None => 0.0,
+        _ => 0.0,
     };
     let aviso = if aviso(app, key).is_some() { 30.0 } else { 0.0 };
     equipo + menu + aviso
@@ -499,5 +500,29 @@ mod tests {
         assert_eq!(app.menu, Some((Menu::Agregar, 0)), "y dan la vuelta");
         let _ = crate::update(&mut app, Message::MenuElegir(0));
         assert!(app.menu.is_none(), "elegir cierra el menú");
+    }
+
+    /// El menú contextual de un panel ofrece renombrar, mover a cada OTRO proyecto y cerrar; renombrar cambia el papel
+    /// que se muestra. Un panel fuera de su proyecto (pestaña suelta) sigue teniendo el mismo menú.
+    #[test]
+    fn menu_contextual_de_panel_renombra_mueve_y_cierra() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        app.explicit.insert("optica".into(), "/tmp/o".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        app.layouts.new_tab("plataforma", 1);
+        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Contexto(1)).into_iter().map(|(e, _)| e).collect();
+        assert!(etiquetas.contains(&"Renombrar…".to_string()));
+        assert!(etiquetas.contains(&"Mover a «optica»".to_string()));
+        assert!(!etiquetas.contains(&"Mover a «plataforma»".to_string()), "no a su propio proyecto");
+        assert!(etiquetas.contains(&"Cerrar panel".to_string()));
+        let _ = crate::update(&mut app, Message::RenombrarPapel(1));
+        assert_eq!(app.papel_en_edicion.as_ref().map(|(id, _)| *id), Some(1));
+        app.papel_en_edicion = Some((1, "jefe".into()));
+        let _ = crate::update(&mut app, Message::PapelConfirmado);
+        assert_eq!(app.roles.get("agente").map(String::as_str), Some("jefe"));
+        assert_eq!(etiqueta_agente(&app, &app.panes[0]), "jefe · shell", "el papel nuevo se muestra");
+        let suelto = App::default();
+        assert!(crate::items_menu(&suelto, Menu::Contexto(9)).iter().any(|(e, _)| e == "Cerrar panel"));
     }
 }

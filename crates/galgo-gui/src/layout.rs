@@ -304,6 +304,11 @@ impl Layouts {
         }
     }
 
+    /// Paneles de la pestaña que lleva el panel `id` (vacío si no tiene).
+    pub fn tab_de(&self, id: u32) -> Vec<u32> {
+        self.by_key.values().flat_map(|ws| ws.tabs.iter()).find(|t| t.root.ids().contains(&id)).map(|t| t.root.ids()).unwrap_or_default()
+    }
+
     /// Quita de su proyecto la pestaña que lleva el panel `id` y la añade, con su orden, al final de `destino`. Devuelve
     /// sus paneles (vacío si el panel no tiene pestaña). Si su proyecto se queda sin pestañas, deja de existir.
     pub fn mover_pestana(&mut self, id: u32, destino: &str) -> Vec<u32> {

@@ -274,6 +274,8 @@ struct App {
     nombre_proyecto: Option<String>,
     /// Menú abierto (y su elección con el teclado).
     menu: Option<(Menu, usize)>,
+    /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
+    papel_en_edicion: Option<(u32, String)>,
     /// Agentes instalados según el PATH del daemon (claude, opencode, pi), leídos al abrir «+ Agregar».
     programas: Vec<String>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
@@ -462,6 +464,12 @@ enum Message {
     MenuElegir(usize),
     ProgramasLeidos(Result<serde_json::Value, String>),
     AgregarAgente(String),
+    /// Menú contextual de un panel: renombrar su papel, moverlo a otro proyecto (con su pestaña), o cerrarlo.
+    RenombrarPapel(u32),
+    PapelConfirmado,
+    CancelarPapel,
+    MoverPanelAProyecto(u32, String),
+    CerrarPanel(u32),
     /// «+ Proyecto» (y ⌘⇧N): abre el campo de nombre en la barra. Enter crea el proyecto; Esc cancela.
     AbrirNuevoProyecto,
     CancelarNombreProyecto,
@@ -1151,6 +1159,14 @@ fn open_terminal(app: &mut App, path: String) -> Task<Message> {
     spawn_shell_en(app, path, None)
 }
 
+/// Pide mover los paneles `ids` (su pestaña) a `destino`. El daemon decide: si uno es orquestado, no se mueve ninguno.
+fn pedir_mover(app: &mut App, ids: Vec<u32>, destino: String) -> Task<Message> {
+    let Some(&referencia) = ids.first() else { return Task::none() };
+    app.mover_pendiente = Some((destino.clone(), referencia));
+    let paneles = ids.iter().map(|id| id.to_string()).collect();
+    send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
+}
+
 /// Ítems de un menú, en orden, con el mensaje que ejecuta cada uno. «+ Agregar»: terminal y los agentes instalados.
 fn items_menu(app: &App, m: Menu) -> Vec<(String, Message)> {
     match m {
@@ -1163,6 +1179,16 @@ fn items_menu(app: &App, m: Menu) -> Vec<(String, Message)> {
             }
             items
         }
+        Menu::Contexto(id) => {
+            let mut items = vec![("Renombrar…".to_string(), Message::RenombrarPapel(id))];
+            let actual = app.layouts.key_of(id);
+            for k in app.explicit.keys().filter(|k| actual.as_deref() != Some(k.as_str())) {
+                let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
+                items.push((format!("Mover a «{visible}»"), Message::MoverPanelAProyecto(id, k.clone())));
+            }
+            items.push(("Cerrar panel".to_string(), Message::CerrarPanel(id)));
+            items
+        }
     }
 }
 
@@ -1170,6 +1196,8 @@ fn items_menu(app: &App, m: Menu) -> Vec<(String, Message)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     Agregar,
+    /// Menú contextual de un panel (clic derecho en su entrada o su pestaña, o Mayús+F10).
+    Contexto(u32),
 }
 
 /// Un shell nuevo en `path`, dentro del proyecto `grupo` si lo hay. Al llegar, su panel toma el foco.
@@ -3052,13 +3080,42 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 return Task::none();
             }
             let ids: Vec<u32> = app.layouts.by_key.get(&origen).and_then(|ws| ws.tabs.get(ws.active)).map(|t| t.root.ids()).unwrap_or_default();
-            if ids.is_empty() {
+            pedir_mover(app, ids, destino)
+        }
+        Message::MoverPanelAProyecto(id, destino) => {
+            app.menu = None;
+            if app.layouts.key_of(id).as_deref() == Some(destino.as_str()) || !app.explicit.contains_key(&destino) {
                 return Task::none();
             }
-            // El daemon decide: un agente orquestado no cambia de proyecto y, entonces, no cambia ninguno.
-            app.mover_pendiente = Some((destino.clone(), ids[0]));
-            let paneles = ids.iter().map(|id| id.to_string()).collect();
-            send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
+            let ids = app.layouts.tab_de(id);
+            pedir_mover(app, ids, destino)
+        }
+        Message::RenombrarPapel(id) => {
+            app.menu = None;
+            let Some(p) = app.panes.iter().find(|p| p.id == id) else { return Task::none() };
+            let actual = app.roles.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
+            app.papel_en_edicion = Some((id, actual));
+            Task::none()
+        }
+        Message::PapelConfirmado => {
+            let Some((id, texto)) = app.papel_en_edicion.take() else { return Task::none() };
+            let limpio: String = texto.trim().chars().filter(|c| !c.is_control()).take(24).collect();
+            if let Some(p) = app.panes.iter().find(|p| p.id == id) {
+                if !limpio.is_empty() {
+                    app.roles.insert(p.name.clone(), limpio);
+                    persist_workspaces(app);
+                }
+            }
+            Task::none()
+        }
+        Message::CancelarPapel => {
+            app.papel_en_edicion = None;
+            Task::none()
+        }
+        Message::CerrarPanel(id) => {
+            app.menu = None;
+            let t = select(app, id);
+            Task::batch([t, update(app, Message::AskClose)])
         }
         Message::SaltarAEspera => {
             let ids: Vec<u32> = match proyecto::activa(app) {
@@ -3413,6 +3470,27 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ => Task::none(),
                 };
             }
+            // Papel de un panel (en la barra): escribe, Enter guarda, Esc cancela; nada llega al terminal.
+            if app.papel_en_edicion.is_some() {
+                return match &key {
+                    Key::Named(Named::Enter) => update(app, Message::PapelConfirmado),
+                    Key::Named(Named::Escape) => update(app, Message::CancelarPapel),
+                    Key::Named(Named::Backspace) => {
+                        if let Some((_, t)) = app.papel_en_edicion.as_mut() {
+                            t.pop();
+                        }
+                        Task::none()
+                    }
+                    _ => {
+                        if !modifiers.command() {
+                            if let (Some(t), Some((_, buf))) = (text.as_deref().filter(|t| !t.chars().any(char::is_control)), app.papel_en_edicion.as_mut()) {
+                                buf.push_str(t);
+                            }
+                        }
+                        Task::none()
+                    }
+                };
+            }
             // Nombre de un proyecto nuevo (en la barra): escribe, Enter crea, Esc cancela; nada llega al terminal.
             if app.nombre_proyecto.is_some() {
                 return match &key {
@@ -3460,6 +3538,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ if modifiers.command() && matches!(&key, Key::Character(c) if c.as_str() == "k") => update(app, Message::ClosePalette),
                     _ => Task::none(),
                 };
+            }
+            // Mayús+F10: el menú contextual del panel enfocado (teclado, sin ratón).
+            if modifiers.shift() && matches!(&key, Key::Named(Named::F10)) {
+                if let Some(id) = app.selected {
+                    return update(app, Message::AbrirMenu(Menu::Contexto(id)));
+                }
             }
             // Atajos de proyecto (⌘1…⌘9 del agente, ⌘J, Ctrl+Tab, ⌘⌥←/→): solo sin diálogos abiertos.
             if app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
@@ -4015,6 +4099,7 @@ fn view(app: &App) -> Element<'_, Message> {
     .style(theme::surface(BG))
     .into();
     let base = aviso_sobre(app, base);
+    let base = chrome::menu_contexto_overlay(app, base);
     if app.settings.is_some() {
         return chrome::floating(base, chrome::settings_panel(app), 820.0, Message::CloseSettings);
     }

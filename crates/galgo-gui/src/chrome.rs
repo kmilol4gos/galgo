@@ -342,6 +342,12 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
 
 /// «+ Proyecto», siempre visible en la barra. Con el campo abierto, muestra el nombre que se escribe y cómo seguir.
 fn proyecto_control(app: &App) -> Element<'_, Message> {
+    if let Some((id, papel)) = app.papel_en_edicion.as_ref() {
+        let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+        return container(text(format!("Papel de {nombre}: {papel}▏    Enter guarda · Esc cancela")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT))
+            .padding([0, 10])
+            .into();
+    }
     if let Some(nombre) = app.nombre_proyecto.as_deref() {
         return container(text(format!("Nombre del proyecto: {nombre}▏    Enter crea · Esc cancela")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT))
             .padding([0, 10])
@@ -351,6 +357,20 @@ fn proyecto_control(app: &App) -> Element<'_, Message> {
         .padding([4, 10])
         .on_press(Message::AbrirNuevoProyecto);
     tooltip(boton, container(text("Nuevo proyecto  ⌘⇧N").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Bottom).into()
+}
+
+/// Menú contextual: flota bajo la barra, centrado, sin velo. Sus ítems y su elección vienen de `items_menu`.
+pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Message> {
+    let Some((Menu::Contexto(id), sel)) = app.menu else { return base };
+    let mut lista = column![].spacing(2);
+    for (i, (etiqueta, _)) in items_menu(app, Menu::Contexto(id)).into_iter().enumerate() {
+        let marcado = i == sel;
+        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::TEXT } else { theme::TEXT_SOFT });
+        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::ACCENT), texto].spacing(8);
+        lista = lista.push(mouse_area(container(fila).padding([5, 8])).on_press(Message::MenuElegir(i)));
+    }
+    let caja = container(lista).padding(6).width(Length::Fixed(260.0)).style(theme::overlay);
+    stack(vec![base, container(caja).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).padding(iced::Padding { top: 56.0, ..Default::default() }).into()]).into()
 }
 
 pub fn tabs_bar(app: &App) -> Element<'_, Message> {
@@ -379,7 +399,8 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
                 .collect();
             bar = bar.push(group_pill(app, key.clone(), pestanas));
         } else {
-            bar = bar.push(boton_pestana(app, key, i, tab, active));
+            // Clic derecho sobre la pestaña: su menú contextual (renombrar, mover a un proyecto, cerrar).
+            bar = bar.push(mouse_area(boton_pestana(app, key, i, tab, active)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(tab.focus))));
         }
     }
     // Con un solo panel no hay cabecera en el marco: sus acciones de split van aquí, en la barra superior.
