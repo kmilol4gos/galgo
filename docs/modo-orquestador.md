@@ -17,6 +17,7 @@ galgo es el cartero: los agentes no se hablan directo. Aprobado por el usuario c
 - Workspace explícito por equipo (`equipo`, `equipo-2`…): delegan entre sí en cualquier carpeta, también fuera de git y en el HOME. Dos equipos en la misma carpeta no se mezclan ni chocan de nombres (`jefe-2`, `worker-2`).
 - La pestaña se llama «jefe + worker · <carpeta>»; la cabecera de cada panel, «jefe · <título> · <carpeta>» (o «worker · …»). Los roles se guardan con las preferencias, así que el equipo sigue etiquetado tras cerrar y abrir la GUI (mientras el daemon siga vivo).
 - El workspace del daemon del equipo (`equipo`, `equipo-2`…) es interno: solo define el alcance de la delegación.
+- **Un solo canal de resultado**: en orquestación el resultado de una tarea llega por la tarea (`galgo_task_done`). El turno de un worker que tuvo una tarea (y la cerró) no manda al manager la nota «terminó» con el texto final del turno. Si el turno acaba con la tarea abierta, el manager se entera una vez por tarea («sin cerrar la tarea #N»). Un fallo, un bloqueo o una salida del worker sí avisan siempre.
 - `galgo tasks` de un manager orquestado confirma el resultado de las tareas terminadas que le muestra: no se le vuelve a pegar. Una lectura de una persona no confirma.
 - Si `claude` no está en el PATH del daemon, la GUI lo dice y no lanza nada. Si el worker no arranca, el jefe ya lanzado se quita: no queda medio equipo.
 - Una línea de ayuda temporal: «Escribe la tarea en el jefe; él la delega al worker».

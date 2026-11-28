@@ -1845,6 +1845,43 @@ for p in jefe157 worker157; do galgo kill "$p" --remove >/dev/null 2>&1; done
 export PATH="$ANTES_PATH"; unset TMP_ARGS_DIR
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "158. manager orquestado con worker: el turno del worker que cierra su tarea no manda una segunda nota; el jefe recibe una sola entrega (revisión 23, A3)"
+export GALGO_SOCKET="$TMP/c158/g.sock"; mkdir -p "$TMP/c158/jefe" "$TMP/c158/worker" && chmod 700 "$TMP/c158"
+cat > "$TMP/c158/jefe/agente.sh" <<'FAKE_EOF'
+#!/bin/sh
+emite() { echo "{\"hook_event_name\":\"$1\"}" | galgo hook claude >/dev/null 2>&1; }
+emite Stop
+while printf '> '; IFS= read -r linea; do
+  printf '%s\n' "$linea" >> "$TMP_ARGS_DIR/jefe.recibido"
+  case "$linea" in *DELEGAR:worker158*) galgo delegate worker158 "crea x.txt" >/dev/null 2>&1 ;; esac
+  emite Stop
+done
+FAKE_EOF
+cat > "$TMP/c158/worker/agente.sh" <<'FAKE_EOF'
+#!/bin/sh
+emite() { echo "{\"hook_event_name\":\"$1\"}" | galgo hook claude >/dev/null 2>&1; }
+echo '{"hook_event_name":"SessionStart","source":"startup"}' | galgo hook claude >/dev/null 2>&1   # arranque: libre, sin turno
+while printf '> '; IFS= read -r linea; do
+  case "$linea" in
+    *"tarea #"*) id=$(echo "$linea" | sed -n 's/.*tarea #\([0-9][0-9]*\).*/\1/p'); galgo task done "$id" "hecho158" >/dev/null 2>&1 ;;
+  esac
+  emite Stop   # cada entrada cierra un turno, como en Claude; el texto final del turno es el del Stop
+done
+FAKE_EOF
+for d in jefe worker; do printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$TMP/c158/$d/agente.sh" > "$TMP/c158/$d/claude"; chmod +x "$TMP/c158/$d/agente.sh" "$TMP/c158/$d/claude"; done
+export TMP_ARGS_DIR="$TMP/c158"
+galgo spawn jefe158 --orquestador --rol manager -- "$TMP/c158/jefe/claude" >/dev/null
+galgo spawn worker158 --orquestador --rol worker --manager jefe158 -- "$TMP/c158/worker/claude" >/dev/null
+sleep 4
+galgo send jefe158 "DELEGAR:worker158" >/dev/null
+ok=0; for i in $(seq 1 60); do galgo tasks --all | grep "jefe158 → worker158" | grep -q "lista" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "la tarea se entrega al worker y queda cerrada" $?
+sleep 8
+[ "$(grep -c 'worker158 terminó' "$TMP/c158/jefe.recibido" 2>/dev/null)" = 1 ]; check "el jefe recibe una sola entrega del worker" $?
+! grep -q "terminó su turno" "$TMP/c158/jefe.recibido" 2>/dev/null; check "ni la nota del texto final del turno" $?
+for p in jefe158 worker158; do galgo kill "$p" --remove >/dev/null 2>&1; done
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"

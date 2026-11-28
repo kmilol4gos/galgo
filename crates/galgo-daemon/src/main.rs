@@ -145,6 +145,9 @@ struct Pane {
     turnos_automaticos: u32,
     /// Un envío a este panel a la vez (texto y Enter diferido), en orden de llegada: nada se intercala (M3).
     entrada_turno: Arc<tokio::sync::Mutex<()>>,
+    /// El turno en curso tiene una tarea (recibida o cerrada). Un manager orquestado no recibe la nota «terminó» de ese
+    /// turno: el resultado ya llegó por la tarea (revisión 23, A3). Solo en memoria.
+    tarea_en_turno: bool,
 }
 
 /// Resultados automáticos seguidos que un panel admite sin un Enter humano en medio (revisión 22, A1).
@@ -305,6 +308,7 @@ impl Pane {
             reported: false,
             turnos_automaticos: 0,
             entrada_turno: Arc::new(tokio::sync::Mutex::new(())),
+            tarea_en_turno: false,
         }
     }
 }
@@ -359,6 +363,8 @@ fn no_proceso(name: &str) -> anyhow::Error {
 
 #[derive(Default)]
 struct State {
+    /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
+    avisos_turno: std::collections::HashSet<u64>,
     /// Ejecución actual del daemon. Los ids de mensaje llevan el epoch en la parte alta.
     epoch: u64,
     next_pane: u32,
@@ -645,6 +651,7 @@ impl State {
         p.status = Status::Working;
         p.reported = false;
         p.touched_since_report = true;
+        p.tarea_en_turno = true;
         // M4: la profundidad sube con las entregas; solo una orden humana la devuelve a cero (ver `Send`).
         p.profundidad_recibida = p.profundidad_recibida.max(self.tasks[idx].depth);
         p.listo_desde = None;
@@ -1480,6 +1487,7 @@ impl Daemon {
             reported: false,
             turnos_automaticos: 0,
             entrada_turno: Arc::new(tokio::sync::Mutex::new(())),
+            tarea_en_turno: false,
         };
         let mut inherited = 0usize;
         {
@@ -2147,8 +2155,33 @@ impl Daemon {
                         HookEvent::TurnEnded | HookEvent::Failed => {
                             // A2: el turno terminó: solo ahora (y tras un rato) se le puede entregar una tarea.
                             st.panes.get_mut(&id).unwrap().marcar_listo();
+                            // A3 (revisión 23): en orquestación el resultado de una tarea llega por la tarea (task_done). Un turno
+                            // de un manager orquestado que tuvo una tarea no manda la nota «terminó» con el texto final: sería un
+                            // segundo resultado que abre otro turno. Si la tarea quedó abierta, el manager se entera una vez.
+                            let tarea_en_turno = std::mem::take(&mut st.panes.get_mut(&id).unwrap().tarea_en_turno);
+                            let orquestado = st.panes[&id].orquestador;
+                            let sin_nota = !reported && orquestado && tarea_en_turno && event == HookEvent::TurnEnded && manager.is_some();
+                            if let (true, Some(m)) = (sin_nota, manager) {
+                                // Las tareas abiertas que este turno no cerró: el manager se entera una vez por tarea.
+                                let nuevas: Vec<u64> = st
+                                    .tasks
+                                    .iter()
+                                    .filter(|t| t.to == id && t.status.abierta() && !st.avisos_turno.contains(&t.id))
+                                    .map(|t| t.id)
+                                    .collect();
+                                {
+                                    let p = st.panes.get_mut(&id).unwrap();
+                                    p.status = Status::Done;
+                                    p.reported = true;
+                                    p.touched_since_report = false;
+                                }
+                                for tid in nuevas {
+                                    st.avisos_turno.insert(tid);
+                                    st.push(m, id, "done", format!("sin cerrar la tarea #{tid}: su turno terminó sin cerrarla"));
+                                }
+                            }
                             // Si ya hubo un `galgo done` explícito en este turno, no se duplica.
-                            if !reported {
+                            if !reported && !sin_nota {
                                 let failed = event == HookEvent::Failed;
                                 match manager {
                                     Some(m) => {
@@ -2284,6 +2317,9 @@ impl Daemon {
                     st.tasks[idx].status = if ok { TaskStatus::Lista } else { TaskStatus::Fallida };
                     st.tasks[idx].summary = Some(summary.clone());
                     st.tasks[idx].files = files.clone();
+                    if let Some(p) = st.panes.get_mut(&from_id) {
+                        p.tarea_en_turno = true;
+                    }
                     let manager = st.tasks[idx].from;
                     let quien = st.tasks[idx].to_name.clone();
                     let mut texto = format!("tarea #{id} {} por {quien}: {summary}", if ok { "lista" } else { "fallida" });
@@ -3746,6 +3782,50 @@ mod orquestador_tests {
         let st = d.state.lock().unwrap();
         assert!(st.panes[&1].inbox.iter().find(|m| m.summary.starts_with("tarea #1 ")).unwrap().acked, "lo leído por sí mismo queda confirmado");
         assert!(!st.panes[&1].inbox.iter().find(|m| m.summary == "terminó su turno").unwrap().acked, "lo que no es de una tarea se queda");
+    }
+
+    /// A3 (revisión 23): en orquestación el resultado llega por la tarea. El turno del worker que cierra la tarea no
+    /// manda al manager la nota «terminó» con el texto final (un segundo resultado). Un turno que acaba con la tarea abierta
+    /// avisa una vez; un panel sin orquestación sigue avisando como antes.
+    #[test]
+    fn el_turno_con_tarea_no_manda_nota_al_manager() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe_rx = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w_rx = vivo(&mut st, 2, "w", true, Status::Idle);
+        let _plano_rx = vivo(&mut st, 3, "plano", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        st.panes.get_mut(&3).unwrap().manager = Some(1);
+        let d = daemon_con(st);
+        let r = rt();
+        let inbox_jefe = |d: &Daemon| -> Vec<String> { d.state.lock().unwrap().panes[&1].inbox.iter().map(|m| m.summary.clone()).collect() };
+        let fin_de_turno = |d: &Arc<Daemon>, pane: &str, texto: &str| {
+            let hook = Request::Hook { pane: pane.into(), event: HookEvent::TurnEnded, summary: Some(texto.into()), source: None };
+            let id = if pane == "2" { Some(2) } else { Some(3) };
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(d.handle(id, hook)).unwrap();
+        };
+
+        // El jefe delega y el worker cierra la tarea; luego su turno termina.
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "crea resta.py".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::TaskDone { id: 1, summary: "hecho".into(), ok: true })).unwrap();
+        fin_de_turno(&d, "2", "Creé resta.py y cerré la tarea #1");
+        let recibido = inbox_jefe(&d);
+        assert_eq!(recibido.len(), 1, "una sola entrega: el resultado de la tarea: {recibido:?}");
+        assert!(recibido[0].starts_with("tarea #1 lista"), "{recibido:?}");
+
+        // Otro turno del worker con la tarea abierta (no la cierra): el jefe se entera una vez, sin repetirse.
+        d.state.lock().unwrap().panes.get_mut(&2).unwrap().listo_desde = Some(Instant::now() - Duration::from_secs(60));
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "revisa otra cosa".into(), context: None })).unwrap();
+        fin_de_turno(&d, "2", "pensé en ello y no cerré nada");
+        fin_de_turno(&d, "2", "otro turno sin tarea cerrada");
+        let recibido = inbox_jefe(&d);
+        assert_eq!(recibido.len(), 2, "una nota para la tarea abierta, y ninguna más: {recibido:?}");
+        assert!(recibido[1].contains("sin cerrar la tarea #2"), "{recibido:?}");
+
+        // Un panel sin orquestación no cambia: su turno termina con su nota de siempre.
+        fin_de_turno(&d, "3", "listo, sin tareas");
+        let recibido = inbox_jefe(&d);
+        assert!(recibido.iter().any(|t| t == "listo, sin tareas"), "{recibido:?}");
     }
 
     /// M3: con el agente bloqueado, el texto se escribe pero el Enter diferido no se manda, y se dice por qué.
