@@ -268,6 +268,8 @@ struct App {
     cerrar_proyecto: Option<String>,
     /// Mover una pestaña pendiente de confirmación del daemon: proyecto de destino y un panel de la pestaña.
     mover_pendiente: Option<(String, u32)>,
+    /// Panel enfocado antes del actual (Ctrl+Tab vuelve a él).
+    panel_anterior: Option<u32>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
     equipo_extra: bool,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
@@ -439,6 +441,10 @@ enum Message {
     /// confirma (`PestanaMovida`): nunca se muestra una pestaña en un proyecto que el daemon no tiene.
     MoverPestana(String),
     PestanaMovida(Result<serde_json::Value, String>),
+    /// Teclado de proyecto: saltar a quien espera (rota), volver al panel anterior, o cambiar de proyecto.
+    SaltarAEspera,
+    PanelAnterior,
+    ProyectoVecino(isize),
     /// Cmd+K: limpia la pantalla del panel enfocado (Ctrl+L al shell).
     ClearScreen,
     /// Un archivo arrastrado a la ventana: su ruta se pega en el panel enfocado.
@@ -1464,6 +1470,9 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
         if prev != id {
             app.others.insert(prev, snap);
         }
+    }
+    if let Some(prev) = app.selected.filter(|p| *p != id) {
+        app.panel_anterior = Some(prev);
     }
     app.selected = Some(id);
     app.layouts.focus(id);
@@ -2902,6 +2911,42 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let paneles = ids.iter().map(|id| id.to_string()).collect();
             send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
         }
+        Message::SaltarAEspera => {
+            let ids: Vec<u32> = match proyecto::activa(app) {
+                Some(k) => proyecto::paneles_de(app, &k).iter().map(|p| p.id).collect(),
+                None => app.panes.iter().map(|p| p.id).collect(),
+            };
+            let esperan: Vec<u32> = ids
+                .into_iter()
+                .filter(|id| Some(*id) != app.selected)
+                .filter(|id| app.panes.iter().any(|p| p.id == *id && proyecto::marca(p, app.attention.is_unread(p.id)) == proyecto::Marca::Espera))
+                .collect();
+            // Rota: el siguiente en orden de número después del enfocado, y si no hay, el primero.
+            let siguiente = esperan.iter().copied().find(|&id| Some(id) > app.selected).or_else(|| esperan.first().copied());
+            match siguiente {
+                Some(id) => select(app, id),
+                None => Task::none(),
+            }
+        }
+        Message::PanelAnterior => match app.panel_anterior.filter(|id| app.panes.iter().any(|p| p.id == *id)) {
+            Some(id) => select(app, id),
+            None => Task::none(),
+        },
+        Message::ProyectoVecino(delta) => {
+            let claves: Vec<String> = app.explicit.keys().cloned().collect();
+            if claves.is_empty() {
+                return Task::none();
+            }
+            let actual = focus_key(app).and_then(|k| claves.iter().position(|c| *c == k)).unwrap_or(0);
+            let siguiente = (actual as isize + delta).rem_euclid(claves.len() as isize) as usize;
+            match proyecto::paneles_de(app, &claves[siguiente]).first() {
+                Some(p) => {
+                    let id = p.id;
+                    select(app, id)
+                }
+                None => Task::none(),
+            }
+        }
         Message::PestanaMovida(res) => {
             let Some((destino, referencia)) = app.mover_pendiente.take() else { return Task::none() };
             match res {
@@ -3224,6 +3269,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ if modifiers.command() && matches!(&key, Key::Character(c) if c.as_str() == "k") => update(app, Message::ClosePalette),
                     _ => Task::none(),
                 };
+            }
+            // Atajos de proyecto (⌘1…⌘9 del agente, ⌘J, Ctrl+Tab, ⌘⌥←/→): solo sin diálogos abiertos.
+            if app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
+                if let Some(message) = proyecto::atajo(app, &key, modifiers) {
+                    return update(app, message);
+                }
             }
             // Atajos de la ventana (Cmd+…), salvo mientras hay un diálogo abierto (ninguno puede actuar sobre el panel de detrás).
             if modifiers.command() && !app.launcher && app.settings.is_none() && !overlay_owns_keyboard(app) {

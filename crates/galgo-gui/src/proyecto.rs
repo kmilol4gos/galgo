@@ -9,6 +9,7 @@
 //! equipo; los splits de su pestaña se conservan y vuelven cuando el panel enfocado no pertenece a un proyecto.
 
 use super::*;
+use iced::keyboard::{key::Named, Key};
 use iced::widget::{column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Length};
 
@@ -226,6 +227,34 @@ pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     equipo + aviso
 }
 
+/// Atajos de proyecto (docs/diseno-proyectos.md). Con un proyecto activo, ⌘1…⌘9 eligen su agente; ⌘J salta a quien
+/// espera; Ctrl+Tab vuelve al agente anterior; ⌘⌥←/→ cambian de proyecto. Lo que no es de proyecto devuelve `None` y
+/// sigue su camino (⌘1…⌘9 sin proyecto, cambian de fila de la barra como antes).
+pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Message> {
+    if mods.control() && matches!(key, Key::Named(Named::Tab)) {
+        return Some(Message::PanelAnterior);
+    }
+    if !mods.command() {
+        return None;
+    }
+    match key {
+        Key::Character(c) => {
+            let letra = c.as_str().to_lowercase();
+            if letra == "j" && !mods.alt() && !mods.shift() {
+                return Some(Message::SaltarAEspera);
+            }
+            let n: usize = letra.parse().ok()?;
+            let key_activa = activa(app)?;
+            let paneles = paneles_de(app, &key_activa);
+            (!mods.alt() && (1..=9).contains(&n)).then_some(())?;
+            paneles.get(n - 1).map(|p| Message::Select(p.id))
+        }
+        Key::Named(Named::ArrowLeft) if mods.alt() => Some(Message::ProyectoVecino(-1)),
+        Key::Named(Named::ArrowRight) if mods.alt() => Some(Message::ProyectoVecino(1)),
+        _ => None,
+    }
+}
+
 /// Ancho máximo de la columna en píxeles: 96 columnas de celda más el margen interior.
 pub fn ancho_columna() -> f32 {
     COLUMNAS_MAX * cell_w() + 2.0 * LEAF_PAD
@@ -325,5 +354,53 @@ mod tests {
         app.panes.push(p);
         assert!(fila_equipo(&app, "plataforma").is_none());
         assert_eq!(alto_cabecera(&app, "plataforma"), 0.0);
+    }
+
+    fn con_proyecto(app: &mut App, id: u32, estado: Status) {
+        let mut p = crate::tests::pane_info(id, "agente", estado);
+        p.hooked = true;
+        p.workspace = Some("plataforma".into());
+        app.panes.push(p);
+    }
+
+    /// Con un proyecto activo, ⌘n elige el n-ésimo agente del proyecto; sin proyecto, ⌘n no es de proyecto.
+    #[test]
+    fn cmd_numero_elige_agente_del_proyecto() {
+        use iced::keyboard::Modifiers;
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        con_proyecto(&mut app, 2, Status::Idle);
+        app.selected = Some(1);
+        app.layouts.new_tab("plataforma", 1);
+        app.layouts.new_tab("plataforma", 2);
+        let tecla = Key::Character("2".into());
+        assert!(matches!(atajo(&app, &tecla, Modifiers::COMMAND), Some(Message::Select(2))));
+        assert!(atajo(&app, &Key::Character("3".into()), Modifiers::COMMAND).is_none(), "fuera del proyecto, no hay agente 3");
+        let sin = App::default();
+        assert!(atajo(&sin, &tecla, Modifiers::COMMAND).is_none(), "sin proyecto, ⌘2 sigue siendo de la barra");
+    }
+
+    /// ⌘J salta a quien espera y rota entre varios; Ctrl+Tab vuelve al panel anterior.
+    #[test]
+    fn cmd_j_rota_entre_quien_espera_y_ctrl_tab_vuelve() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        con_proyecto(&mut app, 2, Status::Blocked);
+        con_proyecto(&mut app, 3, Status::Blocked);
+        app.layouts.new_tab("plataforma", 1);
+        app.layouts.new_tab("plataforma", 2);
+        app.layouts.new_tab("plataforma", 3);
+        let _ = crate::update(&mut app, Message::Select(1));
+        let _ = crate::update(&mut app, Message::SaltarAEspera);
+        assert_eq!(app.selected, Some(2));
+        let _ = crate::update(&mut app, Message::SaltarAEspera);
+        assert_eq!(app.selected, Some(3), "rota al siguiente que espera");
+        let _ = crate::update(&mut app, Message::SaltarAEspera);
+        assert_eq!(app.selected, Some(2), "y vuelve");
+        let _ = crate::update(&mut app, Message::PanelAnterior);
+        assert_eq!(app.selected, Some(3), "Ctrl+Tab vuelve al anterior");
+        assert!(matches!(atajo(&app, &Key::Named(Named::Tab), iced::keyboard::Modifiers::CTRL), Some(Message::PanelAnterior)));
     }
 }
