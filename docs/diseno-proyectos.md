@@ -38,6 +38,7 @@ Nunca se inventa un estado: sin hooks, «sin datos».
 ## Teclado
 
 - ⌘1…⌘9: agente del proyecto (si no hay proyectos, conservan su función actual).
+- ⌘⇧N: nuevo proyecto (escribe el nombre en la barra). ⌘⇧A: menú «+ Agregar». Mayús+F10: menú contextual del panel enfocado.
 - ⌘J: ir a quien te espera (rota si hay varios).
 - Ctrl+Tab: volver al agente anterior. No usar ⌘0 (restablece el zoom).
 - Cambiar de proyecto: ⌘⌥← / ⌘⌥→, y desde la paleta por nombre.
@@ -60,3 +61,19 @@ Escala 4/8/12/16/24. Separación mínima de 8 entre elementos pulsables y alto p
 2. Estados fiables y «quién me necesita». Pide permiso antes de tocar la configuración de cada agente.
 3. Mosaico con resumen de las últimas líneas útiles.
 4. Tareas entre agentes, dentro del proyecto.
+
+## Cómo se usa (sin leer nada)
+
+- **Crear un proyecto:** botón «+ Proyecto» en la barra (o ⌘⇧N). Se escribe el nombre ahí mismo; Enter crea el proyecto con una terminal en la carpeta del panel enfocado, y el foco va a ella. Esc cancela.
+- **Añadir una terminal o un agente a un proyecto:** «+ Agregar ▾» al final de la fila del equipo (o ⌘⇧A). Ofrece Terminal (⌘T), y Claude, OpenCode y PI solo si están instalados según el PATH del daemon (`galgo programas`). El agente arranca dentro de un shell: al salir, queda la terminal. Nunca se responden diálogos de confianza ni de permisos: los responde la persona.
+- **Menú contextual** (clic derecho en una entrada del equipo o en una pestaña, o Mayús+F10 sobre el panel enfocado): Renombrar (cambia el papel que se muestra), Mover a un proyecto (mueve su pestaña), Cerrar panel.
+- **«+» de la barra:** nueva pestaña solo cuando no hay proyecto. Dentro de un proyecto, lo sustituye «+ Agregar».
+
+## Decisiones tomadas al construirlo
+
+- La fila del equipo se ve siempre dentro de un proyecto, también con un solo panel.
+- En la vista de proyecto se ve un panel cada vez: los splits de cada pestaña se conservan, y vuelven al salir del proyecto.
+- Un agente orquestado no cambia de proyecto (su delegación es de su proyecto); el daemon lo rechaza y no se mueve nada del lote.
+- Un proyecto con resultados sin leer no se cierra: se avisa, porque el daemon no quita esos paneles sin descartarlos.
+- «Renombrar» de un panel cambia su papel (`papel · agente`), no el nombre del programa ni el del panel del daemon.
+- Foco de teclado: el panel enfocado recibe las teclas; el proyecto y el panel enfocados llevan borde o línea de acento. No hay navegación con Tab entre píldoras.

@@ -41,7 +41,8 @@ On macOS, with no dialog taking keyboard focus:
 | ⌘ ⇧ Return | Maximize / restore the focused split |
 | ⌘ [ / ⌘ ] | Previous / next tab |
 | ⌘ 1–9 | Select workspace |
-| ⌘ ⇧ N | New named workspace |
+| ⌘ ⇧ N | New project (type its name in the bar) |
+| ⌘ ⇧ A | Add a terminal or agent to the project |
 | ⌘ ⇧ P | Command palette |
 | ⌘ K | Clear screen |
 | ⌘ F | Search terminal |
