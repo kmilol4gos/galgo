@@ -141,26 +141,32 @@ pub fn etiqueta_agente(app: &App, p: &PaneInfo) -> String {
     }
 }
 
-/// Un panel en la fila del equipo: marca, «papel · agente» y la palabra de su estado. Clic lo enfoca.
+/// Un panel en la fila del equipo: marca, «papel · agente» y la palabra de su estado. Su texto empieza en el borde de la
+/// columna (sin margen propio), como el de la terminal. Clic lo enfoca. El enfocado lleva una línea de acento debajo:
+/// el foco de teclado sigue al panel enfocado.
 fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     let m = marca(p, app.attention.is_unread(p.id));
     let seleccionado = app.selected == Some(p.id);
-    let mut fila = row![
-        forma(m),
-        text(etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(if seleccionado { theme::TEXT } else { theme::TEXT_SOFT }),
-    ]
-    .spacing(7)
-    .align_y(Alignment::Center);
+    let nombre = etiqueta_agente(app, p);
+    // Nombre largo: se corta con «…» y el entero sale al pasar el puntero.
+    let corto = crate::sidebar::recortar(&nombre, 28);
+    let texto = text(corto.clone()).size(theme::BODY_SIZE).color(if seleccionado { theme::TEXT } else { theme::TEXT_SOFT });
+    let nombre_el: Element<'static, Message> = if corto != nombre {
+        iced::widget::tooltip(texto, container(text(nombre.clone()).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
+    } else {
+        texto.into()
+    };
+    let mut fila = row![forma(m), nombre_el].spacing(7).align_y(Alignment::Center);
     if !palabra(m).is_empty() {
         fila = fila.push(text(palabra(m)).size(theme::SMALL_SIZE).color(color(m)));
     }
-    let fondo = if seleccionado { theme::SELECTED } else { iced::Color::TRANSPARENT };
-    let caja = container(fila).padding([5, 10]).style(move |_| container::Style {
-        background: Some(iced::Background::Color(fondo)),
-        border: iced::Border { radius: theme::RADIUS.into(), ..Default::default() },
-        ..Default::default()
-    });
-    mouse_area(caja).on_press(Message::Select(p.id)).into()
+    let linea_foco: Element<'static, Message> = if seleccionado {
+        container(Space::new(Length::Fill, Length::Fixed(2.0))).style(theme::surface(theme::ACCENT)).into()
+    } else {
+        Space::new(Length::Fill, Length::Fixed(2.0)).into()
+    };
+    let caja = column![fila, linea_foco].spacing(4);
+    mouse_area(container(caja).padding([5, 0])).on_press(Message::Select(p.id)).into()
 }
 
 /// Fila del equipo: una entrada por panel. Con más de `MAX_EQUIPO`, «+N» despliega la lista completa en vertical.
@@ -177,7 +183,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         }
         lista.into()
     } else {
-        let mut fila = row![].spacing(4).align_y(Alignment::Center);
+        let mut fila = row![].spacing(18).align_y(Alignment::Center);
         for p in paneles.iter().take(MAX_EQUIPO) {
             fila = fila.push(entrada(app, p));
         }
@@ -191,7 +197,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         fila.into()
     };
     // Alineada con el texto de la terminal: el mismo margen interior que la columna.
-    Some(container(contenido).padding(iced::Padding { top: 6.0, bottom: 6.0, left: LEAF_PAD, right: LEAF_PAD }).width(Length::Fill).into())
+    Some(container(contenido).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill).into())
 }
 
 /// Aviso de una línea: solo de quien te espera, si no es el panel que se ve. Con varios, el primero y «+N».
@@ -209,7 +215,7 @@ pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let linea = row![chrome::dot(theme::BLOCKED, 7.0), text(texto).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)]
         .spacing(8)
         .align_y(Alignment::Center);
-    Some(mouse_area(container(linea).padding(iced::Padding { top: 6.0, bottom: 6.0, left: LEAF_PAD, right: LEAF_PAD }).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
+    Some(mouse_area(container(linea).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
 }
 
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
@@ -266,7 +272,7 @@ const GRIS_PISTA: iced::Color = theme::MUTED;
 
 /// Ancho máximo de la columna en píxeles: 96 columnas de celda más el margen interior.
 pub fn ancho_columna() -> f32 {
-    COLUMNAS_MAX * cell_w() + 2.0 * LEAF_PAD
+    COLUMNAS_MAX * cell_w()
 }
 
 /// Cuadrícula (filas, columnas) de la terminal de un proyecto: el PTY se dimensiona a la columna, no a la pestaña.
@@ -274,7 +280,7 @@ pub fn grid(app: &App, key: &str) -> (u16, u16) {
     let rect = terminal_area(app.window, alto_cabecera(app, key), 0.0);
     let ancho = (rect.w - 2.0 * MARGEN_COLUMNA).min(ancho_columna()).max(0.0);
     let filas = ((rect.h - 2.0 * LEAF_PAD) / line_h()).floor().max(5.0) as u16;
-    let cols = ((ancho - 2.0 * LEAF_PAD) / cell_w()).floor().max(20.0) as u16;
+    let cols = (ancho / cell_w()).floor().max(20.0) as u16;
     (filas, cols.saturating_sub(COLS_MARGIN).max(20))
 }
 
@@ -306,7 +312,8 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     if let Some(a) = aviso(app, key) {
         pila = pila.push(a);
     }
-    pila = pila.push(container(terminal(app)).padding(LEAF_PAD).width(Length::Fill).height(Length::Fill));
+    // Sin margen horizontal: el texto de la terminal empieza en el mismo borde que la fila y el aviso.
+    pila = pila.push(container(terminal(app)).padding(iced::Padding { top: LEAF_PAD, bottom: LEAF_PAD, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));
     let columna = container(pila).max_width(ancho_columna()).height(Length::Fill);
     container(columna)
         .width(Length::Fill)
