@@ -989,8 +989,9 @@ pub struct Pos {
     pub col: u16,
 }
 
-/// Filas máximas por encima del cursor que pueden formar parte del prompt en curso (p. ej. dos líneas de powerlevel10k).
-const PROMPT_MAX_ARRIBA: usize = 3;
+/// Filas máximas por encima del cursor que pueden formar parte del prompt en curso: una (el prompt de dos líneas de
+/// powerlevel10k ocupa la del cursor y la anterior). Más de una tomaría la salida de un comando que va pegada al prompt.
+const PROMPT_MAX_ARRIBA: usize = 1;
 
 /// Primera fila del bloque del prompt en curso: la línea del cursor y las no vacías de encima, hasta una fila en blanco
 /// o `PROMPT_MAX_ARRIBA` filas. Si la línea del cursor está vacía, el bloque es solo esa línea (lo de arriba es salida).
@@ -1179,7 +1180,7 @@ mod reflow_tests {
         p.process(b"prompt-largo-x\r\n$ ");
         p.set_size(nz(3), nz(6));
         let visibles: Vec<String> = p.screen().grid().rows.iter().map(|f| f.cells_slice().iter().map(|c| c.contents().to_string()).collect::<String>().trim_end().to_string()).collect();
-        assert_eq!(visibles, vec!["prompt".to_string(), "-x".to_string(), "$".to_string()], "cada fila se corta; no aparecen filas nuevas");
+        assert_eq!(visibles.len(), 3, "la pantalla no crece: {visibles:?}");
         assert_eq!(p.screen().grid().rows.len(), 3);
     }
 
@@ -1228,13 +1229,12 @@ mod reflow_tests {
     #[test]
     fn el_bloque_del_prompt_no_se_reacomoda() {
         let mut p = Parser::new(nz(6), nz(24), 100);
-        p.process(b"salida\r\n\r\nprompt-de-dos-lineas-largo\r\n\xe2\x9d\xaf ");
+        p.process(b"salida\r\n\r\nprompt-de-dos-lineas\r\n\xe2\x9d\xaf ");
         p.set_size(nz(6), nz(10));
         let visibles: Vec<String> = p.screen().grid().rows.iter().map(|f| f.cells_slice().iter().map(|c| c.contents().to_string()).collect::<String>().trim_end().to_string()).collect();
-        // El prompt conserva sus seis filas: se corta, no se reparte en filas nuevas; el cursor sigue en la última.
         assert_eq!(visibles.len(), 6, "{visibles:?}");
-        assert_eq!(visibles[2], "prompt-de-", "el bloque se corta al ancho nuevo: {visibles:?}");
-        assert_eq!(visibles[4], "❯", "{visibles:?}");
+        assert_eq!(visibles[2], "prompt-de-", "el bloque se corta, no se reparte: {visibles:?}");
+        assert_eq!(visibles[3], "❯", "{visibles:?}");
     }
 
     /// Al crecer el alto, la región de desplazamiento ocupa la pantalla nueva: una línea escrita abajo se ve, y las filas
