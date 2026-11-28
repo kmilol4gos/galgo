@@ -12,10 +12,12 @@ galgo es el cartero: los agentes no se hablan directo. Aprobado por el usuario c
 - **Frenos**: profundidad máxima de delegación 3, máximo de tareas abiertas por par y por workspace; error claro al superarlos. Sin flags que salten permisos de los agentes.
 
 ## Equipo desde la GUI (paleta: «Equipo: jefe + worker»)
-- Abre una pestaña nueva con un split: `jefe` (rol manager) a la izquierda y `worker` a la derecha, ambos `claude` en modo orquestador, en la carpeta del panel enfocado (o el HOME). No toca la pestaña actual; el foco queda en el jefe.
+- Abre una pestaña nueva con un split, como cualquier otra: `jefe` (rol manager) a la izquierda y `worker` a la derecha, ambos `claude` en modo orquestador, en la carpeta del panel enfocado (o el HOME). Sin grupo propio: la pestaña va en el grupo que se ve. No toca la pestaña actual; el foco queda en el jefe.
 - Los argumentos de arranque (MCP, rol, hook de `SessionStart`) se construyen con la misma función que la CLI (`galgo_proto::orquestacion::argv`), sin copia. El modelo es el predeterminado de Claude.
 - Workspace explícito por equipo (`equipo`, `equipo-2`…): delegan entre sí en cualquier carpeta, también fuera de git y en el HOME. Dos equipos en la misma carpeta no se mezclan ni chocan de nombres (`jefe-2`, `worker-2`).
-- Las pestañas dicen «jefe ·» y «worker ·». Los roles se guardan con las preferencias, así que el equipo sigue etiquetado tras cerrar y abrir la GUI (mientras el daemon siga vivo).
+- La pestaña se llama «jefe + worker · <carpeta>»; la cabecera de cada panel, «jefe · <título> · <carpeta>» (o «worker · …»). Los roles se guardan con las preferencias, así que el equipo sigue etiquetado tras cerrar y abrir la GUI (mientras el daemon siga vivo).
+- El workspace del daemon del equipo (`equipo`, `equipo-2`…) es interno: solo define el alcance de la delegación.
+- `galgo tasks` de un manager orquestado confirma el resultado de las tareas terminadas que le muestra: no se le vuelve a pegar. Una lectura de una persona no confirma.
 - Si `claude` no está en el PATH del daemon, la GUI lo dice y no lanza nada. Si el worker no arranca, el jefe ya lanzado se quita: no queda medio equipo.
 - Una línea de ayuda temporal: «Escribe la tarea en el jefe; él la delega al worker».
 - Los diálogos de confianza y permisos los responde siempre la persona: el equipo no envía ningún prompt al arrancar.

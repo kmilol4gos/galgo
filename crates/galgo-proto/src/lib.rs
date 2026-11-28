@@ -9,6 +9,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fmt, path::PathBuf, str::FromStr};
 
+/// Símbolos que llevan presentación de emoji por defecto pero que Claude escribe como texto (`⏺`, `⏹`, `⏸`): ocupan una
+/// celda y se dibujan con el glifo de texto de la fuente de símbolos. Debe coincidir con `vendor/vt100` (lo prueba galgo-daemon).
+pub fn presentacion_texto(c: char) -> bool {
+    matches!(c, '\u{23F8}'..='\u{23FA}')
+}
+
+/// El glifo de texto con el que se dibuja un símbolo de `presentacion_texto` (el mismo carácter si no lo es).
+pub fn glifo_de_texto(c: char) -> char {
+    match c {
+        '\u{23FA}' => '\u{25CF}',
+        '\u{23F9}' => '\u{25A0}',
+        '\u{23F8}' => '\u{2016}',
+        otro => otro,
+    }
+}
+
 /// Estado de un panel. Lo fijan hooks de agentes, la CLI o el propio daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

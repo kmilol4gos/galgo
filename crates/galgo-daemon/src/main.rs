@@ -2301,7 +2301,7 @@ impl Daemon {
                 Ok(json!({ "ok": true }))
             }
             Request::Tasks { pane } => {
-                let st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap();
                 let filtro = match pane {
                     Some(p) => Some(st.resolve(&p)?),
                     None => None,
@@ -2319,6 +2319,29 @@ impl Daemon {
                     })
                     .map(Task::info)
                     .collect();
+                // A2 (revisión 23): un panel orquestado que consulta sus tareas ya ha visto el resultado de las terminadas
+                // que le muestra: no se le vuelve a pegar. Una persona (sin panel) no confirma nada.
+                if let Some(s) = sender.filter(|s| st.panes.get(s).is_some_and(|p| p.orquestador)) {
+                    let vistas: Vec<u64> = st
+                        .tasks
+                        .iter()
+                        .filter(|t| t.from == s && matches!(t.status, TaskStatus::Lista | TaskStatus::Fallida))
+                        .filter(|t| v.iter().any(|i| i.id == t.id))
+                        .map(|t| t.id)
+                        .collect();
+                    let mut cambio = false;
+                    if let Some(p) = st.panes.get_mut(&s) {
+                        for m in p.inbox.iter_mut().filter(|m| !m.acked) {
+                            if vistas.iter().any(|id| m.summary.starts_with(&format!("tarea #{id} "))) {
+                                m.acked = true;
+                                cambio = true;
+                            }
+                        }
+                    }
+                    if cambio {
+                        st.touch();
+                    }
+                }
                 Ok(serde_json::to_value(v)?)
             }
             Request::Worktree { pane, action, confirm } => {
@@ -3700,6 +3723,31 @@ mod orquestador_tests {
         assert_eq!(leidos(r.block_on(d.handle(Some(1), Request::Inbox { pane: "1".into() })).unwrap()), 0, "lo leído por sí mismo queda confirmado");
     }
 
+    /// A2 (revisión 23): un panel orquestado que consulta sus tareas confirma el resultado de las terminadas que le
+    /// muestra; una persona que consulta no confirma.
+    #[test]
+    fn consultar_las_tareas_confirma_los_resultados_del_propio_panel() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe_rx = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w_rx = vivo(&mut st, 2, "w", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().orquestador = true;
+        st.push(1, 2, "done", "tarea #1 lista por w: hecho".into());
+        st.push(1, 2, "done", "terminó su turno".into());
+        st.tasks.push(Task {
+            id: 1, from: 1, to: 2, from_name: "jefe".into(), to_name: "w".into(), workspace: None,
+            text: "crea x.txt".into(), context: None, status: TaskStatus::Lista, summary: Some("hecho".into()),
+            files: vec![], depth: 1, created_unix: 0,
+        });
+        let d = daemon_con(st);
+        let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        r.block_on(d.handle(None, Request::Tasks { pane: None })).unwrap();
+        assert!(d.state.lock().unwrap().panes[&1].inbox.iter().all(|m| !m.acked), "una persona no confirma");
+        r.block_on(d.handle(Some(1), Request::Tasks { pane: None })).unwrap();
+        let st = d.state.lock().unwrap();
+        assert!(st.panes[&1].inbox.iter().find(|m| m.summary.starts_with("tarea #1 ")).unwrap().acked, "lo leído por sí mismo queda confirmado");
+        assert!(!st.panes[&1].inbox.iter().find(|m| m.summary == "terminó su turno").unwrap().acked, "lo que no es de una tarea se queda");
+    }
+
     /// M3: con el agente bloqueado, el texto se escribe pero el Enter diferido no se manda, y se dice por qué.
     #[test]
     fn el_enter_diferido_no_se_manda_a_un_agente_bloqueado() {
@@ -3794,6 +3842,20 @@ mod orquestador_tests {
         assert!(!prompt_libre_de(p.screen()), "un borde de caja no es un prompt libre (M2)");
         p.process(b"\x1b[2K\x1b[1;1Hescribiendo algo");
         assert!(!prompt_libre_de(p.screen()), "texto a medias");
+    }
+
+    /// Los símbolos de texto (`⏺`) ocupan una celda en el parser, como la GUI los dibuja; un emoji de verdad, dos. La
+    /// copia de vt100 y la de galgo-proto deben coincidir.
+    #[test]
+    fn los_simbolos_de_texto_ocupan_una_celda_en_el_parser() {
+        use std::num::NonZeroU16;
+        for c in ['\u{23F7}', '\u{23F8}', '\u{23F9}', '\u{23FA}', '\u{23FB}', 'a', '\u{1F600}'] {
+            let mut p = vt100::Parser::new(NonZeroU16::new(2).unwrap(), NonZeroU16::new(20).unwrap(), 0);
+            p.process(format!("{c}x").as_bytes());
+            let esperado = if c == '\u{1F600}' { 2 } else { 1 };
+            assert_eq!(p.screen().cursor_position().1, esperado + 1, "{c:?} ocupa {esperado} celda(s) y la x va detrás");
+            assert_eq!(galgo_proto::presentacion_texto(c), matches!(c, '\u{23F8}'..='\u{23FA}'), "{c:?}");
+        }
     }
 
     /// Claude muestra una sugerencia atenuada tras el prompt: sigue siendo un prompt libre. Texto normal tras el cursor

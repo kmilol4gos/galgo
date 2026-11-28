@@ -325,6 +325,9 @@ struct App {
     duo_en_curso: bool,
     /// Worker del equipo que aún no ha arrancado, y el id de su jefe (para deshacer el jefe si el worker falla).
     duo_worker: Option<(String, u32)>,
+    /// Grupo de pestañas en el que vive cada panel de un equipo (nombre → clave del grupo). El workspace del daemon del
+    /// equipo es interno (alcance de la delegación); en pantalla, el equipo es una pestaña normal del grupo actual.
+    grupo_de_equipo: std::collections::HashMap<String, String>,
     /// Línea de ayuda temporal al abrir un equipo, y cuándo se puso.
     aviso_ayuda: Option<(String, std::time::Instant)>,
     /// Shells ya terminados cuyo cierre se pidió (una sola vez cada uno).
@@ -945,8 +948,10 @@ fn launch_duo(app: &mut App) -> Task<Message> {
             return Task::none();
         }
     };
-    app.explicit.insert(plan.key.clone(), root);
-    app.roles.insert(plan.jefe.clone(), "manager".into());
+    // Sin grupo propio: la pestaña del equipo va en el grupo que se ve (o en uno nuevo si no hay ninguno).
+    let grupo = focus_key(app).unwrap_or_else(|| plan.key.clone());
+    app.grupo_de_equipo.insert(plan.jefe.clone(), grupo.clone());
+    app.grupo_de_equipo.insert(plan.worker.clone(), grupo);
     app.inflight.push(plan.jefe.clone());
     app.duo_en_curso = true;
     app.spawn_size = Some(size);
@@ -963,16 +968,6 @@ fn mensaje_equipo(e: &str) -> String {
         "claude no está en el PATH del daemon: no se lanzó el equipo".into()
     } else {
         format!("no se lanzó el equipo: {e}")
-    }
-}
-
-/// Título de pestaña con el rol del equipo: «jefe · …» y «worker · …» dicen quién es quién.
-fn titulo_con_rol(p: &PaneInfo, rol: Option<&str>) -> String {
-    let base = titulo_pestana(p);
-    match rol {
-        Some("manager") => format!("jefe · {base}"),
-        Some("worker") => format!("worker · {base}"),
-        _ => base,
     }
 }
 
@@ -1566,7 +1561,10 @@ fn focus_key(app: &App) -> Option<String> {
 /// Pares (id, clave de workspace) de todos los paneles, para alinear el layout.
 /// Como `pane_keys`, con el nombre de cada panel: para recuperar su orden tras un reinicio.
 fn pane_nombres(app: &App) -> Vec<(u32, String, String)> {
-    app.panes.iter().map(|p| (p.id, p.workspace.clone().unwrap_or_default(), p.name.clone())).collect()
+    app.panes
+        .iter()
+        .map(|p| (p.id, app.grupo_de_equipo.get(&p.name).cloned().or_else(|| p.workspace.clone()).unwrap_or_default(), p.name.clone()))
+        .collect()
 }
 
 /// Pantalla que se muestra: la congelada si hay selección, si no la última recibida.
@@ -1825,8 +1823,15 @@ fn carpeta_corta(cwd: &str) -> String {
 
 /// Texto de la pestaña y de la cabecera: el título de la tarea; si no, el proceso en primer plano (o el título que
 /// anunció por OSC, si no es un shell), y la carpeta corta: `vim · nexo`, `claude · nexo`, `zsh · ~`.
-fn titulo_pestana(p: &PaneInfo) -> String {
-    if let Some(t) = p.title.as_deref().filter(|t| !t.is_empty()) {
+/// Quita los símbolos que un programa antepone a su título (`✳`, `⠂`, `●`…): la fuente de la UI no los tiene y se ven
+/// como un cuadro. Un título que empieza con letra, cifra, `~`, `/` o `.` no se toca.
+fn limpia_titulo(t: &str) -> &str {
+    t.trim_start_matches(|c: char| (!c.is_ascii() && !c.is_alphanumeric()) || c.is_whitespace()).trim_end()
+}
+
+/// Título del panel sin la carpeta: el declarado, o el proceso (con el título del programa si lo anuncia).
+fn titulo_base(p: &PaneInfo) -> String {
+    if let Some(t) = p.title.as_deref().map(limpia_titulo).filter(|t| !t.is_empty()) {
         return t.to_string();
     }
     let proceso = p
@@ -1834,14 +1839,47 @@ fn titulo_pestana(p: &PaneInfo) -> String {
         .clone()
         .or_else(|| p.cmd.first().and_then(|c| std::path::Path::new(c).file_name()).map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| p.name.clone());
-    let base = match p.titulo_osc.as_deref().map(str::trim).filter(|t| !t.is_empty() && !SHELLS.contains(&proceso.as_str())) {
+    match p.titulo_osc.as_deref().map(limpia_titulo).filter(|t| !t.is_empty() && !SHELLS.contains(&proceso.as_str())) {
         Some(t) if t.chars().count() > 32 => format!("{}…", t.chars().take(31).collect::<String>()),
         Some(t) => t.to_string(),
         None => proceso,
-    };
+    }
+}
+
+fn titulo_pestana(p: &PaneInfo) -> String {
+    // El título que declara la tarea va solo, sin carpeta.
+    if let Some(t) = p.title.as_deref().map(limpia_titulo).filter(|t| !t.is_empty()) {
+        return t.to_string();
+    }
+    let base = titulo_base(p);
     match p.cwd.as_deref() {
         Some(cwd) => format!("{base} · {}", carpeta_corta(cwd)),
         None => base,
+    }
+}
+
+/// Cabecera de un panel: «jefe · <título> · <carpeta>» en un equipo; el título normal en el resto.
+fn cabecera_de(p: &PaneInfo, rol: Option<&str>) -> String {
+    let quien = match rol {
+        Some("manager") => "jefe",
+        Some("worker") => "worker",
+        _ => return titulo_pestana(p),
+    };
+    let mut partes = vec![quien.to_string(), titulo_base(p)];
+    if let Some(cwd) = p.cwd.as_deref() {
+        partes.push(carpeta_corta(cwd));
+    }
+    partes.join(" · ")
+}
+
+/// Etiqueta de la pestaña: un equipo es una pestaña normal que se llama «jefe + worker · <carpeta>».
+fn etiqueta_pestana(p: &PaneInfo, rol: Option<&str>) -> String {
+    match rol {
+        Some("manager") | Some("worker") => match p.cwd.as_deref() {
+            Some(cwd) => format!("jefe + worker · {}", carpeta_corta(cwd)),
+            None => "jefe + worker".into(),
+        },
+        _ => titulo_pestana(p),
     }
 }
 
@@ -2452,7 +2490,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.inflight.retain(|n| *n != plan.jefe);
             app.roles.remove(&plan.jefe);
             app.roles.remove(&plan.worker);
-            app.explicit.remove(&plan.key);
+            app.grupo_de_equipo.remove(&plan.jefe);
+            app.grupo_de_equipo.remove(&plan.worker);
             app.duo_en_curso = false;
             app.error = Some(mensaje_equipo(&e));
             Task::none()
@@ -3470,13 +3509,30 @@ static SYMBOLS_FONT: &[u8] = include_bytes!("../assets/SymbolsNerdFontMono-Regul
 /// Columnas que ocupa un carácter en la pantalla, según el ancho Unicode que usa el parser vt100: 2 para los anchos
 /// (CJK, emoji), 0 para los combinados (que se pegan a la celda anterior) y 1 para el resto.
 fn cells_of(ch: char) -> u16 {
+    if galgo_proto::presentacion_texto(ch) {
+        return 1;
+    }
     unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16
+}
+
+/// Símbolos de texto (`⏺`) dibujados con su glifo de texto: el de emoji saldría en color y en un recuadro.
+fn glifos_de_texto(runs: Vec<Run>) -> Vec<Run> {
+    runs.into_iter()
+        .map(|mut r| {
+            if r.t.chars().any(galgo_proto::presentacion_texto) {
+                r.t = r.t.chars().map(galgo_proto::glifo_de_texto).collect();
+            }
+            r
+        })
+        .collect()
 }
 
 /// Carácter de área privada (iconos Nerd Font, separadores powerline): sus glifos no los tienen las fuentes de texto,
 /// así que el fallback del sistema los elige al azar. Se dibujan con la familia de símbolos (punto 2).
 fn is_symbol(ch: char) -> bool {
     matches!(ch, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
+        // Los glifos de texto de los símbolos `⏺ ⏹ ⏸` salen de la fuente de símbolos empaquetada.
+        || matches!(ch, '\u{25CF}' | '\u{25A0}' | '\u{2016}')
 }
 
 fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Message> {
@@ -3601,7 +3657,7 @@ fn screen_view(snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resa
     for (r, runs) in snap.lines.iter().enumerate() {
         let cursor = (visible && snap.cursor.0 as usize == r).then_some((snap.cursor.1, mark));
         let selected = sel.and_then(|s| selected_cols(s, r as u16, snap.cols));
-        let sin_cajas = quitar_cajas(runs, r as u16, &mut capa);
+        let sin_cajas = glifos_de_texto(quitar_cajas(runs, r as u16, &mut capa));
         let hits: Vec<(u16, u16, bool)> = resaltes.iter().filter(|h| h.0 as usize == r).map(|h| (h.1, h.2, h.3)).collect();
         let spans = spans_for_line(&sin_cajas, cursor, selected, &hits);
         lines = lines.push(
@@ -4928,6 +4984,46 @@ mod tests {
     }
 
     /// Cerrar la última pestaña marca la ventana para salir; con otra abierta, no.
+    /// Los títulos no empiezan con símbolos de estado (✳, ⠂, ●): la fuente de la UI los dibuja como un cuadro.
+    #[test]
+    fn el_titulo_no_empieza_con_simbolos_de_estado() {
+        assert_eq!(limpia_titulo("✳ Claude Code"), "Claude Code");
+        assert_eq!(limpia_titulo("⠂ compilando  "), "compilando");
+        assert_eq!(limpia_titulo("~/proyecto"), "~/proyecto", "las rutas y las letras se quedan");
+        assert_eq!(limpia_titulo("ñandú"), "ñandú", "una letra no se toca");
+        let mut p = pane_info(1, "claude", Status::Idle);
+        p.titulo_osc = Some("✳ Claude Code".into());
+        p.cwd = Some("/Users/x/pruebas".into());
+        assert_eq!(titulo_pestana(&p), "Claude Code · pruebas");
+        assert_eq!(cabecera_de(&p, Some("manager")), "jefe · Claude Code · pruebas");
+        assert_eq!(cabecera_de(&p, None), "Claude Code · pruebas", "sin rol, el título normal");
+    }
+
+    /// ⏺ se dibuja con su glifo de texto y ocupa una celda, como en las demás terminales.
+    #[test]
+    fn el_simbolo_de_texto_ocupa_una_celda_y_se_dibuja_con_su_glifo() {
+        assert_eq!(cells_of('\u{23FA}'), 1);
+        assert_eq!(cells_of('a'), 1);
+        assert_eq!(cells_of('\u{1F600}'), 2, "un emoji de verdad sigue siendo doble");
+        assert_eq!(galgo_proto::glifo_de_texto('\u{23FA}'), '\u{25CF}');
+        assert!(is_symbol('\u{25CF}'), "el glifo sale de la fuente de símbolos empaquetada");
+        let runs: Vec<Run> = vec![serde_json::from_value(serde_json::json!({ "t": "⏺ hola" })).unwrap()];
+        assert_eq!(glifos_de_texto(runs)[0].t, "● hola");
+    }
+
+    /// Un equipo es una pestaña del grupo que se ve: el panel del jefe va al grupo de la pantalla, no a uno propio.
+    #[test]
+    fn el_equipo_va_al_grupo_que_se_ve() {
+        let mut app = App { panes: vec![pane_info(3, "shell", Status::Idle)], ..Default::default() };
+        app.panes[0].workspace = Some("nexo/main".into());
+        app.grupo_de_equipo.insert("jefe".into(), "nexo/main".into());
+        let mut jefe = pane_info(7, "jefe", Status::Idle);
+        jefe.workspace = Some("equipo".into());
+        app.panes.push(jefe);
+        let nombres = pane_nombres(&app);
+        assert_eq!(nombres.iter().find(|(id, _, _)| *id == 7).map(|(_, k, _)| k.as_str()), Some("nexo/main"));
+    }
+
     /// Un segundo equipo en la misma carpeta no se mezcla con el primero: workspace y nombres distintos.
     #[test]
     fn un_segundo_equipo_no_choca_de_nombres_ni_de_workspace() {
@@ -4944,7 +5040,8 @@ mod tests {
         let rutas = ("/b/galgo-mcp", "/s.sock", "/b/galgo");
         let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas);
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        let jefe = pane_info(7, "jefe", Status::Idle);
+        let mut jefe = pane_info(7, "jefe", Status::Idle);
+        jefe.cwd = Some("/Users/x/pruebas".into());
         let _ = update(&mut app, Message::DuoJefe(plan.clone(), Ok(serde_json::to_value(&jefe).unwrap())));
         assert_eq!(app.duo_worker, Some(("worker".to_string(), 7)), "el worker queda pendiente de su jefe");
         assert_eq!(app.pending_split.get("worker"), Some(&(7, true)), "el worker se parte a la derecha del jefe");
@@ -4955,7 +5052,8 @@ mod tests {
         assert_eq!(app.selected, Some(7), "el foco queda en el jefe");
         assert!(app.duo_worker.is_none() && !app.duo_en_curso, "el equipo terminó de lanzarse");
         assert!(app.aviso_ayuda.as_ref().is_some_and(|(t, _)| t.contains("delega al worker")), "la ayuda temporal");
-        assert_eq!(titulo_con_rol(&jefe, Some("manager")), format!("jefe · {}", titulo_pestana(&jefe)));
+        assert!(cabecera_de(&jefe, Some("manager")).starts_with("jefe · "), "la cabecera dice quién es");
+        assert_eq!(etiqueta_pestana(&jefe, Some("manager")), "jefe + worker · pruebas", "la pestaña es el equipo");
     }
 
     /// Si el worker no arranca, el jefe se quita y se dice: no queda medio equipo. Si `claude` falta, lo dice claro.

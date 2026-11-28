@@ -33,3 +33,9 @@ Pruebas: `cargo test -p vt100 reflow` (ancho→estrecho→ancho con cursor, CJK 
 lleno, historial en el tope, SGR, pantalla alternativa sin reacomodo, cambio solo de alto). Rendimiento:
 `cargo test --release -p vt100 reflow_rendimiento -- --ignored --nocapture` (historial de 2000 filas, 200↔120
 columnas: mediana 4,6 ms, máximo 9,2 ms por cambio de ancho).
+
+## Símbolos de texto (`⏺`, `⏹`, `⏸`; revisión 23)
+Estos caracteres llevan presentación de emoji por defecto (`Emoji_Presentation=Yes`) y `unicode-width` les da 2 columnas,
+pero Claude los escribe como texto. `cell::ancho` los cuenta como una celda (`screen.rs` `calculate_width`, `cell.rs` `set`,
+`capture.rs`). La lista es una copia de `galgo_proto::presentacion_texto`; el test
+`los_simbolos_de_texto_ocupan_una_celda_en_el_parser` de galgo-daemon comprueba que coinciden.

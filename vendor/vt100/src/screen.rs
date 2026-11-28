@@ -851,7 +851,7 @@ impl Screen {
         let pos = self.grid().pos();
         let size = self.grid().size();
 
-        let width = c.width();
+        let width = crate::cell::ancho(c);
         if width.is_none() && (u32::from(c)) < 256 {
             // don't even try to draw control characters
             return None;

@@ -8,6 +8,21 @@ const IS_WIDE_CONTINUATION: u8 = 0b0100_0000;
 const LEN_BITS: u8 = 0b0001_1111;
 
 /// Represents a single terminal cell.
+/// Símbolos que Claude escribe como texto (`⏺`, `⏹`, `⏸`): llevan presentación de emoji por defecto, pero ocupan una
+/// celda. Copia de `galgo_proto::presentacion_texto`: vendor no depende de galgo-proto (lo prueba galgo-daemon).
+pub(crate) fn presentacion_texto(c: char) -> bool {
+    matches!(c, '\u{23F8}'..='\u{23FA}')
+}
+
+/// Ancho de un carácter a efectos de la celda: 1 para los símbolos de texto, el ancho Unicode para el resto.
+pub(crate) fn ancho(c: char) -> Option<usize> {
+    if presentacion_texto(c) {
+        Some(1)
+    } else {
+        c.width()
+    }
+}
+
 #[derive(Clone, Debug, Eq)]
 pub struct Cell {
     contents: [u8; CONTENT_BYTES],
@@ -49,7 +64,7 @@ impl Cell {
         self.append_char(0, c);
         // if we're setting a single character, we can just look at that one
         // character to determine the cell width
-        self.set_wide(c.width().unwrap_or(1) > 1);
+        self.set_wide(ancho(c).unwrap_or(1) > 1);
         self.attrs = a;
     }
 

@@ -289,7 +289,7 @@ fn group_pill<'a>(app: &'a App, key: String, pestanas: Vec<Element<'a, Message>>
 /// Botón de una pestaña del workspace `key` (en la posición `i`); `active` si es la visible con el foco.
 fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, active: bool) -> Element<'a, Message> {
     let pane = app.panes.iter().find(|p| p.id == tab.focus);
-    let name = pane.map_or("?".to_string(), |p| titulo_con_rol(p, app.roles.get(&p.name).map(String::as_str)));
+    let name = pane.map_or("?".to_string(), |p| etiqueta_pestana(p, app.roles.get(&p.name).map(String::as_str)));
     let n = tab.root.ids().len();
     // Un shell normal es solo su nombre. Un agente real (lanzado por galgo o con hooks) suma su estado y, si
     // espera algo de ti, un contador de pendientes.
@@ -483,7 +483,7 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
     let pane = app.panes.iter().find(|p| p.id == id);
     // Cabecera solo con splits o maximizado: un panel suelto no repite en su marco lo que ya dice la barra superior.
     let cabecera = split || maximized(app).is_some();
-    let texto = pane.map(|p| titulo_con_rol(p, app.roles.get(&p.name).map(String::as_str))).unwrap_or_default();
+    let texto = pane.map(|p| cabecera_de(p, app.roles.get(&p.name).map(String::as_str))).unwrap_or_default();
     let titulo = row![
         text(">_").size(theme::SMALL_SIZE).color(theme::DIM),
         text(texto).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None),

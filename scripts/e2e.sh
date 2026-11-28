@@ -1812,6 +1812,39 @@ for p in jefe worker jefe-2 worker-2 jefe-3 worker-3; do galgo kill "$p" --remov
 export PATH="$ANTES_PATH"; unset TMP_ARGS_DIR
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "157. el manager orquestado que consulta sus tareas confirma el resultado que ya vio; una lectura humana no confirma (revisión 23, A2)"
+export GALGO_SOCKET="$TMP/c157/g.sock"; mkdir -p "$TMP/c157/fb" && chmod 700 "$TMP/c157"
+cat > "$TMP/c157/fb/agente.sh" <<'FAKE_EOF'
+#!/bin/sh
+emite() { echo "{\"hook_event_name\":\"$1\"}" | galgo hook claude >/dev/null 2>&1; }
+emite Stop
+while printf '> '; IFS= read -r linea; do
+  case "$linea" in
+    *DELEGAR:worker157*) galgo delegate worker157 "crea x.txt" >/dev/null 2>&1 ;;
+    *TAREAS*) galgo tasks > "$TMP_ARGS_DIR/tareas" 2>&1 ;;
+  esac
+  emite Stop
+done
+FAKE_EOF
+printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$TMP/c157/fb/agente.sh" > "$TMP/c157/fb/claude"; chmod +x "$TMP/c157/fb/agente.sh" "$TMP/c157/fb/claude"
+ANTES_PATH="$PATH"; export PATH="$TMP/c157/fb:$PATH" TMP_ARGS_DIR="$TMP/c157"
+galgo spawn jefe157 --orquestador --rol manager -- claude >/dev/null
+galgo spawn worker157 --manager jefe157 -- bash --norc >/dev/null
+sleep 4
+galgo send jefe157 "DELEGAR:worker157" >/dev/null; sleep 2
+galgo tasks --all | grep -q "jefe157 → worker157"; check "el manager delega al worker" $?
+galgo send jefe157 "TAREAS" --no-enter >/dev/null
+galgo send worker157 'galgo task done 1 "hecho157"' >/dev/null; sleep 1
+galgo tasks --pane jefe157 >/dev/null 2>&1; galgo inbox --pane jefe157 | grep -q "hecho157"; check "una lectura de una persona no confirma el resultado" $?
+for i in 1 2 3; do galgo send jefe157 "x" --no-enter >/dev/null; sleep 1; done
+galgo send jefe157 "" >/dev/null; sleep 5
+grep -q "hecho157" "$TMP/c157/tareas" 2>/dev/null; check "el manager consulta sus tareas y ve el resultado" $?
+galgo inbox --pane jefe157 | grep -q "hecho157"; [ $? -ne 0 ]; check "lo que consultó él mismo queda confirmado" $?
+galgo read jefe157 | grep -q "hecho157 (viene"; [ $? -ne 0 ]; check "y no se le vuelve a pegar" $?
+for p in jefe157 worker157; do galgo kill "$p" --remove >/dev/null 2>&1; done
+export PATH="$ANTES_PATH"; unset TMP_ARGS_DIR
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"

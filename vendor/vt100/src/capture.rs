@@ -208,7 +208,7 @@ impl<'a> Iterator for BasicFormattedRows<'a> {
             // This crate renders every character that has a width greater than
             // 1 in exactly 2 columns (see `Screen::prepare_text`), so clamp
             // the width to 2 to be consistent with how we render.
-            let char_width = c.width().map_or(1, |w| {
+            let char_width = crate::cell::ancho(c).map_or(1, |w| {
                 u16::try_from(w).unwrap_or(u16::MAX).clamp(0, 2)
             });
 
