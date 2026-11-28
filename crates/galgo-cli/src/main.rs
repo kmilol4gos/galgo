@@ -116,6 +116,8 @@ enum Cmd {
     },
     /// Detiene el daemon.
     Stop,
+    /// Qué agentes están instalados según el PATH del daemon.
+    Programas,
     /// Lo invoca el agente en cada evento (lee el JSON del evento por stdin). No imprime nada.
     Hook { agent: claude::Agent },
     /// Statusline de Claude con métricas y comando previo encadenado.
@@ -279,6 +281,7 @@ fn run() -> Result<()> {
         Cmd::Ack { msg, pane } => Request::Ack { pane: pane.clone(), msg: *msg },
         Cmd::Kill { pane, remove, descartar } => Request::Kill { pane: pane.clone(), remove: *remove, descartar: *descartar },
         Cmd::Stop => Request::Shutdown,
+        Cmd::Programas => Request::Programas,
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
         Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone() },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },
@@ -412,6 +415,12 @@ fn print_pane(p: &PaneInfo) {
 
 fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
     match cmd {
+        Cmd::Programas => {
+            for nombre in ["claude", "opencode", "pi"] {
+                let si = data[nombre].as_bool() == Some(true);
+                println!("{nombre}: {}", if si { "instalado" } else { "no instalado" });
+            }
+        }
         Cmd::Spawn { .. } => {
             let heredados = data["inherited"].as_u64().unwrap_or(0);
             let p: PaneInfo = serde_json::from_value(data)?;

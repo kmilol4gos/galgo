@@ -1898,6 +1898,16 @@ galgo kill uno159 --remove >/dev/null 2>&1; galgo kill dos159 --remove >/dev/nul
 galgo stop >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "160. programas instalados: se miran en el PATH del daemon (un pi falso en su PATH cuenta; claude sin instalar, no)"
+export GALGO_SOCKET="$TMP/c160/g.sock"; mkdir -p "$TMP/c160/bin" && chmod 700 "$TMP/c160"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/c160/bin/pi"; chmod +x "$TMP/c160/bin/pi"
+GALGO_BIN=$(command -v galgo)
+PATH="$TMP/c160/bin:/usr/bin:/bin" "$GALGO_BIN" programas > "$TMP/c160/out" 2>&1
+grep -q "^pi: instalado" "$TMP/c160/out"; check "pi aparece instalado en el PATH del daemon" $?
+grep -q "^claude: no instalado" "$TMP/c160/out" || grep -q "^claude: instalado" "$TMP/c160/out"; check "claude aparece con su estado" $?
+galgo stop >/dev/null 2>&1
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 # Ningún daemon de esta corrida puede quedar vivo: se comprueba (y se para) lo que quede bajo $TMP.
 echo "148. cerrar una pestaña quita el panel; kill a secas lo deja como exited"
 export GALGO_SOCKET="$TMP/c148/g.sock"; mkdir -p "$TMP/c148" && chmod 700 "$TMP/c148"

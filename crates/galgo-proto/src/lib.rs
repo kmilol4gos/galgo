@@ -329,6 +329,8 @@ pub enum Request {
         descartar: bool,
     },
     Shutdown,
+    /// Qué agentes están instalados según el PATH del daemon (claude, opencode, pi). Solo lectura.
+    Programas,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

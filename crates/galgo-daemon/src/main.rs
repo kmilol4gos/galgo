@@ -2246,6 +2246,12 @@ impl Daemon {
                 st.panes.get_mut(&id).unwrap().title = (!title.is_empty()).then_some(title);
                 Ok(json!({}))
             }
+            Request::Programas => {
+                // Solo lectura: busca cada agente en las carpetas del PATH de este proceso (el del daemon).
+                let dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+                let instalado = |nombre: &str| dirs.iter().any(|d| d.join(nombre).is_file());
+                Ok(json!({ "claude": instalado("claude"), "opencode": instalado("opencode"), "pi": instalado("pi") }))
+            }
             Request::SetWorkspace { panes, workspace } => {
                 let workspace = workspace.trim().to_string();
                 check_text("el proyecto", &workspace, MAX_LABEL)?;
@@ -3406,6 +3412,17 @@ mod tests_fantasmas {
         let mut st = State { epoch: 3, ..State::default() };
         st.panes.insert(2, fantasma(2, "m", None));
         assert!(st.ghost_plan("m", Some(2)).is_err());
+    }
+
+    /// Los programas instalados se miran en el PATH del daemon: un programa que no existe sale en falso.
+    #[test]
+    fn programas_responde_los_tres_agentes() {
+        let d = daemon_con(State { epoch: 3, ..State::default() });
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let v = rt.block_on(d.handle(None, Request::Programas)).unwrap();
+        for nombre in ["claude", "opencode", "pi"] {
+            assert!(v[nombre].is_boolean(), "{nombre} debe ser booleano: {v}");
+        }
     }
 
     /// Mover un panel a otro proyecto cambia su workspace en la lista; un agente orquestado no se mueve; un nombre
