@@ -253,21 +253,8 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
 /// Barra superior del área de terminales: dónde estás (proyecto / rama), las pestañas del workspace y las acciones.
 /// Píldora de un workspace explícito: su nombre, sus pestañas y el cierre del grupo (dos clics: el primero avisa).
 fn group_pill<'a>(app: &'a App, key: String, pestanas: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    let armed = app.ws_close_armed.as_deref() == Some(key.as_str()) && app.ws_close_armed_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
-    // Con agentes trabajando o esperando, el aviso lo dice antes de cerrarlos.
-    let ocupados = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str()) && matches!(p.status, Status::Working | Status::Blocked)).count();
-    let aviso = match (armed, ocupados) {
-        (true, 0) => "¿cerrar grupo?".to_string(),
-        (true, n) => format!("¿cerrar? {n} trabajando"),
-        (false, _) => String::new(),
-    };
-    let cerrar = theme::btn(
-        text(if armed { aviso } else { "×".to_string() })
-            .size(if armed { theme::SMALL_SIZE } else { 13.0 })
-            .color(if armed { theme::FAILED } else { theme::DIM }),
-    )
-    .padding([0, 4])
-    .on_press(Message::CloseWorkspace(key.clone()));
+    // Cerrar el proyecto: con paneles vivos, la confirmación lo dice (ver `cerrar_proyecto_panel`); aquí solo se pide.
+    let cerrar = theme::btn(text("×").size(13.0).color(theme::DIM)).padding([0, 4]).on_press(Message::CloseWorkspace(key.clone()));
     let agente = theme::btn(text("+ agente").size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).padding([0, 6]).on_press(Message::OpenAgentForm);
     let equipo = theme::btn(text("equipo").size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).padding([0, 6]).on_press(Message::TeamRequested(crate::TeamSource::Repo));
     // Nombre de la píldora: el alias si lo tiene; con doble clic se renombra, y mientras se escribe se ve el texto.
@@ -567,6 +554,29 @@ pub fn close_confirm_panel(app: &App) -> Element<'_, Message> {
             Space::with_width(Length::Fill),
             theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(MUTED)).padding([4, 12]).on_press(Message::CancelClose),
             theme::btn(text(boton).size(theme::SMALL_SIZE).color(theme::FAILED)).padding([4, 12]).on_press(Message::ConfirmClose),
+        ]
+        .spacing(8),
+    ]
+    .spacing(10)
+    .padding(18)
+    .into()
+}
+
+/// Diálogo de cerrar un proyecto con paneles vivos: dice cuántos hay y que sus procesos terminan. Nunca se cierra en silencio.
+pub fn cerrar_proyecto_panel<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
+    let vivos = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key) && p.status != Status::Exited).count();
+    let nombre = app.alias.get(key).cloned().unwrap_or_else(|| key.to_string());
+    let detalle = match vivos {
+        1 => "Hay 1 panel en marcha. Al cerrarlo, su proceso termina.".to_string(),
+        n => format!("Hay {n} paneles en marcha. Al cerrarlos, sus procesos terminan."),
+    };
+    column![
+        text(format!("¿Cerrar el proyecto «{nombre}»?")).size(15.0),
+        text(detalle).size(theme::SMALL_SIZE).color(MUTED),
+        row![
+            Space::with_width(Length::Fill),
+            theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(MUTED)).padding([4, 12]).on_press(Message::CancelCloseWorkspace),
+            theme::btn(text("Cerrar  ⏎").size(theme::SMALL_SIZE).color(theme::FAILED)).padding([4, 12]).on_press(Message::ConfirmCloseWorkspace),
         ]
         .spacing(8),
     ]

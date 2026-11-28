@@ -263,10 +263,8 @@ struct App {
     ws_intentos: u32,
     /// Cwd y workspace de cada panel conocido: para relanzar su shell, en su carpeta, tras un reinicio (M3).
     pane_meta: workspace::MetaPaneles,
-    /// Cerrar un workspace pide dos clics: el primero deja aquí su clave.
-    ws_close_armed: Option<String>,
-    /// Cuándo se armó el cierre: pasados unos segundos, el primer clic vuelve a contar como aviso.
-    ws_close_armed_at: Option<std::time::Instant>,
+    /// Proyecto que espera confirmación para cerrarse (tiene paneles vivos). Nunca se cierra en silencio.
+    cerrar_proyecto: Option<String>,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
     agent_form: Option<AgentForm>,
     roles: BTreeMap<String, String>,
@@ -428,6 +426,8 @@ enum Message {
     OpenNewNamedWorkspace,
     /// Cierra el grupo de un workspace explícito y sus paneles (dos clics).
     CloseWorkspace(String),
+    ConfirmCloseWorkspace,
+    CancelCloseWorkspace,
     /// Cmd+K: limpia la pantalla del panel enfocado (Ctrl+L al shell).
     ClearScreen,
     /// Un archivo arrastrado a la ventana: su ruta se pega en el panel enfocado.
@@ -2061,6 +2061,14 @@ fn app_title(app: &App) -> String {
 }
 
 /// Punto de entrada de la GUI: aplica el mensaje y, después, garantiza la invariante de foco.
+/// Cierra un proyecto: quita su nombre y su disposición, y termina sus paneles (los fantasmas se retiran).
+fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
+    app.explicit.remove(&key);
+    let ids: Vec<u32> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str())).map(|p| p.id).collect();
+    app.layouts.by_key.remove(&key);
+    Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+}
+
 fn update(app: &mut App, message: Message) -> Task<Message> {
     let task = update_inner(app, message);
     keep_focus_visible(app);
@@ -2840,19 +2848,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::RetryStart => open_terminal(app, home_dir(), false),
         Message::CloseWorkspace(key) => {
-            // review-15 B5: el aviso caduca a los 3 s; el segundo clic solo cierra si llega dentro de ese plazo.
-            let vigente = app.ws_close_armed.as_deref() == Some(key.as_str()) && app.ws_close_armed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-            if !vigente {
-                app.ws_close_armed = Some(key);
-                app.ws_close_armed_at = Some(std::time::Instant::now());
+            // Con paneles vivos, el proyecto pide confirmación: nunca se cierra (ni se mata nada) en silencio.
+            let vivos = app.panes.iter().any(|p| p.workspace.as_deref() == Some(key.as_str()) && p.status != Status::Exited);
+            if vivos {
+                app.cerrar_proyecto = Some(key);
                 return Task::none();
             }
-            app.ws_close_armed = None;
-            app.ws_close_armed_at = None;
-            app.explicit.remove(&key);
-            let ids: Vec<u32> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str())).map(|p| p.id).collect();
-            app.layouts.by_key.remove(&key);
-            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+            cerrar_proyecto_confirmado(app, key)
+        }
+        Message::ConfirmCloseWorkspace => match app.cerrar_proyecto.take() {
+            Some(key) => cerrar_proyecto_confirmado(app, key),
+            None => Task::none(),
+        },
+        Message::CancelCloseWorkspace => {
+            app.cerrar_proyecto = None;
+            Task::none()
         }
         Message::WorkspaceOpened(_, Ok(data)) => {
             traza("shell: spawn respondido");
@@ -3132,6 +3142,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+            // Cerrar un proyecto con paneles vivos: Enter confirma, Esc cancela; nada llega al terminal.
+            if app.cerrar_proyecto.is_some() {
+                return match &key {
+                    Key::Named(Named::Enter) => update(app, Message::ConfirmCloseWorkspace),
+                    Key::Named(Named::Escape) => update(app, Message::CancelCloseWorkspace),
+                    _ => Task::none(),
+                };
+            }
             // Confirmación de cierre: Enter o Cmd+W cierran, Esc cancela; nada llega al terminal.
             if app.confirm_close {
                 return match &key {
@@ -4484,11 +4502,15 @@ mod tests {
         assert_eq!(nueva.explicit.get("nexo").map(String::as_str), Some("/tmp/nexo"));
         let ws = nueva.layouts.by_key.get("nexo").expect("el workspace vuelve");
         assert_eq!(ws.tabs[0].root.ids().len(), 2, "el split vuelve con sus dos paneles");
-        // Cerrar el grupo: el primer clic avisa, el segundo lo cierra.
+        // Cerrar el grupo con paneles vivos: pide confirmación; cancelar no cierra; confirmar sí.
         let _ = update(&mut nueva, Message::CloseWorkspace("nexo".into()));
-        assert!(nueva.explicit.contains_key("nexo"), "el primer clic solo avisa");
+        assert!(nueva.explicit.contains_key("nexo"), "con paneles vivos, pide confirmación");
+        assert_eq!(nueva.cerrar_proyecto.as_deref(), Some("nexo"));
+        let _ = update(&mut nueva, Message::CancelCloseWorkspace);
+        assert!(nueva.explicit.contains_key("nexo"), "cancelar no cierra nada");
         let _ = update(&mut nueva, Message::CloseWorkspace("nexo".into()));
-        assert!(!nueva.explicit.contains_key("nexo"));
+        let _ = update(&mut nueva, Message::ConfirmCloseWorkspace);
+        assert!(!nueva.explicit.contains_key("nexo"), "confirmado, cierra");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4714,23 +4736,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// review-15 B5: cerrar un grupo pide un segundo clic dentro de 3 s; pasado el plazo, el primero vuelve a avisar.
+    /// Cerrar un proyecto: sin paneles vivos cierra al instante; con alguno vivo pide confirmación y no mata en silencio.
     /// B7: arrastrar un archivo con ajustes abiertos no llega a la validación del panel.
     #[test]
-    fn cerrar_grupo_caduca_y_arrastre_respeta_dialogos() {
+    fn cerrar_proyecto_con_procesos_vivos_pide_confirmacion() {
         let mut app = App::default();
         app.explicit.insert("nexo".into(), "/tmp/nexo".into());
         let _ = update(&mut app, Message::CloseWorkspace("nexo".into()));
-        assert!(app.explicit.contains_key("nexo"), "el primer clic solo avisa");
-        let _ = update(&mut app, Message::CloseWorkspace("nexo".into()));
-        assert!(!app.explicit.contains_key("nexo"), "el segundo, dentro de 3 s, cierra");
+        assert!(!app.explicit.contains_key("nexo"), "sin paneles vivos, cierra al instante");
         app.explicit.insert("nexo".into(), "/tmp/nexo".into());
+        let mut vivo = pane_info(7, "shell", Status::Idle);
+        vivo.workspace = Some("nexo".into());
+        app.panes.push(vivo);
         let _ = update(&mut app, Message::CloseWorkspace("nexo".into()));
-        if let Some(viejo) = std::time::Instant::now().checked_sub(Duration::from_secs(10)) {
-            app.ws_close_armed_at = Some(viejo);
-            let _ = update(&mut app, Message::CloseWorkspace("nexo".into()));
-            assert!(app.explicit.contains_key("nexo"), "un aviso caducado no cierra: vuelve a avisar");
-        }
+        assert!(app.explicit.contains_key("nexo"), "con un proceso vivo, no cierra");
+        assert_eq!(app.cerrar_proyecto.as_deref(), Some("nexo"), "el diálogo queda abierto");
+        let _ = update(&mut app, Message::CancelCloseWorkspace);
+        assert!(app.explicit.contains_key("nexo") && app.cerrar_proyecto.is_none(), "cancelar no mata nada");
         let mut con_ajustes = App::default();
         con_ajustes.settings = Some(settings::Section::General);
         let _ = update(&mut con_ajustes, Message::FileDropped(std::path::PathBuf::from("/tmp/a\u{3}b")));
@@ -5707,9 +5729,8 @@ mod render {
         });
         render(&confirm, size, &dir.join("grupo-confirmar-equipo.png"));
         let mut armado = base();
-        armado.ws_close_armed = Some("cotiza".into());
-        armado.ws_close_armed_at = Some(std::time::Instant::now());
-        render(&armado, size, &dir.join("grupo-cierre-armado.png"));
+        armado.cerrar_proyecto = Some("cotiza".into());
+        render(&armado, size, &dir.join("grupo-cierre-confirmar.png"));
         let mut largo = base();
         let texto: String = (0..14).map(|i| format!("Línea {i}: revisa el módulo de pagos y resume los cambios que encuentres.\n")).collect();
         largo.team_pending = Some(TeamPending {
