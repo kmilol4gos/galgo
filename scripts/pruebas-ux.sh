@@ -1,0 +1,71 @@
+#!/bin/bash
+# Recorre la lista docs/pruebas-ux.md en una ventana aislada y deja una captura por paso para mirarla.
+# No toca tu galgo ni usa tu teclado o ratón: la ventana ejecuta su guion (--features pruebas).
+# Uso: scripts/pruebas-ux.sh <directorio-de-capturas> <carpeta-de-trabajo>
+set -u
+SALIDA="${1:?uso: pruebas-ux.sh <capturas> <carpeta>}"
+CARPETA="${2:?falta la carpeta de trabajo}"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$SALIDA"
+(cd "$ROOT" && cargo build --release -q 2>/dev/null) || exit 1
+(cd "$ROOT/crates/galgo-gui" && CARGO_TARGET_DIR=/tmp/galgo-gui-pruebas cargo build -q --features pruebas 2>/dev/null) || exit 1
+G="$ROOT/target/release/galgo"
+GUI=/tmp/galgo-gui-pruebas/debug/galgo-gui
+unset GALGO_PANE
+cat > "$SALIDA/ventana.swift" <<'SWIFT'
+import CoreGraphics
+let l = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as! [[String: Any]]
+for w in l where (w[kCGWindowOwnerPID as String] as? Int) == Int(CommandLine.arguments[1]) {
+    let b = w[kCGWindowBounds as String] as! [String: Any]
+    if (b["Width"] as! Double) > 600 && (b["Height"] as! Double) > 300 { print(w[kCGWindowNumber as String]!); break }
+}
+SWIFT
+swiftc -o "$SALIDA/ventana" "$SALIDA/ventana.swift" || exit 1
+
+T=""; P=""
+nuevo() { # arranca un daemon aislado
+  T=$(mktemp -d); export GALGO_SOCKET="$T/g.sock"
+}
+abrir() { # guion (líneas)
+  printf '%s\n' "$@" > "$T/guion"
+  GALGO_BIN="$G" GALGO_GUI_GUION="$T/guion" "$GUI" > "$T/gui.log" 2>&1 &
+  P=$!
+}
+foto() { # nombre, segundos de espera
+  /bin/sleep "$2"
+  local w; w=$("$SALIDA/ventana" "$P")
+  [ -n "$w" ] && screencapture -x -o -l "$w" "$SALIDA/$1.png" && sips -Z 1400 "$SALIDA/$1.png" >/dev/null && echo "  captura $1"
+}
+cerrar() { kill "$P" 2>/dev/null; wait "$P" 2>/dev/null; "$G" stop >/dev/null 2>&1; }
+
+echo "1. abrir, ráfaga de tamaños"
+nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
+abrir "esperar 24" "ventana 900 600" "ventana 1300 800" "ventana 800 500" "ventana 1200 750" "ventana 700 450" "ventana 1100 700"
+foto 01-abrir 5; foto 02-tras-redimensionar 7; cerrar
+
+echo "2. salida larga, split y pestaña nueva"
+nuevo; "$G" spawn shell --cwd "$ROOT" -- /bin/zsh >/dev/null
+abrir "esperar 24" "tecla cmd+d" "esperar 16" "tecla cmd+t"
+/bin/sleep 3; "$G" send shell 'git log --oneline | head -30' >/dev/null
+foto 03-salida-larga 2; foto 04-split 4; foto 05-pestana-nueva 5; cerrar
+
+echo "3. vim y redimensionar"
+nuevo; "$G" spawn shell --cwd "$ROOT" -- /bin/zsh >/dev/null
+abrir "esperar 32" "ventana 800 500" "ventana 1100 700" "esperar 16"
+/bin/sleep 3; "$G" send shell 'vim README.md' >/dev/null
+foto 06-vim 3; foto 07-vim-redimensionado 5
+"$G" send shell "$(printf '\033:q!')" >/dev/null; foto 08-tras-vim 3; cerrar
+
+echo "4. claude y redimensionar (carpeta ya confiada; no se responde ningún diálogo)"
+nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
+abrir "esperar 80" "ventana 800 500" "ventana 1100 700"
+/bin/sleep 3; "$G" send shell 'claude --model haiku' >/dev/null
+/bin/sleep 7; "$G" send shell 'en dos líneas: qué es una tupla en python; no escribas archivos' >/dev/null
+foto 09-claude 9; foto 10-claude-redimensionado 8; cerrar
+
+echo "5. proyecto: crear, agregar, cambiar"
+nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
+abrir "esperar 24" "tecla cmd+shift+n" "texto inventia" "esperar 16" "tecla enter" "esperar 20" "agregar" "esperar 16" "elegir 0" "esperar 20" "ventana 700 480"
+foto 11-dialogo-proyecto 6; foto 12-proyecto-creado 5; foto 13-menu-agregar 5; foto 14-dos-terminales 5; foto 15-ventana-estrecha 8; cerrar
+
+echo "capturas en $SALIDA: hay que mirarlas una a una"

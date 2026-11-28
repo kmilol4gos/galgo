@@ -1,0 +1,110 @@
+//! Modo de prueba: la ventana ejecuta un guion dentro de sí misma (cambiar su tamaño, teclear, elegir en un menú),
+//! sin tocar el teclado ni el ratón del escritorio. Solo existe con `--features pruebas`; la app instalada no lo lleva.
+//!
+//! `GALGO_GUI_GUION=archivo`: una orden por línea, una cada 250 ms.
+//!   ventana ANCHO ALTO      redimensiona la ventana
+//!   completa | normal       pantalla completa y vuelta
+//!   tecla cmd+shift+n       atajo o tecla (enter, esc, tab, backspace, left, right, up, down, una letra)
+//!   texto hola mundo        teclea el texto carácter a carácter
+//!   elegir 1                elige el ítem 1 (desde 0) del menú abierto
+//!   agregar                 abre el menú «+ Agregar»
+//!   esperar 8               no hace nada durante 8 pasos
+//! La ventana no se cierra sola: quien prueba captura y la detiene.
+
+use crate::{Menu, Message};
+use iced::keyboard::{self, key::Named, Key, Modifiers};
+use iced::{Event, Size, Task};
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+static GUION: Mutex<Option<VecDeque<String>>> = Mutex::new(None);
+
+fn siguiente() -> Option<String> {
+    let mut guion = GUION.lock().unwrap();
+    let lineas = guion.get_or_insert_with(|| {
+        let ruta = std::env::var("GALGO_GUI_GUION").unwrap_or_default();
+        std::fs::read_to_string(ruta).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
+    });
+    lineas.pop_front()
+}
+
+/// Un paso del guion, o `None` si no queda nada.
+pub fn paso() -> Option<Task<Message>> {
+    let linea = siguiente()?;
+    let (orden, resto) = linea.split_once(' ').unwrap_or((linea.as_str(), ""));
+    eprintln!("guion: {linea}");
+    Some(match orden {
+        "ventana" => {
+            let mut n = resto.split_whitespace().filter_map(|v| v.parse::<f32>().ok());
+            match (n.next(), n.next()) {
+                (Some(w), Some(h)) => iced::window::get_latest().and_then(move |id| iced::window::resize(id, Size::new(w, h))),
+                _ => Task::none(),
+            }
+        }
+        "completa" => iced::window::get_latest().and_then(|id| iced::window::change_mode(id, iced::window::Mode::Fullscreen)),
+        "normal" => iced::window::get_latest().and_then(|id| iced::window::change_mode(id, iced::window::Mode::Windowed)),
+        "tecla" => tecla(resto),
+        "texto" => {
+            let mut pasos = Vec::new();
+            for c in resto.chars() {
+                let key = if c == ' ' { Key::Named(Named::Space) } else { Key::Character(c.to_string().into()) };
+                pasos.push(Task::done(pulsar(key, Modifiers::empty(), Some(c.to_string()))));
+            }
+            pasos.into_iter().fold(Task::none(), |antes, paso| antes.chain(paso))
+        }
+        "elegir" => Task::done(Message::MenuElegir(resto.trim().parse().unwrap_or(0))),
+        "agregar" => Task::done(Message::AbrirMenu(Menu::Agregar)),
+        "esperar" => {
+            let n: usize = resto.trim().parse().unwrap_or(1);
+            let mut guion = GUION.lock().unwrap();
+            if let Some(lineas) = guion.as_mut() {
+                if n > 1 {
+                    lineas.push_front(format!("esperar {}", n - 1));
+                }
+            }
+            Task::none()
+        }
+        otra => {
+            eprintln!("guion: orden desconocida «{otra}»");
+            Task::none()
+        }
+    })
+}
+
+fn tecla(texto: &str) -> Task<Message> {
+    let mut mods = Modifiers::empty();
+    let mut nombre = "";
+    for parte in texto.trim().split('+') {
+        match parte {
+            "cmd" => mods |= Modifiers::COMMAND,
+            "shift" => mods |= Modifiers::SHIFT,
+            "ctrl" => mods |= Modifiers::CTRL,
+            "alt" => mods |= Modifiers::ALT,
+            otra => nombre = otra,
+        }
+    }
+    let (key, text) = match nombre {
+        "enter" => (Key::Named(Named::Enter), Some("\r".to_string())),
+        "esc" => (Key::Named(Named::Escape), None),
+        "tab" => (Key::Named(Named::Tab), Some("\t".to_string())),
+        "backspace" => (Key::Named(Named::Backspace), None),
+        "left" => (Key::Named(Named::ArrowLeft), None),
+        "right" => (Key::Named(Named::ArrowRight), None),
+        "up" => (Key::Named(Named::ArrowUp), None),
+        "down" => (Key::Named(Named::ArrowDown), None),
+        c if !c.is_empty() => (Key::Character(c.into()), (!mods.command()).then(|| c.to_string())),
+        _ => return Task::none(),
+    };
+    Task::done(pulsar(key, mods, text))
+}
+
+fn pulsar(key: Key, modifiers: Modifiers, text: Option<String>) -> Message {
+    Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+    }))
+}

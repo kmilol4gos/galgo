@@ -21,6 +21,10 @@ toml = "0.8"
 sha2 = "=0.10.8"
 regex = "=1.11.1"
 
+[features]
+# Modo de prueba (guion de órdenes dentro de la ventana): nunca en la app instalada. Ver src/pruebas.rs.
+pruebas = []
+
 [dev-dependencies]
 iced_core = "0.13"
 iced_graphics = "0.13"

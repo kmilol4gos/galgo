@@ -16,6 +16,8 @@ mod layout;
 mod palette;
 mod proyecto;
 mod prefs;
+#[cfg(feature = "pruebas")]
+mod pruebas;
 mod settings;
 mod sidebar;
 mod team;
@@ -2238,7 +2240,15 @@ fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
 }
 
 fn update(app: &mut App, message: Message) -> Task<Message> {
+    // Modo de prueba: cada tic ejecuta una línea del guion, además de lo habitual.
+    #[cfg(feature = "pruebas")]
+    let paso = if matches!(message, Message::TickScreen) && !app.panes.is_empty() { pruebas::paso() } else { None };
     let task = update_inner(app, message);
+    #[cfg(feature = "pruebas")]
+    let task = match paso {
+        Some(p) => Task::batch([task, p]),
+        None => task,
+    };
     keep_focus_visible(app);
     sync_chrome(app);
     persist_workspaces(app);
