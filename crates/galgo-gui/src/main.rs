@@ -2185,7 +2185,8 @@ fn intentar_restaurar(app: &mut App) -> Task<Message> {
     app.explicit = r.explicit;
     app.layouts.cargar(r.by_key);
     // El panel que tenía el foco vuelve a tenerlo (si ya está; si no, el primero, como siempre).
-    if let Some(id) = v.get("foco").and_then(serde_json::Value::as_str).and_then(|n| ids.get(n)) {
+    // Solo un panel vivo: un fantasma (terminado) no se enfoca al volver; el foco inicial elige uno vivo.
+    if let Some(id) = v.get("foco").and_then(serde_json::Value::as_str).and_then(|n| ids.get(n)).filter(|id| app.panes.iter().any(|p| p.id == **id && p.status != Status::Exited)) {
         app.pending_focus = Some(*id);
     }
     // Los paneles que aún no han vuelto conservan su orden y su pestaña activa para cuando aparezcan.
@@ -3118,7 +3119,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     }
                     // Al abrir, el foco va a un panel vivo: un terminado (un fantasma con resultado pendiente) no es lo
                     // primero que se ve. Solo en el primer listado con paneles; después manda el usuario.
-                    if !app.foco_inicial_hecho && !app.panes.is_empty() {
+                    // Un primer listado solo con fantasmas no cuenta como «foco inicial hecho»: el primer vivo que llegue
+                    // después aún puede enfocarse.
+                    if !app.foco_inicial_hecho && app.panes.iter().any(|p| p.status != Status::Exited) {
                         app.foco_inicial_hecho = true;
                         let enfocado_muerto = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).is_some_and(|p| p.status == Status::Exited);
                         if enfocado_muerto {
@@ -4593,6 +4596,63 @@ mod tests {
         app.selected = Some(1);
         let _ = update(&mut app, Message::SelectTabIn("tmp".into(), 0));
         assert_eq!(app.selected, Some(2), "el panel de tmp pasa a ser el enfocado");
+    }
+
+    /// Preferencias como las reales de tres pestañas de un panel cada una (shell, worker, jefe) con el foco guardado.
+    fn prefs_reales_tres_pestanas(dir: &std::path::Path, foco: &str, explicito: bool) -> std::path::PathBuf {
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join("gui-prefs.json");
+        let _ = std::fs::remove_file(&path);
+        let (key, folder) = if explicito { ("proyecto", serde_json::json!("/tmp/proyecto")) } else { ("nexo", serde_json::Value::Null) };
+        let hoja = |n: &str, orden: u64| serde_json::json!({ "focus": n, "tree": { "leaf": n }, "orden": orden });
+        let v = serde_json::json!({
+            "workspaces": {
+                "workspaces": [{ "key": key, "explicit": explicito, "folder": folder, "active": 0,
+                    "tabs": [hoja("shell", 1), hoja("worker", 2), hoja("jefe", 3)] }],
+                "panes": {
+                    "shell": { "cwd": "/tmp", "workspace": key },
+                    "worker": { "cwd": "/tmp", "workspace": key },
+                    "jefe": { "cwd": "/tmp", "workspace": key }
+                },
+                "foco": foco
+            },
+            "agent_roles": {}
+        });
+        prefs::set(&path, "workspaces", v["workspaces"].clone()).expect("se escribe la disposición");
+        path
+    }
+
+    /// Reinicio real: el daemon devuelve jefe como fantasma (Exited, con id viejo) y los vivos con ids nuevos. Probamos
+    /// varios cortes del arranque (todo en un listado, con fantasma primero, con un vivo solo); el foco debe quedar en un
+    /// panel vivo, nunca en el fantasma, con el foco guardado en cualquiera de los paneles.
+    #[test]
+    fn reinicio_con_fantasma_no_enfoca_al_fantasma() {
+        let secuencias: [&[&[(u32, &str, Status)]]; 4] = [
+            &[&[(3, "jefe", Status::Exited), (10, "shell", Status::Idle), (11, "worker", Status::Idle)]],
+            &[&[(3, "jefe", Status::Exited), (10, "shell", Status::Idle)], &[(3, "jefe", Status::Exited), (10, "shell", Status::Idle), (11, "worker", Status::Idle)]],
+            &[&[(10, "shell", Status::Idle)], &[(3, "jefe", Status::Exited), (10, "shell", Status::Idle), (11, "worker", Status::Idle)]],
+            // Primer listado con solo el fantasma (los vivos aún no están): el foco no puede quedarse en él.
+            &[&[(3, "jefe", Status::Exited)], &[(3, "jefe", Status::Exited), (10, "shell", Status::Idle), (11, "worker", Status::Idle)]],
+        ];
+        for (n, seq) in secuencias.iter().enumerate() {
+            for (foco, explicito) in [("worker", false), ("jefe", false), ("jefe", true), ("worker", true), ("shell", false)] {
+                let dir = std::env::temp_dir().join(format!("galgo-foco-{}-{n}-{foco}-{explicito}", std::process::id()));
+                let path = prefs_reales_tres_pestanas(&dir, foco, explicito);
+                let mut app = App { prefs_path: Some(path), ..Default::default() };
+                let mk = |&(id, name, status): &(u32, &str, Status)| {
+                    let mut p = pane_info(id, name, status);
+                    p.workspace = Some(if explicito { "proyecto".into() } else { "nexo".into() });
+                    p
+                };
+                for listado in seq.iter() {
+                    let _ = update(&mut app, Message::Panes(Ok(listado.iter().map(mk).collect())));
+                }
+                let sel = app.selected.expect("hay un panel enfocado");
+                let enfocado = app.panes.iter().find(|p| p.id == sel).expect("existe");
+                assert_ne!(enfocado.status, Status::Exited, "secuencia {n}, foco guardado {foco} (explicito {explicito}): no debe abrir en el fantasma jefe");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
     }
 
     /// Daemon vacío al abrir la GUI con una disposición en disco: se espera a sus paneles, no se abre un shell en ~
