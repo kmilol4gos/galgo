@@ -540,7 +540,7 @@ fn sep<'a>() -> Element<'a, Message> {
 /// Cuerpo de un panel terminado: una o dos líneas con el estilo de la terminal (texto plano, sin tarjetas).
 fn fantasma_view(p: &PaneInfo) -> Element<'_, Message> {
     let (titulo, detalle) = texto_fantasma(p);
-    container(column![text(titulo).size(theme::BODY_SIZE).color(TEXT), text(detalle).size(theme::SMALL_SIZE).color(theme::DIM)].spacing(6))
+    container(column![text(titulo).size(theme::BODY_SIZE).color(TEXT), text(detalle).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)].spacing(6))
         .padding([14, 16])
         .width(Length::Fill)
         .height(Length::Fill)
