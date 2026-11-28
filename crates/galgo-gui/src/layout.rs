@@ -304,6 +304,24 @@ impl Layouts {
         }
     }
 
+    /// Quita de su proyecto la pestaña que lleva el panel `id` y la añade, con su orden, al final de `destino`. Devuelve
+    /// sus paneles (vacío si el panel no tiene pestaña). Si su proyecto se queda sin pestañas, deja de existir.
+    pub fn mover_pestana(&mut self, id: u32, destino: &str) -> Vec<u32> {
+        let Some(origen) = self.key_of(id) else { return Vec::new() };
+        let Some(ws) = self.by_key.get_mut(&origen) else { return Vec::new() };
+        let Some(i) = ws.tabs.iter().position(|t| t.root.ids().contains(&id)) else { return Vec::new() };
+        let tab = ws.tabs.remove(i);
+        ws.active = ws.active.min(ws.tabs.len().saturating_sub(1));
+        if ws.tabs.is_empty() {
+            self.by_key.remove(&origen);
+        }
+        let ids = tab.root.ids();
+        let dest = self.by_key.entry(destino.to_string()).or_default();
+        dest.tabs.push(tab);
+        dest.active = dest.tabs.len() - 1;
+        ids
+    }
+
     /// Añade una pestaña al final del workspace `key` con el siguiente número de orden. Devuelve su índice.
     pub fn push_tab(&mut self, key: &str, root: Node, focus: u32) -> usize {
         self.push_tab_con(key, root, focus, None)
@@ -410,6 +428,23 @@ impl Layouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mover una pestaña la quita de su proyecto y la deja, activa, en el de destino, con sus paneles y su orden.
+    #[test]
+    fn mover_una_pestana_la_deja_en_el_proyecto_de_destino() {
+        let mut l = Layouts::default();
+        l.new_tab("a", 1);
+        l.new_tab("a", 2);
+        let orden = l.by_key["a"].tabs[0].orden;
+        assert_eq!(l.mover_pestana(1, "b"), vec![1]);
+        assert_eq!(l.by_key["a"].tabs.len(), 1, "la otra pestaña se queda");
+        assert_eq!(l.key_of(1).as_deref(), Some("b"));
+        assert_eq!(l.by_key["b"].tabs[0].orden, orden, "conserva su orden en la fila");
+        assert_eq!(l.by_key["b"].active, 0);
+        assert!(l.mover_pestana(99, "b").is_empty(), "un panel sin pestaña no mueve nada");
+        assert_eq!(l.mover_pestana(2, "b"), vec![2]);
+        assert!(!l.by_key.contains_key("a"), "un proyecto sin pestañas deja de existir");
+    }
 
     /// La fila sigue el orden de creación aunque los workspaces tengan claves distintas (no el orden alfabético).
     #[test]

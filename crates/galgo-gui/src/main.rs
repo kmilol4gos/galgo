@@ -266,6 +266,8 @@ struct App {
     pane_meta: workspace::MetaPaneles,
     /// Proyecto que espera confirmación para cerrarse (tiene paneles vivos). Nunca se cierra en silencio.
     cerrar_proyecto: Option<String>,
+    /// Mover una pestaña pendiente de confirmación del daemon: proyecto de destino y un panel de la pestaña.
+    mover_pendiente: Option<(String, u32)>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
     equipo_extra: bool,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
@@ -433,6 +435,10 @@ enum Message {
     CancelCloseWorkspace,
     /// Alterna la lista completa del equipo en la vista de proyecto («+N»).
     ProyectoExtra,
+    /// Mueve la pestaña activa del proyecto enfocado a otro proyecto con nombre. Solo cambia de sitio cuando el daemon
+    /// confirma (`PestanaMovida`): nunca se muestra una pestaña en un proyecto que el daemon no tiene.
+    MoverPestana(String),
+    PestanaMovida(Result<serde_json::Value, String>),
     /// Cmd+K: limpia la pantalla del panel enfocado (Ctrl+L al shell).
     ClearScreen,
     /// Un archivo arrastrado a la ventana: su ruta se pega en el panel enfocado.
@@ -530,6 +536,13 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         let label = ws.label.clone().unwrap_or_else(|| "sin workspace".into());
         let key = ws.label.clone().unwrap_or_default();
         items.push(PaletteItem { label: format!("Workspace · {label}"), detail: format!("{} panel(es)", ws.panes.len()), message: Message::SelectWorkspace(key) });
+    }
+    // Mover la pestaña activa del proyecto enfocado a otro proyecto con nombre.
+    let actual = focus_key(app);
+    for k in app.explicit.keys() {
+        if actual.as_deref() != Some(k.as_str()) {
+            items.push(PaletteItem { label: format!("Mover la pestaña a «{k}»"), detail: "proyecto".into(), message: Message::MoverPestana(k.clone()) });
+        }
     }
     for p in &app.panes {
         let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin workspace"));
@@ -2875,6 +2888,34 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.equipo_extra = !app.equipo_extra;
             Task::none()
         }
+        Message::MoverPestana(destino) => {
+            let Some(origen) = focus_key(app) else { return Task::none() };
+            if origen == destino || !app.explicit.contains_key(&destino) {
+                return Task::none();
+            }
+            let ids: Vec<u32> = app.layouts.by_key.get(&origen).and_then(|ws| ws.tabs.get(ws.active)).map(|t| t.root.ids()).unwrap_or_default();
+            if ids.is_empty() {
+                return Task::none();
+            }
+            // El daemon decide: un agente orquestado no cambia de proyecto y, entonces, no cambia ninguno.
+            app.mover_pendiente = Some((destino.clone(), ids[0]));
+            let paneles = ids.iter().map(|id| id.to_string()).collect();
+            send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
+        }
+        Message::PestanaMovida(res) => {
+            let Some((destino, referencia)) = app.mover_pendiente.take() else { return Task::none() };
+            match res {
+                Ok(_) => {
+                    let ids = app.layouts.mover_pestana(referencia, &destino);
+                    for p in app.panes.iter_mut().filter(|p| ids.contains(&p.id)) {
+                        p.workspace = Some(destino.clone());
+                    }
+                    persist_workspaces(app);
+                }
+                Err(e) => app.error = Some(e),
+            }
+            Task::none()
+        }
         Message::CancelCloseWorkspace => {
             app.cerrar_proyecto = None;
             Task::none()
@@ -4492,6 +4533,29 @@ mod tests {
         assert!(app.ws_restored, "la disposición se aplica sin esperar");
         let ws = app.layouts.by_key.get("nexo").expect("la clave nexo existe");
         assert_eq!(ws.tabs.len(), 6, "las seis pestañas vuelven");
+    }
+
+    /// Mover una pestaña: solo cambia de proyecto cuando el daemon confirma; si rechaza (un orquestado), no se mueve nada.
+    #[test]
+    fn mover_pestana_solo_cambia_con_la_confirmacion_del_daemon() {
+        let mut app = App::default();
+        app.explicit.insert("a".into(), "/tmp/a".into());
+        app.explicit.insert("b".into(), "/tmp/b".into());
+        let mut p = pane_info(1, "claude", Status::Idle);
+        p.workspace = Some("a".into());
+        app.panes.push(p);
+        app.layouts.new_tab("a", 1);
+        app.selected = Some(1);
+        let _ = update(&mut app, Message::MoverPestana("b".into()));
+        assert_eq!(app.layouts.key_of(1).as_deref(), Some("a"), "antes de la respuesta, nada se mueve");
+        let _ = update(&mut app, Message::PestanaMovida(Err("un agente orquestado no cambia de proyecto".into())));
+        assert_eq!(app.layouts.key_of(1).as_deref(), Some("a"), "rechazado, se queda");
+        assert!(app.error.is_some());
+        let _ = update(&mut app, Message::MoverPestana("b".into()));
+        let _ = update(&mut app, Message::PestanaMovida(Ok(serde_json::json!({}))));
+        assert_eq!(app.layouts.key_of(1).as_deref(), Some("b"), "confirmado, la pestaña pasa al proyecto nuevo");
+        assert_eq!(app.panes[0].workspace.as_deref(), Some("b"));
+        assert!(!app.layouts.by_key.contains_key("a"), "el proyecto de origen se quedó sin pestañas");
     }
 
     #[test]
