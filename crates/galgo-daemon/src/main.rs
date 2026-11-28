@@ -562,7 +562,7 @@ impl State {
         let clave = workspace.unwrap_or("");
         let en_ws = self.tasks.iter().filter(|t| t.status.abierta() && t.workspace.as_deref().unwrap_or("") == clave).count();
         if en_ws >= MAX_OPEN_PER_WORKSPACE {
-            bail!("el workspace ya tiene {en_ws} tareas abiertas (máximo {MAX_OPEN_PER_WORKSPACE})");
+            bail!("el proyecto ya tiene {en_ws} tareas abiertas (máximo {MAX_OPEN_PER_WORKSPACE})");
         }
         Ok(profundidad)
     }
@@ -1793,7 +1793,7 @@ impl Daemon {
                 bail!("un agente orquestado solo actúa sobre su propio panel");
             }
             if st.panes[&id].workspace != ws_propio {
-                bail!("{pane} está en otro workspace: un panel solo actúa dentro del suyo");
+                bail!("{pane} está en otro proyecto: un panel solo actúa dentro del suyo");
             }
             Ok(())
         };
@@ -2259,7 +2259,7 @@ impl Daemon {
                 // Todos o ninguno: si uno no se puede mover, ninguno cambia.
                 let ids: Vec<u32> = panes.iter().map(|p| st.resolve(p)).collect::<Result<_>>()?;
                 if ids.iter().any(|id| st.panes[id].orquestador) {
-                    bail!("un agente orquestado no cambia de proyecto: su delegación es de su workspace");
+                    bail!("un agente orquestado no cambia de proyecto: su delegación es de su proyecto");
                 }
                 for id in ids {
                     st.panes.get_mut(&id).unwrap().workspace = Some(workspace.clone());
@@ -2283,7 +2283,7 @@ impl Daemon {
                         let p = &st.panes[&to_id];
                         // M1: solo se delega dentro del propio workspace.
                         if p.workspace != workspace {
-                            bail!("{} está en otro workspace: solo se delega dentro del propio", p.name);
+                            bail!("{} está en otro proyecto: solo se delega dentro del propio", p.name);
                         }
                         if p.exited && !p.ghost {
                             bail!("el destinatario {} ya terminó", p.name);
@@ -4352,7 +4352,7 @@ mod orquestador_tests {
             st.tasks.push(Task { id: i + 1, from: 1, to: 2, from_name: "a".into(), to_name: "b".into(), workspace: Some("ws".into()), text: "t".into(), context: None, status: TaskStatus::Pendiente, summary: None, files: vec![], depth: 1, created_unix: 0 });
         }
         let e = st.check_delegation(3, 4, Some("ws")).unwrap_err();
-        assert!(e.to_string().contains("workspace"), "{e}");
+        assert!(e.to_string().contains("proyecto"), "{e}");
         assert!(st.check_delegation(3, 4, Some("otro")).is_ok(), "otro workspace tiene su propio cupo");
     }
 

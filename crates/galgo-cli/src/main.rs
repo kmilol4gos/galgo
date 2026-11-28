@@ -375,7 +375,7 @@ fn visible(text: &str) -> String {
 fn workspace_header(workspace: Option<&str>, group: &[&PaneInfo]) -> String {
     let blocked = group.iter().filter(|p| p.status == Status::Blocked).count();
     let pending = group.iter().filter(|p| p.unacked > 0 || p.orphan).count();
-    let name = visible(workspace.unwrap_or("sin workspace"));
+    let name = visible(workspace.unwrap_or("sin proyecto"));
     let mut notes = Vec::new();
     if blocked > 0 {
         notes.push(format!("{blocked} bloqueado(s)"));
@@ -517,7 +517,7 @@ mod tests_workspace {
         let b = pane(2, Status::Idle, Some("w"), 2);
         let c = pane(3, Status::Idle, Some("w"), 0);
         assert_eq!(workspace_header(Some("w"), &[&a, &b, &c]), "── w (3) · 1 bloqueado(s) · 1 con entregas pendientes");
-        assert_eq!(workspace_header(None, &[&c]), "── sin workspace (1)");
+        assert_eq!(workspace_header(None, &[&c]), "── sin proyecto (1)");
     }
 
     /// B2: un nombre o workspace con secuencias de terminal no llega a la salida como control.

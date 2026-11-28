@@ -255,6 +255,14 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
     }
 }
 
+/// Pista de un proyecto recién creado, sobre su primer shell: hasta la primera orden que se escribe en él.
+pub fn pista_nuevo(app: &App, key: &str) -> bool {
+    app.proyecto_nuevo.as_deref() == Some(key) && paneles_de(app, key).len() == 1
+}
+
+/// Gris de la pista: legible sobre el fondo (ver el test de contraste del tema).
+const GRIS_PISTA: iced::Color = theme::MUTED;
+
 /// Ancho máximo de la columna en píxeles: 96 columnas de celda más el margen interior.
 pub fn ancho_columna() -> f32 {
     COLUMNAS_MAX * cell_w() + 2.0 * LEAF_PAD
@@ -288,6 +296,9 @@ fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
 /// Cuerpo de la vista de proyecto: fila del equipo, aviso y terminal en la columna centrada.
 pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let mut pila = column![].spacing(0).height(Length::Fill);
+    if pista_nuevo(app, key) {
+        pila = pila.push(container(text("Escribe claude, opencode o pi para sumar un agente").size(theme::SMALL_SIZE + 1.0).color(GRIS_PISTA)).padding([6, 0]));
+    }
     if let Some(f) = fila_equipo(app, key) {
         pila = pila.push(f);
     }
@@ -402,5 +413,32 @@ mod tests {
         let _ = crate::update(&mut app, Message::PanelAnterior);
         assert_eq!(app.selected, Some(3), "Ctrl+Tab vuelve al anterior");
         assert!(matches!(atajo(&app, &Key::Named(Named::Tab), iced::keyboard::Modifiers::CTRL), Some(Message::PanelAnterior)));
+    }
+
+    /// La pista de un proyecto recién creado desaparece con la primera orden que se escribe en él.
+    #[test]
+    fn la_pista_de_proyecto_nuevo_se_va_con_la_primera_orden() {
+        let mut app = App::default();
+        app.explicit.insert("nuevo".into(), "/tmp/n".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        app.panes[0].workspace = Some("nuevo".into());
+        app.proyecto_nuevo = Some("nuevo".into());
+        app.selected = Some(1);
+        assert!(pista_nuevo(&app, "nuevo"));
+        crate::send_text(&mut app, "l".into());
+        assert!(!pista_nuevo(&app, "nuevo"), "la primera orden la quita");
+    }
+
+    /// Cerrar un proyecto con un resultado sin leer no lo cierra: el aviso dice que se lea o se cierre antes.
+    #[test]
+    fn cerrar_con_resultado_sin_leer_no_oculta_nada() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Exited);
+        app.panes[0].resultado_pendiente = Some("revisión lista".into());
+        let _ = crate::update(&mut app, Message::CloseWorkspace("plataforma".into()));
+        assert!(app.explicit.contains_key("plataforma"), "el proyecto sigue");
+        assert!(app.layouts.by_key.get("plataforma").is_none() || app.panes.len() == 1, "sus paneles siguen");
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("resultados sin leer")));
     }
 }

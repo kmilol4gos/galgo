@@ -20,7 +20,7 @@ pub struct Project<'a> {
 /// proyecto se llama «sin proyecto».
 pub fn split_label(label: Option<&str>) -> (String, String) {
     match label {
-        None => ("sin proyecto".into(), "sin workspace".into()),
+        None => ("sin proyecto".into(), "sin proyecto".into()),
         Some(l) => match l.split_once('/') {
             Some((repo, branch)) => (repo.to_string(), branch.to_string()),
             None => (l.to_string(), l.to_string()),
@@ -32,7 +32,7 @@ pub fn split_label(label: Option<&str>) -> (String, String) {
 /// Nombre de un panel sin workspace a partir de su carpeta: el nombre de la carpeta, o `~` en el inicio (punto 5).
 pub fn folder_label(cwd: Option<&str>, home: &str) -> String {
     let Some(cwd) = cwd.map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty()) else {
-        return "sin workspace".into();
+        return "sin proyecto".into();
     };
     if cwd == home.trim_end_matches('/') {
         return "~".into();
@@ -168,7 +168,7 @@ mod tests {
         ];
         let arbol = tree(&panes);
         let nombres: Vec<&str> = arbol.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(nombres, vec!["a", "a-b", "sin workspace"], "un panel sin workspace ni carpeta");
+        assert_eq!(nombres, vec!["a", "a-b", "sin proyecto"], "un panel sin workspace ni carpeta");
         let de_a: Vec<&str> = arbol[0].workspaces.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(de_a, vec!["feat", "main"], "dentro del proyecto, por rama");
         // El orden de los atajos es el de la barra.
@@ -204,7 +204,7 @@ mod carpeta_tests {
     fn panel_sin_workspace_usa_el_nombre_de_su_carpeta() {
         assert_eq!(folder_label(Some("/Users/x/proyecto"), "/Users/x"), "proyecto");
         assert_eq!(folder_label(Some("/Users/x"), "/Users/x"), "~");
-        assert_eq!(folder_label(None, "/Users/x"), "sin workspace");
+        assert_eq!(folder_label(None, "/Users/x"), "sin proyecto");
         let mut p = PaneInfo { id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None };
         let arbol = tree_with_home(std::slice::from_ref(&p), "/Users/x");
         assert_eq!(arbol[0].name, "~");

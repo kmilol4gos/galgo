@@ -715,7 +715,7 @@ pub fn palette_panel(app: &App) -> Element<'_, Message> {
         list = list.push(container(text("Sin resultados.").size(theme::SMALL_SIZE).color(theme::DIM)).padding([10, 12]));
     }
     column![
-        text_input("Buscar workspace, panel o acción…", query)
+        text_input("Buscar proyecto, panel o acción…", query)
             .id(palette_input_id())
             .on_input(Message::PaletteQuery)
             .on_submit(Message::PaletteRun(app.palette_cursor))
@@ -737,7 +737,7 @@ pub fn launcher_choice(app: &App, agent: launch::Agent) -> String {
 
 pub fn launcher_panel(app: &App) -> Element<'_, Message> {
     let (workspace, cwd) = focus_context(app);
-    let target = format!("{} · {}", workspace.as_deref().unwrap_or("sin workspace"), cwd.as_deref().map(tilde).unwrap_or_else(|| "~".into()));
+    let target = format!("{} · {}", workspace.as_deref().unwrap_or("sin proyecto"), cwd.as_deref().map(tilde).unwrap_or_else(|| "~".into()));
     let mut list = column![].spacing(1);
     for (i, agent) in launch::Agent::ALL.iter().enumerate() {
         let desc = match agent {
@@ -947,7 +947,7 @@ pub fn settings_panel(app: &App) -> Element<'_, Message> {
 /// Formulario «+ Agente…»: proveedor y modelo, rol, aislamiento y nombre. Solo lanza los agentes conocidos.
 pub fn agent_form_panel(app: &App) -> Element<'_, Message> {
     let Some(f) = app.agent_form.as_ref() else { return column![].into() };
-    let target = focus_key(app).filter(|k| !k.is_empty()).unwrap_or_else(|| "sin workspace".into());
+    let target = focus_key(app).filter(|k| !k.is_empty()).unwrap_or_else(|| "sin proyecto".into());
     let chip = |label: &'static str, selected: bool, msg: Message| {
         theme::btn(text(label).size(theme::SMALL_SIZE + 1.0).color(if selected { TEXT } else { theme::TEXT_SOFT }))
             .padding([5, 10])

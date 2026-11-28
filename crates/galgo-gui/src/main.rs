@@ -302,6 +302,8 @@ struct App {
     alias: std::collections::BTreeMap<String, String>,
     /// Edición del nombre de una píldora: (clave, texto escrito hasta ahora).
     renombrando: Option<(String, String)>,
+    /// Proyecto recién creado: enseña la pista de cómo sumar agentes hasta la primera orden que se escribe en él.
+    proyecto_nuevo: Option<String>,
     /// Último clic en el nombre de una píldora: para detectar el doble clic.
     pill_click: Option<(String, std::time::Instant)>,
     /// Fracción de líneas de la rueda que aún no suma un paso completo.
@@ -539,9 +541,9 @@ struct PaletteItem {
 fn palette_items(app: &App) -> Vec<PaletteItem> {
     let mut items = Vec::new();
     for ws in sidebar::workspaces(&app.panes) {
-        let label = ws.label.clone().unwrap_or_else(|| "sin workspace".into());
+        let label = ws.label.clone().unwrap_or_else(|| "sin proyecto".into());
         let key = ws.label.clone().unwrap_or_default();
-        items.push(PaletteItem { label: format!("Workspace · {label}"), detail: format!("{} panel(es)", ws.panes.len()), message: Message::SelectWorkspace(key) });
+        items.push(PaletteItem { label: format!("Proyecto · {label}"), detail: format!("{} panel(es)", ws.panes.len()), message: Message::SelectWorkspace(key) });
     }
     // Mover la pestaña activa del proyecto enfocado a otro proyecto con nombre.
     let actual = focus_key(app);
@@ -551,18 +553,18 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         }
     }
     for p in &app.panes {
-        let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin workspace"));
+        let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin proyecto"));
         items.push(PaletteItem { label: format!("Panel · {}", p.name), detail, message: Message::Select(p.id) });
     }
     let commands: [(&str, &str, Message); 27] = [
-        ("Nuevo workspace con grupo…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
-        ("Agregar agente al workspace…", "", Message::OpenAgentForm),
+        ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
+        ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
         ("Equipo: Claude manager + Codex worker + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(0))),
         ("Equipo: Claude manager + PI worker", "", Message::TeamRequested(TeamSource::Preset(1))),
         ("Equipo: opencode + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(2))),
         ("Equipo: jefe + worker", "", Message::LaunchDuo),
-        ("Nuevo terminal en este workspace", "Cmd+T", Message::NewTab),
+        ("Nueva pestaña en este proyecto", "Cmd+T", Message::NewTab),
         ("Lanzar agente…", "Cmd+Shift+L", Message::OpenLauncher),
         ("Cerrar panel", "Cmd+W", Message::CloseFocused),
         ("Siguiente que necesita atención", "Cmd+Shift+U", Message::NextAttention),
@@ -1115,11 +1117,15 @@ fn open_terminal(app: &mut App, path: String, agrupar: bool) -> Task<Message> {
     traza("shell: petición de spawn");
     let (rows, cols) = grid_for(app.window);
     let grupo = agrupar.then(|| {
-        let base = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "workspace".into());
+        let base = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "proyecto".into());
         let mut taken: Vec<&str> = app.explicit.keys().map(String::as_str).collect();
         taken.extend(app.layouts.by_key.keys().map(String::as_str));
         let nombre = launch::free_name(&base, &taken);
         app.explicit.insert(nombre.clone(), path.clone());
+        // Crear pide solo el nombre: la pastilla entra en modo de renombrar, y la pista de proyecto nuevo se queda hasta
+        // la primera orden.
+        app.renombrando = Some((nombre.clone(), String::new()));
+        app.proyecto_nuevo = Some(nombre.clone());
         nombre
     });
     let name = launch::free_name("shell", &names(app));
@@ -1289,8 +1295,14 @@ fn login_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
 }
 
-fn send_text(app: &App, text: String) {
+fn send_text(app: &mut App, text: String) {
     let Some(id) = app.selected else { return };
+    // La primera orden que se escribe en un proyecto nuevo quita su pista.
+    if let (Some(nuevo), Some(p)) = (app.proyecto_nuevo.as_deref(), app.panes.iter().find(|p| p.id == id)) {
+        if p.workspace.as_deref() == Some(nuevo) {
+            app.proyecto_nuevo = None;
+        }
+    }
     let req = if text == "\r" {
         Request::Send { pane: id.to_string(), text: String::new(), enter: true }
     } else {
@@ -2094,8 +2106,17 @@ fn app_title(app: &App) -> String {
 }
 
 /// Punto de entrada de la GUI: aplica el mensaje y, después, garantiza la invariante de foco.
+/// Hay algún panel del proyecto con un resultado sin leer (el daemon no quita esos paneles sin descartarlo).
+fn hay_resultado_sin_leer(app: &App, key: &str) -> bool {
+    app.panes.iter().any(|p| p.workspace.as_deref() == Some(key) && p.resultado_pendiente.is_some())
+}
+
 /// Cierra un proyecto: quita su nombre y su disposición, y termina sus paneles (los fantasmas se retiran).
 fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
+    if hay_resultado_sin_leer(app, &key) {
+        app.error = Some(format!("«{key}» tiene resultados sin leer: léelos o ciérralos antes de cerrar el proyecto."));
+        return Task::none();
+    }
     app.explicit.remove(&key);
     let ids: Vec<u32> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str())).map(|p| p.id).collect();
     app.layouts.by_key.remove(&key);
@@ -2881,6 +2902,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::RetryStart => open_terminal(app, home_dir(), false),
         Message::CloseWorkspace(key) => {
+            // Un resultado sin leer en el proyecto: se lee o se descarta antes. Así no se oculta nada que el daemon
+            // se niega a quitar.
+            if hay_resultado_sin_leer(app, &key) {
+                app.error = Some(format!("«{key}» tiene resultados sin leer: léelos o ciérralos antes de cerrar el proyecto."));
+                return Task::none();
+            }
             // Con paneles vivos, el proyecto pide confirmación: nunca se cierra (ni se mata nada) en silencio.
             let vivos = app.panes.iter().any(|p| p.workspace.as_deref() == Some(key.as_str()) && p.status != Status::Exited);
             if vivos {
