@@ -253,28 +253,58 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
 /// Barra superior del área de terminales: dónde estás (proyecto / rama), las pestañas del workspace y las acciones.
 /// Píldora de un workspace explícito: su nombre, sus pestañas y el cierre del grupo (dos clics: el primero avisa).
 fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    // Cerrar el proyecto: con paneles vivos, la confirmación lo dice (ver `cerrar_proyecto_panel`); aquí solo se pide.
-    let cerrar = theme::btn(text("×").size(13.0).color(theme::DIM)).padding([0, 4]).on_press(Message::CloseWorkspace(key.clone()));
-    let agente = theme::btn(text("+ agente").size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).padding([0, 6]).on_press(Message::OpenAgentForm);
-    let equipo = theme::btn(text("equipo").size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).padding([0, 6]).on_press(Message::TeamRequested(crate::TeamSource::Repo));
-    // Nombre de la píldora: el alias si lo tiene; con doble clic se renombra, y mientras se escribe se ve el texto.
+    // Solo marca y nombre. Cerrar, renombrar, añadir agente y levantar equipo van a la paleta; la × aparece al pasar el
+    // puntero, en un hueco fijo, para que nada se mueva.
+    let visible = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
     let nombre: Element<'_, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == key) {
         Some((_, texto)) => text(format!("{texto}▏")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT).into(),
         None => {
-            let visible = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
-            mouse_area(text(visible).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT)).on_press(Message::PillPress(key.clone())).into()
+            // Nombre largo: se corta con «…» y el nombre entero sale al pasar el puntero.
+            let corto = crate::sidebar::recortar(&visible, 18);
+            let texto = text(corto.clone()).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
+            let con_nombre: Element<'_, Message> = if corto != visible {
+                iced::widget::tooltip(texto, container(text(visible.clone()).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
+            } else {
+                texto.into()
+            };
+            mouse_area(con_nombre).on_press(Message::PillPress(key.clone())).into()
         }
     };
-    // La marca del proyecto (la más urgente de sus paneles): forma y palabra, y el color solo como refuerzo.
-    let mut fila = row![].spacing(6).align_y(Alignment::Center);
+    let mut fila = row![].spacing(7).align_y(Alignment::Center);
     if let Some(m) = crate::proyecto::marca_proyecto(app, &key) {
         fila = fila.push(crate::proyecto::forma(m));
-        if !crate::proyecto::palabra(m).is_empty() {
+        // La palabra solo para lo que pide algo: «te espera» y «falló».
+        if matches!(m, crate::proyecto::Marca::Espera | crate::proyecto::Marca::Fallo) {
             fila = fila.push(text(crate::proyecto::palabra(m)).size(theme::SMALL_SIZE).color(crate::proyecto::color(m)));
         }
     }
-    fila = fila.push(nombre).push(agente).push(equipo).push(cerrar);
-    container(fila).padding([0, 8]).height(Length::Fixed(TABS_H - 8.0)).center_y(Length::Fixed(TABS_H - 8.0)).style(theme::group).into()
+    fila = fila.push(nombre);
+    // Hueco fijo para la ×: transparente hasta que el puntero está sobre la pastilla.
+    let sobre = app.pill_hover.as_deref() == Some(key.as_str());
+    let cruz = if sobre {
+        let x: Element<'a, Message> = text("×").size(14.0).color(theme::DIM).into();
+        mouse_area(x).on_press(Message::CloseWorkspace(key.clone())).into()
+    } else {
+        let x: Element<'a, Message> = text("×").size(14.0).color(iced::Color::TRANSPARENT).into();
+        x
+    };
+    fila = fila.push(Space::with_width(Length::Fixed(10.0))).push(container(cruz).width(Length::Fixed(12.0)).center_x(Length::Fixed(12.0)));
+    // Foco: la pastilla del proyecto del panel enfocado lleva un borde de acento (el foco de teclado sigue al panel).
+    let enfocado = focus_key(app).as_deref() == Some(key.as_str());
+    let pastilla = container(fila)
+        .padding([0, 10])
+        .height(Length::Fixed(TABS_H - 8.0))
+        .center_y(Length::Fixed(TABS_H - 8.0))
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(theme::HOVER)),
+            text_color: Some(theme::TEXT),
+            border: iced::Border { color: if enfocado { theme::ACCENT } else { iced::Color::TRANSPARENT }, width: if enfocado { 1.0 } else { 0.0 }, radius: theme::RADIUS_PANEL.into() },
+            ..Default::default()
+        });
+    mouse_area(pastilla)
+        .on_enter(Message::PillHover(Some(key.clone())))
+        .on_exit(Message::PillHover(None))
+        .into()
 }
 
 /// Botón de una pestaña del workspace `key` (en la posición `i`); `active` si es la visible con el foco.

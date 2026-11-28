@@ -306,6 +306,8 @@ struct App {
     proyecto_nuevo: Option<String>,
     /// Último clic en el nombre de una píldora: para detectar el doble clic.
     pill_click: Option<(String, std::time::Instant)>,
+    /// Pastilla de proyecto bajo el puntero (muestra su × en el hueco fijo).
+    pill_hover: Option<String>,
     /// Fracción de líneas de la rueda que aún no suma un paso completo.
     wheel_acc: f32,
     /// Botón (código xterm) que el programa recibió en pulsación y aún no ha soltado.
@@ -443,6 +445,10 @@ enum Message {
     /// confirma (`PestanaMovida`): nunca se muestra una pestaña en un proyecto que el daemon no tiene.
     MoverPestana(String),
     PestanaMovida(Result<serde_json::Value, String>),
+    /// Puntero sobre una pastilla de proyecto (o fuera de ellas).
+    PillHover(Option<String>),
+    /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
+    RenombrarProyecto(String),
     /// Teclado de proyecto: saltar a quien espera (rota), volver al panel anterior, o cambiar de proyecto.
     SaltarAEspera,
     PanelAnterior,
@@ -545,12 +551,21 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         let key = ws.label.clone().unwrap_or_default();
         items.push(PaletteItem { label: format!("Proyecto · {label}"), detail: format!("{} panel(es)", ws.panes.len()), message: Message::SelectWorkspace(key) });
     }
-    // Mover la pestaña activa del proyecto enfocado a otro proyecto con nombre.
+    // Acciones de proyecto (antes en la píldora): renombrar y cerrar cada uno; añadir agente y levantar equipo en el
+    // proyecto enfocado; y mover la pestaña activa a otro.
     let actual = focus_key(app);
     for k in app.explicit.keys() {
+        let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
+        items.push(PaletteItem { label: format!("Renombrar proyecto «{visible}»"), detail: "proyecto".into(), message: Message::RenombrarProyecto(k.clone()) });
+        items.push(PaletteItem { label: format!("Cerrar proyecto «{visible}»"), detail: "proyecto".into(), message: Message::CloseWorkspace(k.clone()) });
         if actual.as_deref() != Some(k.as_str()) {
-            items.push(PaletteItem { label: format!("Mover la pestaña a «{k}»"), detail: "proyecto".into(), message: Message::MoverPestana(k.clone()) });
+            items.push(PaletteItem { label: format!("Mover la pestaña a «{visible}»"), detail: "proyecto".into(), message: Message::MoverPestana(k.clone()) });
         }
+    }
+    if let Some(k) = actual.as_ref().filter(|k| app.explicit.contains_key(k.as_str())) {
+        let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
+        items.push(PaletteItem { label: format!("Añadir agente a «{visible}»"), detail: "proyecto enfocado".into(), message: Message::OpenAgentForm });
+        items.push(PaletteItem { label: format!("Levantar equipo en «{visible}»"), detail: "proyecto enfocado".into(), message: Message::TeamRequested(TeamSource::Repo) });
     }
     for p in &app.panes {
         let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin proyecto"));
@@ -3184,6 +3199,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             copiar
         }
         Message::Select(id) => select(app, id),
+        Message::PillHover(k) => {
+            app.pill_hover = k;
+            Task::none()
+        }
+        Message::RenombrarProyecto(key) => {
+            let texto = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
+            app.renombrando = Some((key, texto));
+            Task::none()
+        }
         Message::PillPress(key) => {
             let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == key && t.elapsed() < std::time::Duration::from_millis(500));
             if doble {
