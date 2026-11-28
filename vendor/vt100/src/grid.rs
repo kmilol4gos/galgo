@@ -176,82 +176,42 @@ impl Grid {
         debug_assert!(self.saved_pos.col < self.size.cols());
     }
 
-    /// GALGO (reflow): al cambiar el ancho de la pantalla principal, reacomoda solo el HISTORIAL, no la pantalla.
-    ///
-    /// La pantalla visible es donde el shell dibuja su prompt (p. ej. zsh con powerlevel10k, que sube el cursor un número
-    /// de filas calculado con el ancho anterior y redibuja). Si esas filas se reacomodan, el prompt queda duplicado y
-    /// desplazado. Por eso la pantalla solo se ajusta de ancho (lo que cabe; el resto de la fila se pierde como en xterm),
-    /// y el historial, que el shell no vuelve a dibujar, se reparte al ancho nuevo sin perder texto: las líneas envueltas
-    /// se unen y se vuelven a partir sin partir un carácter ancho. El alto lo gestiona después el camino normal.
+    /// GALGO (reflow): al cambiar el ancho de la pantalla principal, se reacomodan el historial y la salida de la pantalla,
+    /// pero NO el bloque del prompt en curso (desde su primera línea hasta el cursor, y lo que hay debajo): es lo que el
+    /// shell redibuja al recibir SIGWINCH subiendo el cursor según el ancho anterior. El bloque se corta o rellena al
+    /// ancho nuevo; el resto se reparte sin perder texto (las líneas envueltas se unen y se vuelven a partir).
+    /// El bloque se detecta por heurística (ver `inicio_del_prompt`), porque el shell no siempre emite OSC 133.
     fn reflow_historial(&mut self, cols: u16) {
         let w = usize::from(cols);
+        let alto = self.rows.len();
+        let cursor = usize::from(self.pos.row).min(alto.saturating_sub(1));
+        let b = inicio_del_prompt(&self.rows, cursor);
         let Some(scrollback) = &mut self.scrollback else { return };
-        // 1. Historial en líneas lógicas (las filas envueltas se unen; el relleno en blanco final de una fila envuelta no es texto).
-        let mut lineas: Vec<Vec<crate::Cell>> = Vec::new();
-        let mut actual: Vec<crate::Cell> = Vec::new();
-        for fila in scrollback.rows.iter() {
-            let celdas = fila.cells_slice();
-            let mut fin = celdas.len();
-            if fila.wrapped() {
-                while fin > 0 && celdas[fin - 1] == crate::Cell::new() {
-                    fin -= 1;
-                }
-            }
-            actual.extend_from_slice(&celdas[..fin]);
-            if !fila.wrapped() {
-                while actual.last().is_some_and(|c| *c == crate::Cell::new()) {
-                    actual.pop();
-                }
-                lineas.push(std::mem::take(&mut actual));
-            }
+        // 1. Parte reacomodable: historial y filas de la pantalla antes del bloque, en líneas lógicas y vueltas a partir.
+        let mut superior = repartir(scrollback.rows.iter().chain(self.rows[..b].iter()), w);
+        // 2. El bloque del prompt se corta o rellena; la primera fila ya no continúa nada de arriba.
+        let mut bloque: Vec<crate::row::Row> = self.rows[b..].iter().map(|f| cortar(f, w, false)).collect();
+        if let Some(primera) = bloque.first_mut() {
+            primera.wrap(false);
         }
-        if !actual.is_empty() {
-            lineas.push(actual);
+        // 3. La pantalla son las últimas `b` filas de la parte superior (rellenada arriba con filas en blanco si faltan);
+        //    lo anterior pasa al historial, del que se descarta lo más antiguo que no cabe.
+        let n = superior.len().saturating_sub(b);
+        let antiguas: Vec<crate::row::Row> = superior.drain(..n).collect();
+        while superior.len() < b {
+            superior.insert(0, crate::row::Row::new(cols));
         }
-        // 2. Cada línea se vuelve a partir al ancho nuevo sin partir un carácter ancho.
-        let mut out: Vec<crate::row::Row> = Vec::new();
-        for linea in &lineas {
-            let mut fila: Vec<crate::Cell> = Vec::with_capacity(w);
-            let mut k = 0;
-            while k < linea.len() {
-                let base_ancha = linea[k].is_wide();
-                let con_continuacion = k + 1 < linea.len() && linea[k + 1].is_wide_continuation();
-                let (unidad, consumidas): (Vec<crate::Cell>, usize) = if base_ancha && w >= 2 {
-                    let mut cont = crate::Cell::new();
-                    cont.set_wide_continuation(true);
-                    let segunda = if con_continuacion { linea[k + 1].clone() } else { cont };
-                    (vec![linea[k].clone(), segunda], if con_continuacion { 2 } else { 1 })
-                } else if base_ancha {
-                    (vec![linea[k].clone()], if con_continuacion { 2 } else { 1 })
-                } else {
-                    (vec![linea[k].clone()], 1)
-                };
-                if fila.len() + unidad.len() > w {
-                    fila.resize(w, crate::Cell::new());
-                    out.push(crate::row::Row::from_cells(std::mem::replace(&mut fila, Vec::with_capacity(w)), true));
-                }
-                fila.extend(unidad);
-                k += consumidas;
-            }
-            fila.resize(w, crate::Cell::new());
-            out.push(crate::row::Row::from_cells(fila, false));
-        }
-        // 3. Se conservan las filas más recientes que caben en la capacidad (lo más antiguo se descarta).
         let cap = scrollback.capacity;
-        let mut historial: alloc::collections::VecDeque<crate::row::Row> = out.into_iter().collect();
+        let mut historial: alloc::collections::VecDeque<crate::row::Row> = antiguas.into_iter().collect();
         while historial.len() > cap {
             historial.pop_front();
         }
         scrollback.unbounded_len = historial.len();
         scrollback.rows = historial;
         scrollback.offset = 0;
-        // 4. La pantalla visible solo se ajusta de ancho: lo que cabe se conserva, el resto de cada fila se corta.
-        for fila in self.rows.iter_mut() {
-            let mut celdas: Vec<crate::Cell> = fila.cells_slice().iter().take(w).cloned().collect();
-            celdas.resize(w, crate::Cell::new());
-            let envuelta = fila.wrapped();
-            *fila = crate::row::Row::from_cells(celdas, envuelta);
-        }
+        superior.extend(bloque);
+        self.rows = superior.into_iter().collect();
+        // El cursor no cambia de fila (la parte superior siempre ocupa `b` filas) y se limita a la nueva anchura.
         self.pos.col = self.pos.col.min(cols.saturating_sub(1));
     }
 
@@ -1028,6 +988,87 @@ pub struct Pos {
     pub col: u16,
 }
 
+/// Filas máximas por encima del cursor que pueden formar parte del prompt en curso (p. ej. dos líneas de powerlevel10k).
+const PROMPT_MAX_ARRIBA: usize = 3;
+
+/// Primera fila del bloque del prompt en curso: la línea del cursor y las no vacías de encima, hasta una fila en blanco
+/// o `PROMPT_MAX_ARRIBA` filas. Si la línea del cursor está vacía, el bloque es solo esa línea (lo de arriba es salida).
+fn inicio_del_prompt(filas: &[crate::row::Row], cursor: usize) -> usize {
+    if filas.get(cursor).map_or(true, fila_en_blanco) {
+        return cursor;
+    }
+    let mut b = cursor;
+    while b > 0 && cursor - b < PROMPT_MAX_ARRIBA && !fila_en_blanco(&filas[b - 1]) {
+        b -= 1;
+    }
+    b
+}
+
+fn fila_en_blanco(fila: &crate::row::Row) -> bool {
+    fila.cells_slice().iter().all(|c| *c == crate::Cell::new())
+}
+
+/// Una fila cortada o rellenada al ancho `w`; `envuelta` es su marca de continuación.
+fn cortar(fila: &crate::row::Row, w: usize, envuelta: bool) -> crate::row::Row {
+    let mut celdas: Vec<crate::Cell> = fila.cells_slice().iter().take(w).cloned().collect();
+    celdas.resize(w, crate::Cell::new());
+    crate::row::Row::from_cells(celdas, envuelta)
+}
+
+/// Une las filas envueltas en líneas lógicas (sin el relleno en blanco final de una fila envuelta) y las vuelve a partir
+/// al ancho `w`, sin partir un carácter ancho. Las líneas que no están envueltas no se unen con la siguiente.
+fn repartir<'a>(filas: impl Iterator<Item = &'a crate::row::Row>, w: usize) -> Vec<crate::row::Row> {
+    let mut lineas: Vec<Vec<crate::Cell>> = Vec::new();
+    let mut actual: Vec<crate::Cell> = Vec::new();
+    for fila in filas {
+        let celdas = fila.cells_slice();
+        let mut fin = celdas.len();
+        if fila.wrapped() {
+            while fin > 0 && celdas[fin - 1] == crate::Cell::new() {
+                fin -= 1;
+            }
+        }
+        actual.extend_from_slice(&celdas[..fin]);
+        if !fila.wrapped() {
+            while actual.last().is_some_and(|c| *c == crate::Cell::new()) {
+                actual.pop();
+            }
+            lineas.push(std::mem::take(&mut actual));
+        }
+    }
+    if !actual.is_empty() {
+        lineas.push(actual);
+    }
+    let mut out: Vec<crate::row::Row> = Vec::new();
+    for linea in &lineas {
+        let mut fila: Vec<crate::Cell> = Vec::with_capacity(w);
+        let mut k = 0;
+        while k < linea.len() {
+            let base_ancha = linea[k].is_wide();
+            let con_continuacion = k + 1 < linea.len() && linea[k + 1].is_wide_continuation();
+            let (unidad, consumidas): (Vec<crate::Cell>, usize) = if base_ancha && w >= 2 {
+                let mut cont = crate::Cell::new();
+                cont.set_wide_continuation(true);
+                let segunda = if con_continuacion { linea[k + 1].clone() } else { cont };
+                (vec![linea[k].clone(), segunda], if con_continuacion { 2 } else { 1 })
+            } else if base_ancha {
+                (vec![linea[k].clone()], if con_continuacion { 2 } else { 1 })
+            } else {
+                (vec![linea[k].clone()], 1)
+            };
+            if fila.len() + unidad.len() > w {
+                fila.resize(w, crate::Cell::new());
+                out.push(crate::row::Row::from_cells(std::mem::replace(&mut fila, Vec::with_capacity(w)), true));
+            }
+            fila.extend(unidad);
+            k += consumidas;
+        }
+        fila.resize(w, crate::Cell::new());
+        out.push(crate::row::Row::from_cells(fila, false));
+    }
+    out
+}
+
 /// GALGO (reflow): pruebas del reacomodo al cambiar el ancho. Ver PATCH-GALGO.md.
 #[cfg(test)]
 mod reflow_tests {
@@ -1165,6 +1206,34 @@ mod reflow_tests {
         let segmentos = texto.iter().filter(|l| l.contains("derecha")).count();
         assert_eq!(prompts, 1, "un solo prompt en la pantalla: {texto:?}");
         assert!(segmentos <= 1, "el segmento de la derecha no se repite: {texto:?}");
+    }
+
+    /// La salida de un comando (visible) se reacomoda al estrechar y vuelve a juntarse al ensanchar, sin perder texto.
+    #[test]
+    fn la_salida_visible_se_reajusta_y_vuelve_sin_perder_texto() {
+        let mut p = Parser::new(nz(6), nz(24), 100);
+        // Salida larga (una línea de 40 caracteres), línea en blanco y el prompt de dos líneas.
+        p.process(b"salida-muy-larga-de-un-comando-xxxxxxxx\r\n\r\n~/repo main\r\n\xe2\x9d\xaf ");
+        let antes = texto(&p);
+        p.set_size(nz(6), nz(10));
+        p.set_size(nz(6), nz(24));
+        // La salida vuelve igual; el bloque del prompt (la línea del cursor) se corta al estrechar y el shell lo redibuja.
+        assert_eq!(texto(&p)[..3], antes[..3], "la salida vuelve igual");
+        assert!(texto(&p).iter().any(|l| l.starts_with("~/repo")), "{:?}", texto(&p));
+    }
+
+    /// El bloque del prompt (la línea del cursor y las no vacías de encima, hasta una línea en blanco) no se reacomoda:
+    /// se corta al ancho nuevo, y el shell lo redibuja.
+    #[test]
+    fn el_bloque_del_prompt_no_se_reacomoda() {
+        let mut p = Parser::new(nz(6), nz(24), 100);
+        p.process(b"salida\r\n\r\nprompt-de-dos-lineas-largo\r\n\xe2\x9d\xaf ");
+        p.set_size(nz(6), nz(10));
+        let visibles: Vec<String> = p.screen().grid().rows.iter().map(|f| f.cells_slice().iter().map(|c| c.contents().to_string()).collect::<String>().trim_end().to_string()).collect();
+        // El prompt conserva sus seis filas: se corta, no se reparte en filas nuevas; el cursor sigue en la última.
+        assert_eq!(visibles.len(), 6, "{visibles:?}");
+        assert_eq!(visibles[2], "prompt-de-", "el bloque se corta al ancho nuevo: {visibles:?}");
+        assert_eq!(visibles[4], "❯", "{visibles:?}");
     }
 
     #[test]

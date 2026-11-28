@@ -1634,9 +1634,7 @@ read -r filas_estrecho maxima_estrecho <<< "$(x152)"
 rpc152 '{"op":"resize","pane":"rs152","rows":20,"cols":160}' >/dev/null
 sleep 0.5
 read -r filas_ancho maxima_ancho <<< "$(x152)"
-# Cambio de comportamiento (ver vendor/vt100/PATCH-GALGO.md): la pantalla visible no se reacomoda; la salida que se
-# partió al estrechar se queda en sus filas al ensanchar. Lo que sí vuelve a juntarse es el historial.
-[ "$maxima_ancho" -le 50 ]; check "al ensancharla, la pantalla visible no se rejunta (solo el historial se reacomoda)" $?
+[ "$filas_ancho" = 1 ] && [ "$maxima_ancho" = 120 ]; check "al ensancharla vuelve a una sola fila de 120 x" $?
 galgo kill rs152 --remove >/dev/null 2>&1; galgo stop >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
