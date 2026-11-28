@@ -272,6 +272,10 @@ struct App {
     panel_anterior: Option<u32>,
     /// Nombre de un proyecto nuevo que se escribe en la barra (Enter crea, Esc cancela). `None` si no se escribe.
     nombre_proyecto: Option<String>,
+    /// Menú abierto (y su elección con el teclado).
+    menu: Option<(Menu, usize)>,
+    /// Agentes instalados según el PATH del daemon (claude, opencode, pi), leídos al abrir «+ Agregar».
+    programas: Vec<String>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
     equipo_extra: bool,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
@@ -451,6 +455,13 @@ enum Message {
     PillHover(Option<String>),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
     RenombrarProyecto(String),
+    /// Menús: «+ Agregar» de la fila del equipo. Abrir, cerrar, moverse, elegir un ítem, y arrancar un agente.
+    AbrirMenu(Menu),
+    CerrarMenu,
+    MenuMover(isize),
+    MenuElegir(usize),
+    ProgramasLeidos(Result<serde_json::Value, String>),
+    AgregarAgente(String),
     /// «+ Proyecto» (y ⌘⇧N): abre el campo de nombre en la barra. Enter crea el proyecto; Esc cancela.
     AbrirNuevoProyecto,
     CancelarNombreProyecto,
@@ -629,6 +640,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         ("k", false) => Some(Message::ClearScreen),
         (",", false) => Some(Message::OpenSettings),
         ("n", true) => Some(Message::OpenNewNamedWorkspace),
+        ("a", true) => Some(Message::AbrirMenu(Menu::Agregar)),
         ("t", false) => Some(Message::NewTab),
         ("w", false) => Some(Message::CloseFocused),
         ("[", false) => Some(Message::NextTab(-1)),
@@ -1139,12 +1151,39 @@ fn open_terminal(app: &mut App, path: String) -> Task<Message> {
     spawn_shell_en(app, path, None)
 }
 
+/// Ítems de un menú, en orden, con el mensaje que ejecuta cada uno. «+ Agregar»: terminal y los agentes instalados.
+fn items_menu(app: &App, m: Menu) -> Vec<(String, Message)> {
+    match m {
+        Menu::Agregar => {
+            let mut items = vec![("Terminal  ⌘T".to_string(), Message::NewTab)];
+            for (programa, etiqueta) in [("claude", "Claude"), ("opencode", "OpenCode"), ("pi", "PI")] {
+                if app.programas.iter().any(|p| p == programa) {
+                    items.push((etiqueta.to_string(), Message::AgregarAgente(programa.to_string())));
+                }
+            }
+            items
+        }
+    }
+}
+
+/// Un menú de la interfaz. Por ahora, el de «+ Agregar» de la fila del equipo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Agregar,
+}
+
 /// Un shell nuevo en `path`, dentro del proyecto `grupo` si lo hay. Al llegar, su panel toma el foco.
 fn spawn_shell_en(app: &mut App, path: String, grupo: Option<String>) -> Task<Message> {
     let (rows, cols) = grid_for(app.window);
     let name = launch::free_name("shell", &names(app));
-    app.spawn_size = Some((rows, cols));
     let req = launch::shell_request(&name, &login_shell(), &path, grupo, rows, cols);
+    lanzar(app, path, req)
+}
+
+/// Pide al daemon un panel nuevo (`req`, ya con su tamaño) en `path`. Al llegar, el panel toma el foco.
+fn lanzar(app: &mut App, path: String, req: Request) -> Task<Message> {
+    let (rows, cols) = grid_for(app.window);
+    app.spawn_size = Some((rows, cols));
     Task::perform(
         async move {
             let result = tokio::task::spawn_blocking(move || request(req)).await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -2919,6 +2958,55 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.nombre_proyecto = None;
             Task::none()
         }
+        Message::AbrirMenu(m) => {
+            if app.menu.is_some_and(|(abierto, _)| abierto == m) {
+                app.menu = None;
+                return Task::none();
+            }
+            app.menu = Some((m, 0));
+            if app.programas.is_empty() {
+                return send_request(Request::Programas, Message::ProgramasLeidos);
+            }
+            Task::none()
+        }
+        Message::CerrarMenu => {
+            app.menu = None;
+            Task::none()
+        }
+        Message::MenuMover(delta) => {
+            if let Some((m, sel)) = app.menu {
+                let n = items_menu(app, m).len();
+                app.menu = Some((m, proyecto::mover(sel, delta, n)));
+            }
+            Task::none()
+        }
+        Message::MenuElegir(i) => {
+            let Some((m, _)) = app.menu else { return Task::none() };
+            let elegido = items_menu(app, m).into_iter().nth(i).map(|(_, msg)| msg);
+            app.menu = None;
+            match elegido {
+                Some(msg) => update(app, msg),
+                None => Task::none(),
+            }
+        }
+        Message::ProgramasLeidos(Ok(v)) => {
+            app.programas = ["claude", "opencode", "pi"].into_iter().filter(|n| v[*n].as_bool() == Some(true)).map(String::from).collect();
+            Task::none()
+        }
+        Message::ProgramasLeidos(Err(_)) => Task::none(),
+        Message::AgregarAgente(programa) => {
+            // Solo los agentes conocidos y instalados; el panel nace en el proyecto enfocado, dentro de un shell.
+            if !["claude", "opencode", "pi"].contains(&programa.as_str()) || !app.programas.contains(&programa) {
+                return Task::none();
+            }
+            let Some(key) = proyecto::activa(app) else { return Task::none() };
+            app.menu = None;
+            let cwd = cwd_nuevo(app);
+            let (rows, cols) = grid_for(app.window);
+            let name = launch::free_name(&programa, &names(app));
+            let req = launch::programa_en_shell(&name, &login_shell(), &cwd, Some(key), &programa, rows, cols);
+            lanzar(app, cwd, req)
+        }
         Message::CrearProyecto => {
             let Some(texto) = app.nombre_proyecto.clone() else { return Task::none() };
             let limpio: String = texto.trim().chars().filter(|c| !c.is_control()).take(40).collect();
@@ -3315,6 +3403,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+            // Menú abierto («+ Agregar»): flechas eligen, Enter ejecuta, Esc cierra; nada llega al terminal.
+            if let Some((_, sel)) = app.menu.filter(|_| !modifiers.command()) {
+                return match &key {
+                    Key::Named(Named::Escape) => update(app, Message::CerrarMenu),
+                    Key::Named(Named::ArrowDown) => update(app, Message::MenuMover(1)),
+                    Key::Named(Named::ArrowUp) => update(app, Message::MenuMover(-1)),
+                    Key::Named(Named::Enter) => update(app, Message::MenuElegir(sel)),
+                    _ => Task::none(),
+                };
+            }
             // Nombre de un proyecto nuevo (en la barra): escribe, Enter crea, Esc cancela; nada llega al terminal.
             if app.nombre_proyecto.is_some() {
                 return match &key {

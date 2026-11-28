@@ -88,6 +88,13 @@ pub fn spawn_request(name: &str, cmd: Vec<String>, cwd: &str, workspace: Option<
 }
 
 /// Un shell en `cwd`, dentro del workspace dado.
+/// Un agente arrancado dentro de un shell: al salir el agente, queda el shell (la terminal sigue). `programa` tiene que
+/// ser uno de los agentes conocidos (claude, opencode, pi): nunca texto libre. No se responde a ningún diálogo.
+pub fn programa_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<String>, programa: &str, rows: u16, cols: u16) -> Request {
+    let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{programa}; exec {shell} -i")];
+    spawn_request(name, cmd, cwd, workspace, rows, cols)
+}
+
 pub fn shell_request(name: &str, shell: &str, cwd: &str, workspace: Option<String>, rows: u16, cols: u16) -> Request {
     spawn_request(name, Agent::Shell.command(shell), cwd, workspace, rows, cols)
 }
@@ -95,6 +102,12 @@ pub fn shell_request(name: &str, shell: &str, cwd: &str, workspace: Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programa_en_shell_deja_el_shell_al_salir() {
+        let Request::Spawn { cmd, .. } = programa_en_shell("claude", "/bin/zsh", "/tmp", Some("p".into()), "claude", 24, 80) else { panic!("spawn") };
+        assert_eq!(cmd, vec!["/bin/zsh", "-i", "-c", "claude; exec /bin/zsh -i"]);
+    }
 
     #[test]
     fn modelo_elegido_va_en_el_comando() {

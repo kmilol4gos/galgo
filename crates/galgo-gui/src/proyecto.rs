@@ -11,6 +11,7 @@
 use super::*;
 use iced::keyboard::{key::Named, Key};
 use iced::widget::{column, container, mouse_area, row, text, Space};
+use crate::Menu;
 use iced::{Alignment, Length};
 
 /// Columnas de lectura máximas de la terminal de un proyecto.
@@ -175,9 +176,7 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
 /// Con un solo panel no hay fila.
 pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let paneles = paneles_de(app, key);
-    if paneles.len() < 2 {
-        return None;
-    }
+    // Siempre visible dentro de un proyecto (también con un solo panel): ahí está «+ Agregar».
     let contenido: Element<'static, Message> = if app.equipo_extra {
         let mut lista = column![].spacing(2);
         for p in &paneles {
@@ -196,10 +195,35 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
                 .on_press(Message::ProyectoExtra);
             fila = fila.push(boton);
         }
-        fila.into()
+        fila.push(Space::with_width(Length::Fill)).push(agregar_boton(app)).into()
     };
-    // Alineada con el texto de la terminal: el mismo margen interior que la columna.
-    Some(container(contenido).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill).into())
+    let mut pila = column![contenido].spacing(0);
+    if let Some((Menu::Agregar, sel)) = app.menu.filter(|(m, _)| *m == Menu::Agregar) {
+        pila = pila.push(menu_lista(app, Menu::Agregar, sel));
+    }
+    // Alineada con el texto de la terminal: el mismo borde que la columna.
+    Some(container(pila).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill).into())
+}
+
+/// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
+fn agregar_boton(app: &App) -> Element<'static, Message> {
+    let abierto = app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
+    theme::btn(text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::SMALL_SIZE + 1.0).color(if abierto { theme::TEXT } else { theme::TEXT_SOFT }))
+        .padding([5, 10])
+        .on_press(Message::AbrirMenu(Menu::Agregar))
+        .into()
+}
+
+/// La lista de un menú, debajo de la fila: el ítem elegido con el teclado va marcado.
+fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
+    let mut lista = column![].spacing(2);
+    for (i, (etiqueta, _)) in crate::items_menu(app, m).into_iter().enumerate() {
+        let marcado = i == sel;
+        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::TEXT } else { theme::TEXT_SOFT });
+        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::ACCENT), texto].spacing(8);
+        lista = lista.push(mouse_area(container(fila).padding([4, 0])).on_press(Message::MenuElegir(i)));
+    }
+    container(lista).padding([6, 0]).into()
 }
 
 /// Aviso de una línea: solo de quien te espera, si no es el panel que se ve. Con varios, el primero y «+N».
@@ -222,18 +246,22 @@ pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
 
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
-    let equipo = if paneles_de(app, key).len() >= 2 {
-        if app.equipo_extra {
-            // Lista desplegada: cada panel ocupa su fila.
-            34.0 + paneles_de(app, key).len() as f32 * 26.0
-        } else {
-            34.0
-        }
-    } else {
-        0.0
+    // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
+    let equipo = 34.0 + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
+    let menu = match app.menu {
+        Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
+        None => 0.0,
     };
     let aviso = if aviso(app, key).is_some() { 30.0 } else { 0.0 };
-    equipo + aviso
+    equipo + menu + aviso
+}
+
+/// Mover una elección `delta` posiciones dentro de `n`, dando la vuelta (para menús con el teclado).
+pub fn mover(actual: usize, delta: isize, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    (actual as isize + delta).rem_euclid(n as isize) as usize
 }
 
 /// Atajos de proyecto (docs/diseno-proyectos.md). Con un proyecto activo, ⌘1…⌘9 eligen su agente; ⌘J salta a quien
@@ -367,14 +395,15 @@ mod tests {
     }
 
     /// La fila del equipo no aparece con un solo panel.
+    /// La fila del equipo está siempre dentro de un proyecto, también con un solo panel: ahí vive «+ Agregar».
     #[test]
-    fn con_un_panel_no_hay_fila_del_equipo() {
+    fn la_fila_del_equipo_esta_siempre_con_un_panel() {
         let mut app = App::default();
         let mut p = panel(1, Status::Idle, true);
         p.workspace = Some("plataforma".into());
         app.panes.push(p);
-        assert!(fila_equipo(&app, "plataforma").is_none());
-        assert_eq!(alto_cabecera(&app, "plataforma"), 0.0);
+        assert!(fila_equipo(&app, "plataforma").is_some());
+        assert!(alto_cabecera(&app, "plataforma") >= 34.0);
     }
 
     fn con_proyecto(app: &mut App, id: u32, estado: Status) {
@@ -450,5 +479,25 @@ mod tests {
         assert!(app.explicit.contains_key("plataforma"), "el proyecto sigue");
         assert!(app.layouts.by_key.get("plataforma").is_none() || app.panes.len() == 1, "sus paneles siguen");
         assert!(app.error.as_deref().is_some_and(|e| e.contains("resultados sin leer")));
+    }
+
+    /// «+ Agregar» ofrece Terminal y solo los agentes instalados en el PATH del daemon; se elige con el teclado.
+    #[test]
+    fn agregar_ofrece_terminal_y_los_agentes_instalados() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        app.selected = Some(1);
+        app.programas = vec!["pi".into()];
+        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Agregar).into_iter().map(|(e, _)| e).collect();
+        assert_eq!(etiquetas, vec!["Terminal  ⌘T".to_string(), "PI".to_string()], "claude y opencode no están instalados");
+        let _ = crate::update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        assert_eq!(app.menu, Some((Menu::Agregar, 0)));
+        let _ = crate::update(&mut app, Message::MenuMover(1));
+        assert_eq!(app.menu, Some((Menu::Agregar, 1)), "las flechas mueven la elección");
+        let _ = crate::update(&mut app, Message::MenuMover(1));
+        assert_eq!(app.menu, Some((Menu::Agregar, 0)), "y dan la vuelta");
+        let _ = crate::update(&mut app, Message::MenuElegir(0));
+        assert!(app.menu.is_none(), "elegir cierra el menú");
     }
 }
