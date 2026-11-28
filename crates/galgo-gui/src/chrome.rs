@@ -252,7 +252,7 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
 
 /// Barra superior del área de terminales: dónde estás (proyecto / rama), las pestañas del workspace y las acciones.
 /// Píldora de un workspace explícito: su nombre, sus pestañas y el cierre del grupo (dos clics: el primero avisa).
-fn group_pill<'a>(app: &'a App, key: String, pestanas: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     // Cerrar el proyecto: con paneles vivos, la confirmación lo dice (ver `cerrar_proyecto_panel`); aquí solo se pide.
     let cerrar = theme::btn(text("×").size(13.0).color(theme::DIM)).padding([0, 4]).on_press(Message::CloseWorkspace(key.clone()));
     let agente = theme::btn(text("+ agente").size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).padding([0, 6]).on_press(Message::OpenAgentForm);
@@ -265,11 +265,15 @@ fn group_pill<'a>(app: &'a App, key: String, pestanas: Vec<Element<'a, Message>>
             mouse_area(text(visible).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT)).on_press(Message::PillPress(key.clone())).into()
         }
     };
-    let mut fila = row![nombre].spacing(6).align_y(Alignment::Center);
-    for p in pestanas {
-        fila = fila.push(p);
+    // La marca del proyecto (la más urgente de sus paneles): forma y palabra, y el color solo como refuerzo.
+    let mut fila = row![].spacing(6).align_y(Alignment::Center);
+    if let Some(m) = crate::proyecto::marca_proyecto(app, &key) {
+        fila = fila.push(dot(crate::proyecto::color(m), 7.0));
+        if !crate::proyecto::palabra(m).is_empty() {
+            fila = fila.push(text(crate::proyecto::palabra(m)).size(theme::SMALL_SIZE).color(crate::proyecto::color(m)));
+        }
     }
-    fila = fila.push(agente).push(equipo).push(cerrar);
+    fila = fila.push(nombre).push(agente).push(equipo).push(cerrar);
     container(fila).padding([0, 8]).height(Length::Fixed(TABS_H - 8.0)).center_y(Length::Fixed(TABS_H - 8.0)).style(theme::group).into()
 }
 
@@ -375,7 +379,7 @@ pub fn layout_view(app: &App) -> Element<'_, Message> {
 
 /// Un panel sin pantalla todavía: fondo del terminal, sin texto de espera. Pasa en una vuelta de milisegundos
 /// (la del primer snapshot), y un texto ahí solo parpadea.
-fn vacio_terminal<'a>() -> Element<'a, Message> {
+pub fn vacio_terminal<'a>() -> Element<'a, Message> {
     container(Space::new(Length::Fill, Length::Fill)).style(theme::surface(theme::TERM_BG)).into()
 }
 
@@ -525,7 +529,7 @@ fn sep<'a>() -> Element<'a, Message> {
 }
 
 /// Cuerpo de un panel terminado: una o dos líneas con el estilo de la terminal (texto plano, sin tarjetas).
-fn fantasma_view(p: &PaneInfo) -> Element<'_, Message> {
+pub fn fantasma_view(p: &PaneInfo) -> Element<'_, Message> {
     let (titulo, detalle) = texto_fantasma(p);
     container(column![text(titulo).size(theme::BODY_SIZE).color(TEXT), text(detalle).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)].spacing(6))
         .padding([14, 16])

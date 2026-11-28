@@ -14,6 +14,7 @@ mod launch;
 mod fonts;
 mod layout;
 mod palette;
+mod proyecto;
 mod prefs;
 mod settings;
 mod sidebar;
@@ -265,6 +266,8 @@ struct App {
     pane_meta: workspace::MetaPaneles,
     /// Proyecto que espera confirmación para cerrarse (tiene paneles vivos). Nunca se cierra en silencio.
     cerrar_proyecto: Option<String>,
+    /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
+    equipo_extra: bool,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
     agent_form: Option<AgentForm>,
     roles: BTreeMap<String, String>,
@@ -428,6 +431,8 @@ enum Message {
     CloseWorkspace(String),
     ConfirmCloseWorkspace,
     CancelCloseWorkspace,
+    /// Alterna la lista completa del equipo en la vista de proyecto («+N»).
+    ProyectoExtra,
     /// Cmd+K: limpia la pantalla del panel enfocado (Ctrl+L al shell).
     ClearScreen,
     /// Un archivo arrastrado a la ventana: su ruta se pega en el panel enfocado.
@@ -1449,6 +1454,7 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     }
     app.selected = Some(id);
     app.layouts.focus(id);
+    app.equipo_extra = false;
     app.snap = app.others.get(&id).cloned();
     app.snap_gen = app.snap.as_ref().map(|s| s.gen);
     app.snap_offset = 0;
@@ -2010,8 +2016,13 @@ fn layout_resizes(app: &mut App) -> Vec<Request> {
     let Some(key) = focus_key(app) else { return Vec::new() };
     let rects = visible_rects(app, &key);
     let mut out = Vec::new();
+    let proyecto = proyecto::activa(app);
     for (id, rect) in rects {
-        let grid = grid_in(rect);
+        // Un proyecto dimensiona su panel enfocado a la columna centrada, no a la pestaña.
+        let grid = match &proyecto {
+            Some(key) if app.selected == Some(id) => proyecto::grid(app, key),
+            _ => grid_in(rect),
+        };
         if app.sizes.get(&id) != Some(&grid) {
             app.sizes.insert(id, grid);
             out.push(Request::Resize { pane: id.to_string(), rows: grid.0, cols: grid.1 });
@@ -2860,6 +2871,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Some(key) => cerrar_proyecto_confirmado(app, key),
             None => Task::none(),
         },
+        Message::ProyectoExtra => {
+            app.equipo_extra = !app.equipo_extra;
+            Task::none()
+        }
         Message::CancelCloseWorkspace => {
             app.cerrar_proyecto = None;
             Task::none()
@@ -3696,7 +3711,12 @@ fn view(app: &App) -> Element<'_, Message> {
     let main: Element<'_, Message> = if app.panes.is_empty() && app.ws_pendiente.is_none() {
         chrome::welcome_view(app)
     } else {
-        let mut col = column![container(chrome::layout_view(app)).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::TERM_BG))];
+        // Un proyecto con nombre enseña su vista (equipo, aviso y terminal en columna); el resto, el área de paneles.
+        let area: Element<'_, Message> = match proyecto::activa(app) {
+            Some(key) => proyecto::vista(app, &key),
+            None => chrome::layout_view(app),
+        };
+        let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::TERM_BG))];
         if marco().status {
             col = col.push(chrome::status_bar(app));
         }
@@ -4138,7 +4158,7 @@ mod tests {
         assert_eq!(route_input(&mut app, "z".into()), Some("z".into()));
     }
 
-    fn pane_info(id: u32, name: &str, status: Status) -> PaneInfo {
+    pub(crate) fn pane_info(id: u32, name: &str, status: Status) -> PaneInfo {
         PaneInfo {
             id,
             name: name.into(),

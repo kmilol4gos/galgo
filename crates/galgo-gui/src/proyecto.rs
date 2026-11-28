@@ -1,0 +1,294 @@
+//! Vista de proyecto (docs/diseno-proyectos.md, paso 1). Un proyecto es un workspace con nombre (`App::explicit`). Cuando
+//! el panel enfocado pertenece a uno, el cuerpo muestra:
+//!
+//! 1. la fila del equipo (una entrada por panel, «papel · agente»; «+N» despliega las demás; se oculta con un panel);
+//! 2. una línea de aviso, solo si quien te espera no es el panel que se ve;
+//! 3. la terminal del panel enfocado en una columna centrada de como mucho 96 columnas, sin borde ni cabecera.
+//!
+//! Decisión de los splits: en esta vista se ve un panel cada vez. Los paneles de un proyecto se eligen en la fila del
+//! equipo; los splits de su pestaña se conservan y vuelven cuando el panel enfocado no pertenece a un proyecto.
+
+use super::*;
+use iced::widget::{column, container, mouse_area, row, text, Space};
+use iced::{Alignment, Length};
+
+/// Columnas de lectura máximas de la terminal de un proyecto.
+pub const COLUMNAS_MAX: f32 = 96.0;
+/// Margen mínimo a cada lado de la columna.
+pub const MARGEN_COLUMNA: f32 = 24.0;
+/// Entradas de la fila del equipo antes de «+N».
+pub const MAX_EQUIPO: usize = 5;
+
+/// Estado de un panel como lo ve la persona. Cada uno tiene forma y palabra; la forma no depende del color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Marca {
+    /// Espera una decisión tuya (lo primero que mirar).
+    Espera,
+    /// Falló.
+    Fallo,
+    /// Terminó y no se ha leído.
+    Visto,
+    /// Trabaja ahora.
+    Trabajando,
+    /// Sin nada que decidir.
+    Calma,
+    /// Sin hooks: no sabemos su estado. Nunca se inventa.
+    SinDatos,
+}
+
+/// Marca de un panel. `sin_leer` es si su último resultado aún no se ha visto.
+pub fn marca(p: &PaneInfo, sin_leer: bool) -> Marca {
+    match attention::badge(p, sin_leer) {
+        Some(attention::Badge::Blocked) => Marca::Espera,
+        Some(attention::Badge::DoneUnread) | Some(attention::Badge::Orphan) => Marca::Visto,
+        None => match p.status {
+            Status::Failed => Marca::Fallo,
+            Status::Working => Marca::Trabajando,
+            Status::Exited => Marca::SinDatos,
+            _ if p.hooked => Marca::Calma,
+            _ => Marca::SinDatos,
+        },
+    }
+}
+
+/// La palabra que acompaña a la marca («» si no hace falta: en calma la forma basta).
+pub fn palabra(m: Marca) -> &'static str {
+    match m {
+        Marca::Espera => "te espera",
+        Marca::Fallo => "falló",
+        Marca::Visto => "terminó",
+        Marca::Trabajando => "trabajando",
+        Marca::Calma => "",
+        Marca::SinDatos => "sin datos",
+    }
+}
+
+/// Color de la marca: solo como refuerzo de la forma y la palabra.
+pub fn color(m: Marca) -> Color {
+    match m {
+        Marca::Espera => theme::BLOCKED,
+        Marca::Fallo => theme::FAILED,
+        Marca::Visto => theme::DONE,
+        Marca::Trabajando => theme::WORKING,
+        Marca::Calma => theme::MUTED,
+        Marca::SinDatos => theme::DIM,
+    }
+}
+
+/// Proyecto activo: el workspace con nombre del panel enfocado, si tiene paneles.
+pub fn activa(app: &App) -> Option<String> {
+    let key = focus_key(app)?;
+    let tiene_paneles = app.panes.iter().any(|p| p.workspace.as_deref() == Some(key.as_str()));
+    (app.explicit.contains_key(&key) && tiene_paneles).then_some(key)
+}
+
+/// Paneles de un proyecto, por número de panel (orden estable).
+pub fn paneles_de<'a>(app: &'a App, key: &str) -> Vec<&'a PaneInfo> {
+    let mut v: Vec<&PaneInfo> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key)).collect();
+    v.sort_by_key(|p| p.id);
+    v
+}
+
+/// Marca del proyecto: la más urgente de sus paneles.
+pub fn marca_proyecto(app: &App, key: &str) -> Option<Marca> {
+    paneles_de(app, key).into_iter().map(|p| marca(p, app.attention.is_unread(p.id))).min()
+}
+
+/// «papel · agente»: el papel es el rol del panel, o su nombre si no tiene; el agente es su proveedor.
+pub fn etiqueta_agente(app: &App, p: &PaneInfo) -> String {
+    let papel = app.roles.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
+    let agente = sidebar::provider(p);
+    if papel == agente {
+        papel
+    } else {
+        format!("{papel} · {agente}")
+    }
+}
+
+/// Un panel en la fila del equipo: marca, «papel · agente» y la palabra de su estado. Clic lo enfoca.
+fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
+    let m = marca(p, app.attention.is_unread(p.id));
+    let seleccionado = app.selected == Some(p.id);
+    let mut fila = row![
+        chrome::dot(color(m), 7.0),
+        text(etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(if seleccionado { theme::TEXT } else { theme::TEXT_SOFT }),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    if !palabra(m).is_empty() {
+        fila = fila.push(text(palabra(m)).size(theme::SMALL_SIZE).color(color(m)));
+    }
+    let fondo = if seleccionado { theme::SELECTED } else { iced::Color::TRANSPARENT };
+    let caja = container(fila).padding([5, 10]).style(move |_| container::Style {
+        background: Some(iced::Background::Color(fondo)),
+        border: iced::Border { radius: theme::RADIUS.into(), ..Default::default() },
+        ..Default::default()
+    });
+    mouse_area(caja).on_press(Message::Select(p.id)).into()
+}
+
+/// Fila del equipo: una entrada por panel. Con más de `MAX_EQUIPO`, «+N» despliega la lista completa en vertical.
+/// Con un solo panel no hay fila.
+pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
+    let paneles = paneles_de(app, key);
+    if paneles.len() < 2 {
+        return None;
+    }
+    let contenido: Element<'static, Message> = if app.equipo_extra {
+        let mut lista = column![].spacing(2);
+        for p in &paneles {
+            lista = lista.push(entrada(app, p));
+        }
+        lista.into()
+    } else {
+        let mut fila = row![].spacing(4).align_y(Alignment::Center);
+        for p in paneles.iter().take(MAX_EQUIPO) {
+            fila = fila.push(entrada(app, p));
+        }
+        if paneles.len() > MAX_EQUIPO {
+            let mas = paneles.len() - MAX_EQUIPO;
+            let boton = theme::btn(text(format!("+{mas}")).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT))
+                .padding([5, 10])
+                .on_press(Message::ProyectoExtra);
+            fila = fila.push(boton);
+        }
+        fila.into()
+    };
+    Some(container(contenido).padding([6, 0]).width(Length::Fill).into())
+}
+
+/// Aviso de una línea: solo de quien te espera, si no es el panel que se ve. Con varios, el primero y «+N».
+pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
+    let esperan: Vec<&PaneInfo> = paneles_de(app, key)
+        .into_iter()
+        .filter(|p| app.selected != Some(p.id) && marca(p, app.attention.is_unread(p.id)) == Marca::Espera)
+        .collect();
+    let primero = esperan.first()?;
+    let resto = esperan.len() - 1;
+    let mut texto = format!("{} necesita tu decisión", etiqueta_agente(app, primero));
+    if resto > 0 {
+        texto.push_str(&format!("  +{resto}"));
+    }
+    let linea = row![chrome::dot(theme::BLOCKED, 7.0), text(texto).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    Some(mouse_area(container(linea).padding([6, 0]).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
+}
+
+/// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
+pub fn alto_cabecera(app: &App, key: &str) -> f32 {
+    let equipo = if paneles_de(app, key).len() >= 2 {
+        if app.equipo_extra {
+            // Lista desplegada: cada panel ocupa su fila.
+            34.0 + paneles_de(app, key).len() as f32 * 26.0
+        } else {
+            34.0
+        }
+    } else {
+        0.0
+    };
+    let aviso = if aviso(app, key).is_some() { 30.0 } else { 0.0 };
+    equipo + aviso
+}
+
+/// Ancho máximo de la columna en píxeles: 96 columnas de celda más el margen interior.
+pub fn ancho_columna() -> f32 {
+    COLUMNAS_MAX * cell_w() + 2.0 * LEAF_PAD
+}
+
+/// Cuadrícula (filas, columnas) de la terminal de un proyecto: el PTY se dimensiona a la columna, no a la pestaña.
+pub fn grid(app: &App, key: &str) -> (u16, u16) {
+    let rect = terminal_area(app.window, alto_cabecera(app, key), 0.0);
+    let ancho = (rect.w - 2.0 * MARGEN_COLUMNA).min(ancho_columna()).max(0.0);
+    let filas = ((rect.h - 2.0 * LEAF_PAD) / line_h()).floor().max(5.0) as u16;
+    let cols = ((ancho - 2.0 * LEAF_PAD) / cell_w()).floor().max(20.0) as u16;
+    (filas, cols.saturating_sub(COLS_MARGIN).max(20))
+}
+
+/// La terminal del panel enfocado, sin borde ni cabecera: el mismo dibujo que un panel, sin su marco.
+fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
+    let Some(id) = app.selected else { return chrome::vacio_terminal() };
+    if let Some(p) = app.panes.iter().find(|p| p.id == id).filter(|p| p.status == Status::Exited) {
+        return chrome::fantasma_view(p);
+    }
+    match shown(app) {
+        Some(snap) => {
+            let style = if app.focused { CursorStyle::Blink } else { CursorStyle::Idle };
+            let resaltes = resaltes_de(app, snap);
+            screen_view(snap, app.sel, style, &resaltes)
+        }
+        None => chrome::vacio_terminal(),
+    }
+}
+
+/// Cuerpo de la vista de proyecto: fila del equipo, aviso y terminal en la columna centrada.
+pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
+    let mut pila = column![].spacing(0).height(Length::Fill);
+    if let Some(f) = fila_equipo(app, key) {
+        pila = pila.push(f);
+    }
+    if let Some(a) = aviso(app, key) {
+        pila = pila.push(a);
+    }
+    pila = pila.push(container(terminal(app)).padding(LEAF_PAD).width(Length::Fill).height(Length::Fill));
+    let columna = container(pila).max_width(ancho_columna()).height(Length::Fill);
+    container(columna)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(iced::Padding { top: 8.0, bottom: 8.0, left: MARGEN_COLUMNA, right: MARGEN_COLUMNA })
+        .align_x(iced::alignment::Horizontal::Center)
+        .style(theme::surface(theme::TERM_BG))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panel(id: u32, estado: Status, hooked: bool) -> PaneInfo {
+        let mut p = crate::tests::pane_info(id, "x", estado);
+        p.hooked = hooked;
+        p
+    }
+
+    /// Un panel con su estado se traduce a una marca; sin hooks, el estado en reposo es «sin datos», nunca «calma».
+    #[test]
+    fn la_marca_sigue_al_estado_y_nunca_inventa() {
+        assert_eq!(marca(&panel(1, Status::Blocked, true), false), Marca::Espera);
+        assert_eq!(marca(&panel(2, Status::Failed, true), false), Marca::Fallo);
+        assert_eq!(marca(&panel(3, Status::Done, true), true), Marca::Visto, "terminó y sin leer");
+        assert_eq!(marca(&panel(4, Status::Done, true), false), Marca::Calma, "terminó y leído");
+        assert_eq!(marca(&panel(5, Status::Working, true), false), Marca::Trabajando);
+        assert_eq!(marca(&panel(6, Status::Idle, true), false), Marca::Calma);
+        assert_eq!(marca(&panel(7, Status::Idle, false), false), Marca::SinDatos, "sin hooks no sabemos");
+    }
+
+    /// La marca del proyecto es la más urgente de sus paneles: te espera gana a todo.
+    #[test]
+    fn el_proyecto_muestra_lo_mas_urgente() {
+        assert!(Marca::Espera < Marca::Fallo && Marca::Fallo < Marca::Visto && Marca::Visto < Marca::Trabajando);
+        assert!(Marca::Trabajando < Marca::Calma && Marca::Calma < Marca::SinDatos);
+    }
+
+    /// Solo «sin datos» depende de la palabra en el puntero; en calma la forma basta.
+    #[test]
+    fn cada_marca_tiene_forma_y_palabra_salvo_calma() {
+        assert_eq!(palabra(Marca::Espera), "te espera");
+        assert_eq!(palabra(Marca::Fallo), "falló");
+        assert_eq!(palabra(Marca::Visto), "terminó");
+        assert_eq!(palabra(Marca::Trabajando), "trabajando");
+        assert_eq!(palabra(Marca::Calma), "");
+        assert_eq!(palabra(Marca::SinDatos), "sin datos");
+    }
+
+    /// La fila del equipo no aparece con un solo panel.
+    #[test]
+    fn con_un_panel_no_hay_fila_del_equipo() {
+        let mut app = App::default();
+        let mut p = panel(1, Status::Idle, true);
+        p.workspace = Some("plataforma".into());
+        app.panes.push(p);
+        assert!(fila_equipo(&app, "plataforma").is_none());
+        assert_eq!(alto_cabecera(&app, "plataforma"), 0.0);
+    }
+}
