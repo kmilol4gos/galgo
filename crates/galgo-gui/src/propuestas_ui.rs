@@ -151,7 +151,7 @@ mod tests {
         let agentes = (0..n)
             .map(|i| AgentePropuesto { nombre: format!("r{i}"), papel: "revisa".into(), instrucciones: Some("## Plan\n- uno".into()), modelo: Some("haiku".into()) })
             .collect();
-        PropuestaInfo { id, proponente: "jefe".into(), proyecto: "plataforma".into(), carpeta: "/proyecto".into(), agentes }
+        PropuestaInfo { id, proponente: "jefe".into(), proyecto: "plataforma".into(), carpeta: "/proyecto".into(), agentes, resumen: String::new() }
     }
 
     /// Sin propuestas no hay aviso ni recuadro; con una pendiente, el aviso la nombra y el recuadro la muestra.
