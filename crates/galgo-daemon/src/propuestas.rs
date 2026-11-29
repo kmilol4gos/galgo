@@ -12,6 +12,8 @@ pub const MODELOS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 pub const MAX_PAPEL: usize = 40;
 pub const MAX_INSTRUCCIONES: usize = 2000;
 pub const MAX_PROYECTO: usize = 40;
+/// Tipo del mensaje que recibe el proponente cuando la persona decide: no es un resultado ni un fallo.
+pub const MENSAJE_PROPUESTA: &str = "propuesta";
 /// Espera de un agente tras un rechazo antes de volver a proponer.
 pub const ENFRIAMIENTO_RECHAZO: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -298,8 +300,10 @@ impl State {
         let q = &mut self.propuestas[idx];
         q.estado = Estado::Rechazada;
         let from = q.from;
+        let nombres: Vec<&str> = q.agentes.iter().map(|a| a.nombre.as_str()).collect();
+        let texto = format!("la persona rechazó tu propuesta de {}: no se creó nada", nombres.join(", "));
         self.enfriamiento.insert(from, std::time::Instant::now() + ENFRIAMIENTO_RECHAZO);
-        self.push(from, from, "failed", format!("propuesta #{id} rechazada por la persona: no se creó nada"));
+        self.push(from, from, MENSAJE_PROPUESTA, texto);
         Ok(None)
     }
 
@@ -308,16 +312,17 @@ impl State {
         let q = self.propuestas.iter_mut().find(|q| q.id == id && q.estado == Estado::Aprobada).ok_or_else(|| anyhow!("la propuesta #{id} no está aprobada"))?;
         q.estado = Estado::Resuelta;
         let from = q.from;
+        // Es una decisión de la persona, no un resultado de tarea: sin verbo de fallo ni sufijo de agente.
         let texto = if fallidos.is_empty() {
-            format!("propuesta #{id} aprobada: creados {}", creados.join(", "))
+            format!("la persona aprobó tu propuesta: se crearon {}", creados.join(", "))
         } else {
             format!(
-                "propuesta #{id} aprobada a medias: creados {}; no se crearon: {}",
+                "la persona aprobó tu propuesta a medias: se crearon {}; no se crearon: {}",
                 if creados.is_empty() { "ninguno".into() } else { creados.join(", ") },
                 fallidos.join("; ")
             )
         };
-        self.push(from, from, if fallidos.is_empty() { "done" } else { "failed" }, texto);
+        self.push(from, from, MENSAJE_PROPUESTA, texto);
         Ok(())
     }
 }

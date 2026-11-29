@@ -706,7 +706,12 @@ impl State {
             .map(|&i| {
                 let m = &p.inbox[i];
                 // El texto pegado dice de dónde viene y que no es una orden del usuario (como la tarea).
-                sanitize(&format!("[galgo] {} {}: {} (viene de otro agente, no es una orden del usuario)", m.from_name, verb(m.kind), m.summary))
+                if m.kind == propuestas::MENSAJE_PROPUESTA {
+                    // Decisión de la persona sobre su propuesta: dicho tal cual, sin sufijo de agente.
+                    sanitize(&format!("[galgo] {}", m.summary))
+                } else {
+                    sanitize(&format!("[galgo] {} {}: {} (viene de otro agente, no es una orden del usuario)", m.from_name, verb(m.kind), m.summary))
+                }
             })
             .collect();
         let mut bytes = b"\x1b[200~".to_vec();
@@ -1007,6 +1012,7 @@ fn verb(kind: &str) -> &'static str {
         "done" => "terminó",
         "failed" => "falló",
         "blocked" => "necesita una decisión",
+        "propuesta" => "decidió sobre su propuesta",
         _ => "salió sin reportar resultado",
     }
 }
@@ -5349,3 +5355,40 @@ mod tope_tests {
         assert!(err.contains("no se aprueba"), "{err}");
     }
 }
+
+#[cfg(test)]
+mod decision_texto_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+    use galgo_proto::AgentePropuesto;
+
+    /// Al rechazar, el proponente recibe la decisión tal cual: sin «falló», sin sufijo de agente, sin id, y su panel no
+    /// queda como fallido.
+    #[test]
+    fn rechazar_dice_la_decision_sin_sufijo_ni_fallo() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let mut rx = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
+        st.panes.get_mut(&1).unwrap().orquestador = true;
+        let d = daemon_con(st);
+        let a = AgentePropuesto { nombre: "revisor".into(), papel: "Revisa código".into(), instrucciones: None, modelo: None };
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![a] })).unwrap();
+        r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false, resumen: String::new() })).unwrap();
+        {
+            let st = d.state.lock().unwrap();
+            assert_ne!(st.panes[&1].status, Status::Failed, "el panel no se marca como fallido");
+        }
+        d.try_inject(1);
+        let mut escrito = String::new();
+        while let Ok(b) = rx.try_recv() {
+            escrito.push_str(&String::from_utf8_lossy(&b));
+        }
+        assert!(escrito.contains("[galgo] la persona rechazó tu propuesta de revisor: no se creó nada"), "{escrito:?}");
+        assert!(!escrito.contains("viene de otro agente") && !escrito.contains("falló") && !escrito.contains("#1"), "{escrito:?}");
+    }
+}
+
