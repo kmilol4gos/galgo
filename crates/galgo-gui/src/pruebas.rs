@@ -7,6 +7,7 @@
 //!   tecla cmd+shift+n       atajo o tecla (enter, esc, tab, backspace, left, right, up, down, una letra)
 //!   texto hola mundo        teclea el texto carácter a carácter
 //!   elegir 1                elige el ítem 1 (desde 0) del menú abierto
+//!   paleta 8                ejecuta el resultado 8 (desde 0) de la paleta abierta
 //!   agregar                 abre el menú «+ Agregar»
 //!   esperar 8               no hace nada durante 8 pasos
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
@@ -53,6 +54,7 @@ pub fn paso() -> Option<Task<Message>> {
             pasos.into_iter().fold(Task::none(), |antes, paso| antes.chain(paso))
         }
         "elegir" => Task::done(Message::MenuElegir(resto.trim().parse().unwrap_or(0))),
+        "paleta" => Task::done(Message::PaletteRun(resto.trim().parse().unwrap_or(0))),
         "agregar" => Task::done(Message::AbrirMenu(Menu::Agregar)),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);
