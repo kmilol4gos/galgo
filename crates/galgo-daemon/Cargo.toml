@@ -8,6 +8,10 @@ license.workspace = true
 name = "galgod"
 path = "src/main.rs"
 
+[features]
+# Solo la batería de pruebas (scripts/pruebas-ux.sh): acepta como persona cualquier galgo-gui. No existe en la build instalada.
+pruebas = []
+
 [dependencies]
 anyhow = "1.0.104"
 libc = "0.2.191"

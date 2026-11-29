@@ -82,3 +82,69 @@ mod tests {
         assert!(ascendencia(std::process::id() as i32).contains(&padre));
     }
 }
+
+/// Ruta del ejecutable de un proceso (macOS: `proc_pidpath`; Linux: /proc/<pid>/exe).
+#[cfg(target_os = "macos")]
+pub fn ruta_ejecutable(pid: i32) -> Option<String> {
+    use std::os::raw::{c_int, c_void};
+    extern "C" {
+        fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+    }
+    let mut buf = vec![0u8; 4096];
+    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ruta_ejecutable(pid: i32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Quien conecta es la interfaz de galgo: un ejecutable llamado `galgo-gui` que está junto al daemon. En la build de
+/// pruebas, cualquier `galgo-gui`. Un proceso desligado de un agente (doble fork, setsid) no pasa: no es la persona.
+pub fn es_la_gui(pid: i32, dir_del_daemon: Option<&std::path::Path>) -> bool {
+    let Some(ruta) = ruta_ejecutable(pid) else { return false };
+    let ruta = std::path::Path::new(&ruta);
+    if ruta.file_name().map_or(true, |n| n != "galgo-gui") {
+        return false;
+    }
+    if cfg!(feature = "pruebas") {
+        return true;
+    }
+    // Las rutas se comparan resueltas (macOS: /var es /private/var).
+    let (Some(dir), Some(padre)) = (dir_del_daemon, ruta.parent()) else { return false };
+    matches!((dir.canonicalize(), padre.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod persona_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Una copia firmada de un binario del sistema con otro nombre: un proceso real con ese ejecutable.
+    fn copia(dir: &std::path::Path, nombre: &str) -> std::path::PathBuf {
+        let p = dir.join(nombre);
+        std::fs::copy("/bin/sleep", &p).unwrap();
+        let _ = std::process::Command::new("codesign").args(["-f", "-s", "-"]).arg(&p).status();
+        p
+    }
+
+    /// Solo un galgo-gui junto al daemon es la persona: otra carpeta o otro nombre (un `nc` desligado) no lo son.
+    #[test]
+    fn solo_un_galgo_gui_junto_al_daemon_es_la_persona() {
+        let dir = std::env::temp_dir().join(format!("galgo-peer-{}", std::process::id()));
+        let otro = dir.join("otro");
+        std::fs::create_dir_all(&otro).unwrap();
+        let mut gui = std::process::Command::new(copia(&dir, "galgo-gui")).arg("5").spawn().unwrap();
+        let mut nc = std::process::Command::new(copia(&dir, "nc")).arg("5").spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(es_la_gui(gui.id() as i32, Some(&dir)), "galgo-gui junto al daemon");
+        assert!(!es_la_gui(gui.id() as i32, Some(&otro)), "otra carpeta: no es el daemon de esta instalación");
+        assert!(!es_la_gui(nc.id() as i32, Some(&dir)), "un proceso con otro nombre no es la persona");
+        let _ = gui.kill();
+        let _ = nc.kill();
+        let _ = gui.wait();
+        let _ = nc.wait();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

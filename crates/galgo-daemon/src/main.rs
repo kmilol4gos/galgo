@@ -2944,6 +2944,11 @@ impl Daemon {
     }
 }
 
+/// Peticiones que solo hace la persona (la GUI): las propuestas, y crear agentes de una propuesta aprobada.
+fn es_solo_persona(req: &Request) -> bool {
+    matches!(req, Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Spawn { propuesta: Some(_), .. })
+}
+
 async fn serve(d: Arc<Daemon>, stream: UnixStream) {
     use std::os::unix::io::AsRawFd;
     // El proceso que conectó: de él sale el remitente de las llamadas de agente (ver peer.rs).
@@ -2953,6 +2958,9 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
         None => None,
     };
     let par = peer::pid_del_par(stream.as_raw_fd());
+    // La persona es la GUI de galgo (ver `peer::es_la_gui`): solo ella decide propuestas.
+    let dir_daemon = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let es_gui = par.is_some_and(|p| peer::es_la_gui(p, dir_daemon.as_deref()));
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
     // Líneas que llegan mientras se atiende una espera; se procesan en orden.
@@ -2971,6 +2979,7 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
             anotar_cierre(&format!("petición de cierre: {}", cadena_de_procesos(par)));
         }
         let (resp, ack) = match serde_json::from_str::<Request>(&line) {
+            Ok(req) if es_solo_persona(&req) && !es_gui => (Response::err("solo la interfaz de galgo decide las propuestas de agentes"), None),
             // La suscripción es dueña de la conexión: al terminar, se cierra.
             Ok(Request::Watch { pane }) => {
                 d.watch(pane, &mut lines, &mut w).await;

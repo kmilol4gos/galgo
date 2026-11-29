@@ -8,6 +8,9 @@ CARPETA="${2:?falta la carpeta de trabajo}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$SALIDA"
 (cd "$ROOT" && cargo build --release -q 2>/dev/null) || exit 1
+# El daemon de la batería lleva la feature «pruebas» (la GUI de pruebas no está junto a él): solo esta build acepta como
+# persona cualquier galgo-gui. Va después del build normal, que es el que sobrescribe galgod.
+(cd "$ROOT" && cargo build --release -q -p galgo-daemon --features pruebas 2>/dev/null) || exit 1
 (cd "$ROOT/crates/galgo-gui" && CARGO_TARGET_DIR=/tmp/galgo-gui-pruebas cargo build -q --features pruebas 2>/dev/null) || exit 1
 G="$ROOT/target/release/galgo"
 GUI=/tmp/galgo-gui-pruebas/debug/galgo-gui
