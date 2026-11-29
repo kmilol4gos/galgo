@@ -2440,8 +2440,8 @@ impl Daemon {
                 let st = self.state.lock().unwrap();
                 Ok(serde_json::to_value(st.pendientes())?)
             }
-            Request::DecidirPropuesta { id, aprobar } => {
-                let info = self.state.lock().unwrap().decidir(id, aprobar)?;
+            Request::DecidirPropuesta { id, aprobar, resumen } => {
+                let info = self.state.lock().unwrap().decidir(id, aprobar, &resumen)?;
                 self.notify.notify_waiters();
                 Ok(serde_json::to_value(info)?)
             }
@@ -5165,7 +5165,7 @@ mod propuestas_flujo_tests {
     #[test]
     fn solo_claude_propone_y_solo_una_propuesta_pendiente() {
         let r = rt();
-        let mut st = State { epoch: 3, ..State::default() };
+        let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
         let _sh = vivo(&mut st, 2, "sh", true, Status::Idle);
         st.panes.get_mut(&2).unwrap().cmd = vec!["/bin/zsh".into()];
@@ -5183,7 +5183,7 @@ mod propuestas_flujo_tests {
     #[test]
     fn un_agente_creado_por_propuesta_no_propone() {
         let r = rt();
-        let mut st = State { epoch: 3, ..State::default() };
+        let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "nuevo");
         st.panes.get_mut(&1).unwrap().creado_por_propuesta = true;
         let d = daemon_con(st);
@@ -5195,13 +5195,13 @@ mod propuestas_flujo_tests {
     #[test]
     fn un_panel_no_puede_aprobar_ni_resolver_ni_crear() {
         let r = rt();
-        let mut st = State { epoch: 3, ..State::default() };
+        let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
         let d = daemon_con(st);
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
         for req in [
             Request::Propuestas,
-            Request::DecidirPropuesta { id: 1, aprobar: true },
+            Request::DecidirPropuesta { id: 1, aprobar: true, resumen: String::new() },
             Request::ResolverPropuesta { id: 1, creados: vec![], fallidos: vec![] },
         ] {
             let err = r.block_on(d.handle(Some(1), req)).unwrap_err().to_string();
@@ -5221,13 +5221,15 @@ mod propuestas_flujo_tests {
     #[test]
     fn aprobar_entrega_lo_que_se_crea_y_el_resultado_vuelve_al_proponente() {
         let r = rt();
-        let mut st = State { epoch: 3, ..State::default() };
+        let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
         let d = daemon_con(st);
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("nuevo".into()), agentes: vec![agente("r1")] })).map(|v| {
             assert!(v["aviso"].as_str().unwrap().contains("no podrás delegarles"), "proyecto distinto: se avisa");
         }).unwrap();
-        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true })).unwrap();
+        // Al aprobar hay que devolver la huella de lo que se mostró: la del daemon, aquí.
+        let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
+        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: mostrado })).unwrap();
         assert_eq!(info["proyecto"], "nuevo");
         assert_eq!(info["carpeta"], "/proyecto");
         assert_eq!(info["agentes"][0]["nombre"], "r1");
@@ -5239,13 +5241,55 @@ mod propuestas_flujo_tests {
     #[test]
     fn rechazar_avisa_al_proponente_y_no_crea_nada() {
         let r = rt();
-        let mut st = State { epoch: 3, ..State::default() };
+        let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
         let d = daemon_con(st);
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
-        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false })).unwrap();
+        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false, resumen: String::new() })).unwrap();
         assert!(info.is_null());
         assert!(avisos_de(&d, 1).iter().any(|t| t.contains("rechazada por la persona")), "{:?}", avisos_de(&d, 1));
         assert!(d.state.lock().unwrap().pendientes().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod huella_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+    use galgo_proto::AgentePropuesto;
+
+    /// La aprobación solo crea lo que se mostró: si la propuesta cambió (otra huella), nada se crea y sigue pendiente.
+    #[test]
+    fn aprobar_con_una_huella_distinta_no_crea_nada() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _j = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
+        st.panes.get_mut(&1).unwrap().workspace = Some("plataforma".into());
+        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
+        let d = daemon_con(st);
+        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None };
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![a] })).unwrap();
+        let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
+        let err = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: "otra-cosa".into() })).unwrap_err().to_string();
+        assert!(err.contains("cambió desde que la viste"), "{err}");
+        assert_eq!(d.state.lock().unwrap().pendientes().len(), 1, "sigue pendiente, no se creó nada");
+        r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: mostrado })).expect("con la huella mostrada sí");
+    }
+
+    /// El id lleva la época del daemon: tras un reinicio (otra época) no vuelve a salir un id ya visto.
+    #[test]
+    fn los_ids_llevan_la_epoca_del_daemon() {
+        let r = rt();
+        let mut st = State { epoch: 9, ..State::default() };
+        let _j = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
+        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
+        let d = daemon_con(st);
+        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None };
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("p".into()), agentes: vec![a] })).unwrap();
+        let id = d.state.lock().unwrap().pendientes()[0].id;
+        assert_eq!(id >> 32, 9, "la época va en la parte alta del id");
     }
 }

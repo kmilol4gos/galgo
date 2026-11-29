@@ -184,8 +184,9 @@ impl State {
         let ya_en_proyecto = en_proyecto.into_iter().filter(|id| self.es_agente(*id)).count();
         let nombres: Vec<String> = self.panes.values().map(|q| q.name.clone()).collect();
         let agentes = validar_agentes(&agentes, &nombres, ya_en_proyecto)?;
+        // El id lleva la época del daemon: tras un reinicio no vuelve a salir uno ya visto (ver `State::epoch`).
         self.next_propuesta += 1;
-        let id = self.next_propuesta;
+        let id = (self.epoch << 32) | self.next_propuesta;
         self.propuestas.push(Propuesta { id, from, from_name: nombre_proponente, proyecto, carpeta, agentes, estado: Estado::Pendiente });
         Ok((id, aviso))
     }
@@ -195,10 +196,14 @@ impl State {
         self.propuestas.iter().filter(|q| q.estado == Estado::Pendiente).map(info).collect()
     }
 
-    /// La persona decide. Al aprobar, devuelve lo que hay que crear; al rechazar, avisa al proponente.
-    pub fn decidir(&mut self, id: u64, aprobar: bool) -> Result<Option<PropuestaInfo>> {
+    /// La persona decide. Al aprobar, `resumen` tiene que ser la huella de lo que mostró; si no lo es, no se crea nada.
+    /// Devuelve lo que hay que crear; al rechazar, avisa al proponente.
+    pub fn decidir(&mut self, id: u64, aprobar: bool, resumen: &str) -> Result<Option<PropuestaInfo>> {
         let q = self.propuestas.iter_mut().find(|q| q.id == id && q.estado == Estado::Pendiente).ok_or_else(|| anyhow!("no hay una propuesta pendiente #{id}"))?;
         if aprobar {
+            if huella(q) != resumen {
+                bail!("la propuesta #{id} cambió desde que la viste: vuelve a abrirla antes de aprobar");
+            }
             q.estado = Estado::Aprobada;
             return Ok(Some(info(q)));
         }
@@ -228,7 +233,28 @@ impl State {
 }
 
 fn info(q: &Propuesta) -> PropuestaInfo {
-    PropuestaInfo { id: q.id, proponente: q.from_name.clone(), proyecto: q.proyecto.clone(), carpeta: q.carpeta.clone(), agentes: q.agentes.clone() }
+    PropuestaInfo { id: q.id, proponente: q.from_name.clone(), proyecto: q.proyecto.clone(), carpeta: q.carpeta.clone(), agentes: q.agentes.clone(), resumen: huella(q) }
+}
+
+/// Huella (FNV-1a de 64 bits, estable entre ejecuciones) de todo lo que se crearía: proyecto, carpeta y cada agente con
+/// sus campos. Si cambia algo, la huella cambia.
+pub fn huella(q: &Propuesta) -> String {
+    let mut texto = format!("{}\u{1}{}", q.proyecto, q.carpeta);
+    for a in &q.agentes {
+        texto.push_str(&format!(
+            "\u{1}{}\u{2}{}\u{2}{}\u{2}{}",
+            a.nombre,
+            a.papel,
+            a.modelo.as_deref().unwrap_or(""),
+            a.instrucciones.as_deref().unwrap_or("")
+        ));
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in texto.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 #[cfg(test)]

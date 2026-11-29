@@ -136,9 +136,9 @@ pub fn cargar() -> Task<Message> {
 }
 
 /// Decide una propuesta (la persona). Al aprobar, el resultado trae lo que se crea.
-pub fn decidir(id: u64, aprobar: bool) -> Task<Message> {
+pub fn decidir(id: u64, aprobar: bool, resumen: String) -> Task<Message> {
     Task::perform(
-        async move { tokio::task::spawn_blocking(move || request(Request::DecidirPropuesta { id, aprobar })).await.map_err(|e| e.to_string()).and_then(|r| r) },
+        async move { tokio::task::spawn_blocking(move || request(Request::DecidirPropuesta { id, aprobar, resumen })).await.map_err(|e| e.to_string()).and_then(|r| r) },
         move |r| Message::PropuestaDecidida(id, aprobar, r),
     )
 }

@@ -2817,14 +2817,18 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::DecidirAbierta(aprobar) => match app.propuesta_abierta {
-            Some(id) => propuestas_ui::decidir(id, aprobar),
+            Some(id) => update(app, Message::DecidirPropuesta(id, aprobar)),
             None => Task::none(),
         },
         Message::ClosePropuesta => {
             app.propuesta_abierta = None;
             Task::none()
         }
-        Message::DecidirPropuesta(id, aprobar) => propuestas_ui::decidir(id, aprobar),
+        Message::DecidirPropuesta(id, aprobar) => {
+            // Se aprueba exactamente lo que se mostró: la huella de la propuesta que tiene el recuadro.
+            let resumen = app.propuestas.iter().find(|p| p.id == id).map(|p| p.resumen.clone()).unwrap_or_default();
+            propuestas_ui::decidir(id, aprobar, resumen)
+        }
         Message::PropuestaDecidida(id, false, Ok(_)) => {
             app.propuesta_abierta = None;
             app.propuestas.retain(|p| p.id != id);

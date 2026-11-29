@@ -174,6 +174,9 @@ pub struct PropuestaInfo {
     pub proyecto: String,
     pub carpeta: String,
     pub agentes: Vec<AgentePropuesto>,
+    /// Huella de lo anterior (proyecto, carpeta y cada agente). La persona la devuelve al aprobar.
+    #[serde(default)]
+    pub resumen: String,
 }
 
 /// Qué hacer con el worktree de tarea de un panel.
@@ -223,8 +226,14 @@ pub enum Request {
     },
     /// Propuestas pendientes de decisión (para la GUI).
     Propuestas,
-    /// La persona aprueba o rechaza una propuesta. Solo sin panel detrás (GUI o terminal fuera de galgo).
-    DecidirPropuesta { id: u64, aprobar: bool },
+    /// La persona aprueba o rechaza una propuesta. Al aprobar, `resumen` es la huella de lo que mostró (ver `PropuestaInfo`):
+    /// si no coincide con lo que el daemon tiene, no se crea nada.
+    DecidirPropuesta {
+        id: u64,
+        aprobar: bool,
+        #[serde(default)]
+        resumen: String,
+    },
     /// La GUI informa del resultado de crear los agentes aprobados (solo sin panel detrás).
     ResolverPropuesta { id: u64, creados: Vec<String>, fallidos: Vec<String> },
     List,
