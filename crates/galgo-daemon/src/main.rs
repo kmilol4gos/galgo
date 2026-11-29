@@ -124,6 +124,8 @@ struct Pane {
     last_blocked: Option<String>,
     /// Galgo pidió matar este panel (kill o cierre). Solo en memoria: sin tarea ni trabajo, su salida no avisa.
     cierre_pedido: bool,
+    /// El agente orquestado ya corrió en este panel: cuando deja de correr, el panel vuelve a ser normal.
+    orquestado_visto: bool,
     /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
     estado_desde: Option<u64>,
     /// Estado que vio el último `tick` (para detectar el cambio).
@@ -182,6 +184,25 @@ impl Pane {
         if self.ghost || self.exited {
             return false;
         }
+        // Un agente lanzado dentro de un shell (`shell -i -c "claude …"`) no es el proceso en primer plano: el grupo es
+        // el del shell. Cuenta también un agente entre los descendientes del panel.
+        self.fg_es_agente() || self.agente_en_descendencia()
+    }
+
+    /// Un agente entre los descendientes del shell del panel (ver `agente_en_salida_ps`).
+    fn agente_en_descendencia(&self) -> bool {
+        let Some(pid) = self.pid else { return false };
+        let salida = Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,args="])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        agente_en_salida_ps(&salida, pid)
+    }
+
+    /// El proceso en primer plano del pty es un agente (por su ruta o su línea de órdenes), o es el propio panel lanzado
+    /// como agente.
+    fn fg_es_agente(&self) -> bool {
         let Some(master) = self._master.as_ref() else { return true };
         let Some(fg) = master.process_group_leader() else { return false };
         if let Some(ruta) = cwd::ruta_de_pid(fg) {
@@ -306,6 +327,7 @@ impl Pane {
             estado_visto: None,
             texto_hook: None,
             cierre_pedido: false,
+            orquestado_visto: false,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -527,6 +549,19 @@ impl State {
     /// Agente real (con hooks o lanzado como tal): los que delegan a otros agentes, no a una persona.
     fn es_agente(&self, id: u32) -> bool {
         self.panes.get(&id).is_some_and(|p| p.hooked || is_agent_cmd(&p.cmd))
+    }
+
+    /// Un panel orquestado lo es mientras su agente corre. Cuando el agente sale (el shell del panel queda), el panel
+    /// vuelve a ser normal: sin restricciones de orquestado y sin recibir tareas como agente.
+    fn revisar_orquestadores(&mut self) {
+        for p in self.panes.values_mut().filter(|p| p.orquestador) {
+            if p.agente_en_primer_plano() {
+                p.orquestado_visto = true;
+            } else if p.orquestado_visto {
+                p.orquestador = false;
+                p.orquestado_visto = false;
+            }
+        }
     }
 
     /// Sella desde cuándo está cada panel en su estado: un cambio de estado desde el último `tick` cuenta desde ahora.
@@ -1266,6 +1301,32 @@ fn es_agente_args(args: &str) -> bool {
     args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude" || c == "codex"))
 }
 
+/// Hay un agente entre los descendientes de `raiz`, según la salida de `ps -A -o pid=,ppid=,args=`. La raíz (el shell del
+/// panel) no cuenta: su propia línea de órdenes puede nombrar a claude sin que claude esté corriendo.
+fn agente_en_salida_ps(salida: &str, raiz: u32) -> bool {
+    let mut filas: Vec<(u32, u32, &str)> = Vec::new();
+    for linea in salida.lines() {
+        let Some((pid, resto)) = linea.trim_start().split_once(char::is_whitespace) else { continue };
+        let Some((ppid, args)) = resto.trim_start().split_once(char::is_whitespace) else { continue };
+        if let (Ok(p), Ok(pp)) = (pid.parse::<u32>(), ppid.parse::<u32>()) {
+            filas.push((p, pp, args.trim()));
+        }
+    }
+    let mut pendientes = vec![raiz];
+    let mut vistos = std::collections::HashSet::new();
+    while let Some(padre) = pendientes.pop() {
+        for (hijo, _, args) in filas.iter().filter(|(_, pp, _)| *pp == padre) {
+            if vistos.insert(*hijo) {
+                if es_agente_args(args) {
+                    return true;
+                }
+                pendientes.push(*hijo);
+            }
+        }
+    }
+    false
+}
+
 /// Argumentos de un proceso (`ps -o args=`), o None si no existe.
 fn args_de_pid(pid: i32) -> Option<String> {
     let out = Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]).output().ok()?;
@@ -1543,6 +1604,7 @@ impl Daemon {
             estado_visto: None,
             texto_hook: None,
             cierre_pedido: false,
+            orquestado_visto: false,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -2747,6 +2809,7 @@ impl Daemon {
         let mut st = self.state.lock().unwrap();
         let antes = st.version;
         st.sellar_estados(unix_ahora());
+        st.revisar_orquestadores();
         let ids: Vec<u32> = st.panes.keys().copied().collect();
         for id in ids {
             st.entregar(id);
@@ -4976,5 +5039,21 @@ mod ruta_galgo_tests {
         let ruta = ruta_galgo_en(Some(&raro));
         assert_eq!(ruta, format!("'{}'", raro.join("galgo").to_string_lossy().replace('\'', "'\\''")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod agente_en_hijos_tests {
+    use super::agente_en_salida_ps;
+
+    #[test]
+    fn un_agente_entre_los_hijos_del_shell_cuenta_y_la_linea_del_shell_no() {
+        let ps = "  100     1 -zsh\n  101   100 /bin/zsh -i -c claude --settings x\n  102   101 claude --mcp-config y\n  300     1 claude\n";
+        assert!(agente_en_salida_ps(ps, 100), "claude es hijo del shell 100");
+        // El shell 200 tiene solo hijos ajenos, y su propia línea (con «claude») no cuenta.
+        let ps2 = "  200     1 /bin/zsh -i -c claude\n  201   200 sleep 30\n";
+        assert!(!agente_en_salida_ps(ps2, 200), "la línea del shell no es un agente corriendo");
+        // Un claude que no es descendiente del panel no cuenta.
+        assert!(!agente_en_salida_ps(ps, 999));
     }
 }
