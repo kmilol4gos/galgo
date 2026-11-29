@@ -496,11 +496,19 @@ fn archivos_cambiados(cwd: &str) -> Vec<String> {
 impl State {
     /// Un panel espera a sus subtareas si tiene tareas delegadas abiertas en destinos que sí pueden recibirlas (vivos y
     /// con hooks). Una subtarea que nunca llegará (destino sin hooks o muerto) no cuenta: de esa sí hay que avisar.
-    /// Un resultado de subtarea sin confirmar en su buzón también cuenta: se entregará como un turno nuevo.
+    /// Un resultado sin confirmar de una subtarea que ESTE panel delegó también cuenta, pero solo si el panel la va a
+    /// recibir como un turno nuevo (orquestado o con inject, y con hooks). Un resultado de otra cosa no cuenta.
     fn espera_subtareas(&self, id: u32) -> bool {
         let abiertas = self.tasks.iter().any(|t| t.from == id && t.status.abierta() && self.panes.get(&t.to).is_some_and(|d| d.hooked && !d.exited && !d.ghost));
-        let resultados = self.panes.get(&id).is_some_and(|p| p.inbox.iter().any(|m| !m.acked));
+        let recibe = self.panes.get(&id).is_some_and(|p| (p.orquestador || p.inject) && p.hooked);
+        let resultados = recibe
+            && self.panes.get(&id).is_some_and(|p| p.inbox.iter().any(|m| !m.acked && self.tasks.iter().any(|t| t.from == id && t.to == m.from)));
         abiertas || resultados
+    }
+
+    /// Agente real (con hooks o lanzado como tal): los que delegan a otros agentes, no a una persona.
+    fn es_agente(&self, id: u32) -> bool {
+        self.panes.get(&id).is_some_and(|p| p.hooked || is_agent_cmd(&p.cmd))
     }
 
     /// Sella desde cuándo está cada panel en su estado: un cambio de estado desde el último `tick` cuenta desde ahora.
@@ -873,6 +881,14 @@ impl State {
             hooked: p.hooked,
             frenado: p.turnos_automaticos >= FRENO_TURNOS,
             resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
+            resuelto_para_agente: p.orquestador
+                && p.status == Status::Done
+                && self
+                    .tasks
+                    .iter()
+                    .filter(|t| t.to == p.id)
+                    .max_by_key(|t| t.id)
+                    .is_some_and(|t| t.status == TaskStatus::Lista && self.es_agente(t.from)),
             estado_desde: p.estado_desde,
             texto: p.texto_hook.as_ref().filter(|(s, _)| *s == p.status).map(|(_, t)| t.clone()),
         }
@@ -4788,5 +4804,65 @@ mod done_texto_tests {
         let info = st.info(&st.panes[&1], 30);
         assert_eq!(info.status, Status::Done);
         assert_eq!(info.texto.as_deref(), Some("**Catálogo listo**\n\n- tallas"));
+    }
+}
+
+#[cfg(test)]
+mod espera_y_resuelto_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Un panel sin inject ni orquestación que delega y recibe el resultado: su espera no cuenta (el resultado no se le
+    /// entregará como turno nuevo), así que el manager sigue recibiendo «terminó». Orquestado, sí cuenta.
+    #[test]
+    fn solo_cuentan_los_resultados_que_el_panel_va_a_recibir() {
+        let r = rt();
+        for orquestado in [false, true] {
+            let mut st = State { epoch: 3, ..State::default() };
+            let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+            let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+            let _rev = vivo(&mut st, 3, "rev", true, Status::Idle);
+            st.panes.get_mut(&2).unwrap().orquestador = orquestado;
+            let d = daemon_con(st);
+            r.block_on(d.handle(Some(2), Request::Delegate { to: "3".into(), task: "sub".into(), context: None })).unwrap();
+            // Ocupado: el resultado no se le entrega al instante (si estuviera libre, se entregaría y ya no esperaría).
+            d.state.lock().unwrap().panes.get_mut(&2).unwrap().status = Status::Working;
+            r.block_on(d.handle(Some(3), Request::TaskDone { id: 1, summary: "hecho".into(), ok: true })).unwrap();
+            let espera = d.state.lock().unwrap().espera_subtareas(2);
+            assert_eq!(espera, orquestado, "orquestado={orquestado}: espera de su resultado");
+        }
+    }
+
+    /// El flag «resuelto para agente»: orquestado, terminado, y su última tarea (cerrada con éxito) la delegó un agente.
+    /// Si la delegó una persona (un shell), o falló, no se marca.
+    #[test]
+    fn el_worker_que_cerro_la_tarea_de_un_agente_se_marca_resuelto() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        let _agente = vivo(&mut st, 1, "agente", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "t".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::TaskDone { id: 1, summary: "hecho".into(), ok: true })).unwrap();
+        d.state.lock().unwrap().panes.get_mut(&2).unwrap().status = Status::Done;
+        {
+            let st = d.state.lock().unwrap();
+            assert!(st.info(&st.panes[&2], 30).resuelto_para_agente, "delegada por un agente y cerrada: resuelto");
+        }
+
+        // Mismo flujo, delegada por una persona (un shell que no es agente): no se marca.
+        let mut st = State { epoch: 3, ..State::default() };
+        let _persona = vivo(&mut st, 1, "shell", false, Status::Idle);
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/zsh".into()];
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "t".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::TaskDone { id: 1, summary: "hecho".into(), ok: true })).unwrap();
+        d.state.lock().unwrap().panes.get_mut(&2).unwrap().status = Status::Done;
+        let st = d.state.lock().unwrap();
+        assert!(!st.info(&st.panes[&2], 30).resuelto_para_agente, "delegada por una persona: sigue igual");
     }
 }
