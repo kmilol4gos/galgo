@@ -48,26 +48,50 @@ galgo_proponer({
 - Si el proyecto propuesto no es el del proponente, la respuesta avisa: no podrá delegarles, porque la delegación es
   dentro de su propio proyecto.
 
+- **Quién puede proponer**: solo un agente de Claude (su programa es `claude`, no un argumento) que no fue creado por una
+  propuesta. Una pendiente por agente. Tras un rechazo, el agente espera 5 minutos antes de volver a proponer.
+- **Qué se valida** (todo, antes de guardar la propuesta):
+  - nombres válidos (letras, cifras, `-` y `_`, hasta 32), sin repetir y sin chocar con un panel vivo;
+  - modelo de lista cerrada: `opus`, `sonnet`, `haiku` o `fable`;
+  - papel de una línea, hasta 40 caracteres;
+  - instrucciones hasta 2000 caracteres, con saltos de línea; sin caracteres de control, de formato (categoría Cf),
+    etiquetas Unicode, selectores de variación, separadores de línea o de párrafo (U+2028/2029) ni rellenos de ancho cero;
+  - proyecto sin mezclar alfabetos (latino con cirílico o griego) y que no se lea igual que otro existente;
+  - cupo de **6 agentes por proyecto**, contando los vivos (también los lanzados aún sin hook) y las propuestas pendientes o
+    aprobadas sin resolver; se vuelve a comprobar al aprobar;
+  - carpeta = la del proponente (no se elige);
+  - ningún campo libre: un argumento extra (flags, permisos) se rechaza.
+- Si el proyecto propuesto no es el del proponente, la respuesta avisa: no podrá delegarles.
+
 ### Aprobación (la persona)
 
+- Solo decide **la GUI de galgo**: un ejecutable `galgo-gui` que está junto al daemon. El daemon comprueba el proceso que
+  conecta; un proceso desligado (doble fork, `setsid`) o un agente no pasa. En la batería de pruebas (feature `pruebas`
+  del daemon, que no existe en la build instalada) se acepta cualquier `galgo-gui`.
 - Un aviso discreto en la barra (««claude» propone N agentes»). No roba el foco ni abre nada.
-- Al abrirlo (clic o paleta), el recuadro muestra todo lo que se va a crear: proyecto, carpeta, cada agente con su modelo,
-  su papel y sus instrucciones completas (desplazables).
+- Al abrirlo (clic o paleta), el recuadro muestra todo lo que se va a crear: proyecto, carpeta, si el proyecto es **nuevo**,
+  **del proponente** o **ajeno**, y cada agente con su modelo, su papel y sus instrucciones completas (desplazables; si hay
+  más líneas que las visibles, se dice).
 - **Aprobar**: botón o ⌘Enter. **Rechazar**: botón. **Esc** cierra sin decidir. Enter solo no aprueba.
+- Al aprobar viaja una **huella** de lo mostrado (proyecto, carpeta y cada agente). Si la propuesta cambió desde que se vio,
+  no se crea nada. Los ids llevan la época del daemon: tras un reinicio no vuelve a salir un id ya visto.
 - Mientras el recuadro está abierto, nada se escribe en la terminal.
-- Solo decide una petición sin panel detrás (la GUI o una terminal fuera de galgo). Un panel no puede aprobar, rechazar,
-  resolver ni crear agentes de una propuesta: el daemon lo rechaza.
 
 Al aprobar, cada agente arranca como Claude en modo orquestador, dentro del proyecto (su pastilla aparece aunque el
 proyecto sea nuevo), con su papel en la fila. Sus instrucciones van junto a las de rol, marcadas como pedidas por un
 agente y aprobadas por la persona. Si algo falla a medias, se dice: qué se creó y qué no, con el motivo. Lo que se creó
-se queda; nada se deshace en silencio.
+se queda; nada se deshace en silencio. La marca «creado por propuesta» se guarda con el estado del daemon.
 
-### Limitaciones
+### Límites (sin maquillarlos)
 
-- Las propuestas **no sobreviven un reinicio del daemon**: una propuesta pendiente se pierde si se reinicia, y el
-  proponente no recibe aviso en ese caso.
+- **No es una frontera de seguridad.** Un agente con permiso para ejecutar comandos corre como tu usuario y puede lanzar un
+  `galgo-gui` o hablar con el socket del daemon. Esto sube la barrera (hace falta montar un proceso con ese nombre, junto al
+  daemon, y que la persona no lo note); no la elimina.
+- Las propuestas **no sobreviven un reinicio del daemon**: una pendiente se pierde, y el proponente no recibe aviso.
+- Un agente creado por propuesta puede pedir a su proponente tareas que él proponga de nuevo: cada propuesta sigue
+  necesitando tu aprobación, pero el tope y la espera solo frenan al mismo agente.
 - Los agentes aprobados se crean como los de «+ Agregar»: el shell del usuario y el `claude` del PATH.
+- El reconocimiento de Claude mira el programa que corre; un `node …/claude/cli.js` no se reconoce como Claude.
 
 ## Modo de pruebas
 
