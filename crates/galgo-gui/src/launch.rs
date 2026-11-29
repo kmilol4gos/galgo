@@ -95,6 +95,24 @@ pub fn programa_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<S
     spawn_request(name, cmd, cwd, workspace, rows, cols)
 }
 
+/// Una palabra para una línea de órdenes de shell: entre comillas simples, con las comillas internas escapadas.
+pub fn citar_sh(palabra: &str) -> String {
+    format!("'{}'", palabra.replace('\'', "'\\''"))
+}
+
+/// Claude en modo orquestador dentro de un shell: `shell -i -c "<argv citado>; exec shell -i"`. Al salir claude queda el
+/// shell, y el panel vuelve a ser normal (el daemon lo ve cuando el agente deja de correr). `argv` ya trae los argumentos
+/// de arranque (MCP, rol y hook), que aquí se citan uno a uno.
+pub fn orquestado_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<String>, argv: &[String], rows: u16, cols: u16) -> Request {
+    let orden: Vec<String> = argv.iter().map(|a| citar_sh(a)).collect();
+    let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{}; exec {shell} -i", orden.join(" "))];
+    let mut req = spawn_request(name, cmd, cwd, workspace, rows, cols);
+    if let Request::Spawn { orquestador, .. } = &mut req {
+        *orquestador = true;
+    }
+    req
+}
+
 pub fn shell_request(name: &str, shell: &str, cwd: &str, workspace: Option<String>, rows: u16, cols: u16) -> Request {
     spawn_request(name, Agent::Shell.command(shell), cwd, workspace, rows, cols)
 }
@@ -107,6 +125,27 @@ mod tests {
     fn programa_en_shell_deja_el_shell_al_salir() {
         let Request::Spawn { cmd, .. } = programa_en_shell("claude", "/bin/zsh", "/tmp", Some("p".into()), "claude", 24, 80) else { panic!("spawn") };
         assert_eq!(cmd, vec!["/bin/zsh", "-i", "-c", "claude; exec /bin/zsh -i"]);
+    }
+
+    /// Los argumentos de arranque llegan intactos al agente aunque traigan espacios, comillas y JSON: lo prueba el propio
+    /// zsh, leyendo lo que recibe `printf` del comando armado.
+    #[test]
+    fn orquestado_en_shell_cita_los_argumentos_para_zsh_real() {
+        let argv: Vec<String> = ["claude", "--settings", "{\"hooks\": \"it's a 'test'\"}", "--append-system-prompt", "ruta con espacios y $HOME `x`"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let Request::Spawn { cmd, orquestador, .. } = orquestado_en_shell("claude", "/bin/zsh", "/tmp", Some("p".into()), &argv, 24, 80) else { panic!("spawn") };
+        assert!(orquestador, "el panel nace orquestado");
+        assert_eq!(cmd[0], "/bin/zsh");
+        // Un printf que imprime cada argumento en su propia línea, con el mismo citado que usa el comando real.
+        let eco = format!("printf '%s\\n' {}", argv.iter().map(|a| citar_sh(a)).collect::<Vec<_>>().join(" "));
+        let salida = std::process::Command::new("/bin/zsh").args(["-f", "-c", &eco]).output().unwrap();
+        let recibido: Vec<String> = String::from_utf8_lossy(&salida.stdout).lines().map(str::to_string).collect();
+        assert_eq!(recibido, argv, "cada argumento llega tal cual");
+        // Y el comando de galgo es el que se ejecutaría: el argv citado dentro de `-c`.
+        assert!(cmd[3].starts_with("'claude' '--settings' "), "{}", cmd[3]);
+        assert!(cmd[3].ends_with("; exec /bin/zsh -i"));
     }
 
     #[test]

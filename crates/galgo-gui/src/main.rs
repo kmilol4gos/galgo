@@ -1172,6 +1172,17 @@ fn body_mode(app: &App) -> Body {
     }
 }
 
+/// Rutas que necesita el modo orquestador: la CLI (hooks, junto al daemon), el MCP (`galgo-mcp`, junto a la CLI) y el
+/// socket del daemon.
+fn rutas_orquestador() -> Result<(String, String, String), String> {
+    let galgo = settings::hooks_binary().map_err(|e| e.to_string())?;
+    let mcp = std::path::Path::new(&galgo).parent().map(|d| d.join("galgo-mcp")).unwrap_or_else(|| "galgo-mcp".into());
+    if !mcp.is_file() {
+        return Err(format!("no encuentro galgo-mcp junto a {galgo}"));
+    }
+    Ok((galgo, mcp.to_string_lossy().into_owned(), galgo_proto::socket_path().to_string_lossy().into_owned()))
+}
+
 /// Nombres de todos los paneles (vivos y restaurados): un nombre nuevo no puede repetirlos.
 fn names(app: &App) -> Vec<&str> {
     app.panes.iter().map(|p| p.name.as_str()).chain(app.inflight.iter().map(String::as_str)).collect()
@@ -3123,7 +3134,19 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let cwd = cwd_nuevo(app);
             let (rows, cols) = tamano_nuevo(app, Some(&key));
             let name = launch::free_name(&programa, &names(app));
-            let req = launch::programa_en_shell(&name, &login_shell(), &cwd, Some(key), &programa, rows, cols);
+            // Claude nace en modo orquestador (MCP y rol libre, sin tocar su configuración); queda el shell al salir.
+            let req = if programa == "claude" {
+                let argv = rutas_orquestador().and_then(|(galgo, mcp, sock)| galgo_proto::orquestacion::argv(&["claude".to_string()], &name, "libre", &mcp, &sock, &galgo));
+                match argv {
+                    Ok(argv) => launch::orquestado_en_shell(&name, &login_shell(), &cwd, Some(key), &argv, rows, cols),
+                    Err(e) => {
+                        app.error = Some(format!("no se lanzó Claude: {e}"));
+                        return Task::none();
+                    }
+                }
+            } else {
+                launch::programa_en_shell(&name, &login_shell(), &cwd, Some(key), &programa, rows, cols)
+            };
             lanzar(app, cwd, req, (rows, cols))
         }
         Message::CrearProyecto => {
