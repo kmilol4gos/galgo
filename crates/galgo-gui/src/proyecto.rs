@@ -44,10 +44,11 @@ pub fn marca(p: &PaneInfo, sin_leer: bool) -> Marca {
     if p.status == Status::Blocked {
         return Marca::Espera;
     }
+    // Un aviso huérfano (resultado sin confirmar) se entrega solo: no es algo que pida a la persona. Se mira el estado.
     match attention::badge(p, sin_leer) {
         Some(attention::Badge::Blocked) => Marca::Espera,
-        Some(attention::Badge::DoneUnread) | Some(attention::Badge::Orphan) => Marca::Visto,
-        None => match p.status {
+        Some(attention::Badge::DoneUnread) => Marca::Visto,
+        Some(attention::Badge::Orphan) | None => match p.status {
             Status::Failed => Marca::Fallo,
             Status::Working => Marca::Trabajando,
             Status::Exited => Marca::SinDatos,

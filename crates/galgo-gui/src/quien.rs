@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::proyecto::{self, Marca};
+use iced::Task;
 use iced::widget::{column, container, row, text, Space};
 use iced::{Alignment, Length};
 
@@ -84,6 +85,72 @@ fn ahora() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Alto fijo de una fila (dos líneas), de la cabecera de bloque y de un mensaje vacío. Con alturas fijas, la posición
+/// de cada fila se calcula y el desplazamiento con teclado la mantiene a la vista.
+pub const FILA_H: f32 = 60.0;
+pub const CABECERA_H: f32 = 44.0;
+pub const MENSAJE_H: f32 = 36.0;
+/// Longitud máxima del resumen de una fila (caracteres).
+const RESUMEN_MAX: usize = 100;
+/// Id del desplazamiento de la vista.
+pub fn scroll_id() -> iced::widget::scrollable::Id {
+    iced::widget::scrollable::Id::new("quien-me-necesita")
+}
+
+/// Primera línea con contenido de un texto del hook, sin marcas de markdown, cortada a `max` con «…». Vacío si no hay.
+pub fn linea_resumen(texto: &str, max: usize) -> String {
+    let linea = texto.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let sin_marcas: String = linea
+        .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '+' | '*' | ' '))
+        .replace("**", "")
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`'))
+        .collect();
+    let limpio = sin_marcas.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::sidebar::recortar(&limpio, max)
+}
+
+/// Desplazamiento nuevo para que una fila de alto `alto` en `y` quede dentro de la ventana [offset, offset+vh), o None
+/// si ya lo está.
+pub fn desplazamiento_para(y: f32, alto: f32, offset: f32, vh: f32) -> Option<f32> {
+    if y < offset {
+        Some(y)
+    } else if y + alto > offset + vh {
+        Some(y + alto - vh)
+    } else {
+        None
+    }
+}
+
+/// Alto del bloque «te esperan» (sus filas, o el mensaje si está vacío).
+fn alto_espera(r: &Reparto) -> f32 {
+    if r.espera.is_empty() { MENSAJE_H } else { r.espera.len() as f32 * FILA_H }
+}
+
+/// Posición vertical (dentro del contenido) de la fila `indice` de `elegibles`.
+fn y_de(r: &Reparto, indice: usize) -> f32 {
+    if indice < r.espera.len() {
+        CABECERA_H + indice as f32 * FILA_H
+    } else {
+        CABECERA_H + alto_espera(r) + CABECERA_H + (indice - r.espera.len()) as f32 * FILA_H
+    }
+}
+
+/// Lo que hace falta tras mover la selección: el desplazamiento que la deja a la vista (si cambia).
+pub fn seguir(app: &App) -> Task<Message> {
+    let (Some(c), r) = (app.quien, de_app(app)) else { return Task::none() };
+    let n = elegibles(&r).len();
+    if c >= n {
+        return Task::none();
+    }
+    let (offset, vh) = app.quien_scroll;
+    let vh = if vh > 0.0 { vh } else { (app.window.1 - 160.0).max(FILA_H) };
+    match desplazamiento_para(y_de(&r, c), FILA_H, offset, vh) {
+        Some(nuevo) => iced::widget::scrollable::scroll_to(scroll_id(), iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: nuevo }),
+        None => Task::none(),
+    }
+}
+
 /// Botón de la barra con cuántos te esperan. Solo aparece si hay alguno.
 pub fn indicador(app: &App) -> Option<Element<'_, Message>> {
     let n = de_app(app).espera.len();
@@ -97,29 +164,39 @@ pub fn indicador(app: &App) -> Option<Element<'_, Message>> {
 }
 
 fn cabecera(etiqueta: &str) -> Element<'_, Message> {
-    container(text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(theme::DIM)).padding(iced::Padding { top: 22.0, bottom: 6.0, left: 10.0, right: 10.0 }).into()
+    container(text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(theme::DIM))
+        .height(Length::Fixed(CABECERA_H))
+        .padding(iced::Padding { top: 22.0, bottom: 6.0, left: 10.0, right: 10.0 })
+        .into()
 }
 
-/// Una fila: marca con forma, «papel · agente», proyecto, palabra de su estado y hace cuánto; debajo, lo que dijo.
+fn mensaje(texto: impl Into<String>, color: iced::Color) -> Element<'static, Message> {
+    container(text(texto.into()).size(theme::BODY_SIZE).color(color))
+        .height(Length::Fixed(MENSAJE_H))
+        .center_y(Length::Fixed(MENSAJE_H))
+        .padding([0, 10])
+        .into()
+}
+
+/// Una fila de alto fijo: marca con forma, «papel · agente», proyecto, palabra y hace cuánto; debajo, una línea de lo
+/// que dijo (sin markdown, cortada). Sin resumen, la segunda línea queda vacía: el alto no cambia.
 fn fila_view<'a>(app: &'a App, f: &Fila, indice: usize, elegida: bool, ahora: u64) -> Option<Element<'a, Message>> {
     let p = app.panes.iter().find(|p| p.id == f.id)?;
     let proyecto_nombre = p.workspace.as_deref().map(|k| app.alias.get(k).cloned().unwrap_or_else(|| k.to_string()));
-    let mut linea = row![proyecto::forma(f.marca), text(proyecto::etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(theme::TEXT)]
+    let mut linea = row![proyecto::forma(f.marca), text(proyecto::etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(theme::TEXT).wrapping(iced::widget::text::Wrapping::None)]
         .spacing(8)
         .align_y(Alignment::Center);
     if let Some(nombre) = proyecto_nombre {
-        linea = linea.push(text(format!("· {nombre}")).size(theme::BODY_SIZE).color(theme::DIM));
+        linea = linea.push(text(format!("· {nombre}")).size(theme::BODY_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
     }
     linea = linea
         .push(text(proyecto::palabra(f.marca)).size(theme::SMALL_SIZE).color(proyecto::color(f.marca)))
         .push(Space::with_width(Length::Fill))
-        .push(text(hace(f.desde, ahora)).size(theme::SMALL_SIZE).color(theme::DIM));
-    let mut cuerpo = column![linea].spacing(2);
-    if let Some(t) = &f.texto {
-        cuerpo = cuerpo.push(row![Space::with_width(18.0), text(t.clone()).size(theme::SMALL_SIZE).color(theme::DIM)]);
-    }
+        .push(text(hace(f.desde, ahora)).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+    let resumen = f.texto.as_deref().map(|t| linea_resumen(t, RESUMEN_MAX)).unwrap_or_default();
+    let cuerpo = column![linea, row![Space::with_width(18.0), text(resumen).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None)]].spacing(2);
     Some(
-        theme::btn(container(cuerpo).width(Length::Fill).padding([8, 10]).clip(true))
+        theme::btn(container(cuerpo).width(Length::Fill).height(Length::Fixed(FILA_H)).padding([8, 10]).clip(true))
             .padding(0)
             .width(Length::Fill)
             .on_press(Message::QuienPick(indice))
@@ -128,7 +205,7 @@ fn fila_view<'a>(app: &'a App, f: &Fila, indice: usize, elegida: bool, ahora: u6
     )
 }
 
-/// La vista completa. `app.quien` es la fila elegida (índice en `elegibles`).
+/// La vista completa. `app.quien` es la fila elegida (índice en `elegibles`); el desplazamiento la mantiene a la vista.
 pub fn vista(app: &App) -> Element<'_, Message> {
     let r = de_app(app);
     let cursor = app.quien.unwrap_or(0);
@@ -137,11 +214,11 @@ pub fn vista(app: &App) -> Element<'_, Message> {
     let mut cuerpo = column![].spacing(0);
 
     if r.espera.is_empty() && r.trabajando.is_empty() && r.calma == 0 && r.sin_datos == 0 {
-        cuerpo = cuerpo.push(container(text("Nadie te espera.").size(theme::BODY_SIZE).color(theme::TEXT_SOFT)).padding([24, 10]));
+        cuerpo = cuerpo.push(mensaje("Nadie te espera.", theme::TEXT_SOFT));
     } else {
         cuerpo = cuerpo.push(cabecera("TE ESPERAN"));
         if r.espera.is_empty() {
-            cuerpo = cuerpo.push(container(text("Nadie te espera ahora.").size(theme::BODY_SIZE).color(theme::TEXT_SOFT)).padding([6, 10]));
+            cuerpo = cuerpo.push(mensaje("Nadie te espera ahora.", theme::TEXT_SOFT));
         }
         for f in &r.espera {
             let indice = elegibles.iter().position(|&id| id == f.id).unwrap_or(0);
@@ -150,7 +227,7 @@ pub fn vista(app: &App) -> Element<'_, Message> {
 
         cuerpo = cuerpo.push(cabecera("TRABAJANDO"));
         if r.trabajando.is_empty() {
-            cuerpo = cuerpo.push(container(text("Nada en marcha.").size(theme::BODY_SIZE).color(theme::TEXT_SOFT)).padding([6, 10]));
+            cuerpo = cuerpo.push(mensaje("Nada en marcha.", theme::TEXT_SOFT));
         }
         for f in &r.trabajando {
             let indice = elegibles.iter().position(|&id| id == f.id).unwrap_or(0);
@@ -163,14 +240,18 @@ pub fn vista(app: &App) -> Element<'_, Message> {
             1 => "1 agente en calma, sin nada que decidir".to_string(),
             n => format!("{n} agentes en calma, sin nada que decidir"),
         };
-        cuerpo = cuerpo.push(container(text(calma).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)).padding([6, 10]));
+        cuerpo = cuerpo.push(mensaje(calma, theme::TEXT_SOFT));
         if r.sin_datos > 0 {
-            cuerpo = cuerpo.push(container(text(format!("sin datos: {}", r.sin_datos)).size(theme::SMALL_SIZE).color(theme::DIM)).padding([10, 10]));
+            cuerpo = cuerpo.push(container(text(format!("sin datos: {}", r.sin_datos)).size(theme::SMALL_SIZE).color(theme::DIM)).height(Length::Fixed(MENSAJE_H)).center_y(Length::Fixed(MENSAJE_H)).padding([0, 10]));
         }
     }
 
+    let lista = iced::widget::scrollable(cuerpo)
+        .id(scroll_id())
+        .on_scroll(|v| Message::QuienScroll(v.absolute_offset().y, v.bounds().height))
+        .height(Length::Fill);
     let pie = text("↑ ↓ elegir    Enter ir al agente    Esc cerrar").size(theme::SMALL_SIZE).color(theme::DIM);
-    let contenido = column![cuerpo, Space::with_height(Length::Fill), container(pie).padding([0, 10])].spacing(0).height(Length::Fill);
+    let contenido = column![lista, container(pie).padding([0, 10])].spacing(0).height(Length::Fill);
     let centro = container(contenido).max_width(680.0).height(Length::Fill);
     container(centro)
         .width(Length::Fill)
@@ -263,5 +344,31 @@ mod tests {
         assert_eq!(hace(Some(1000), 1030), "hace un momento");
         assert_eq!(hace(Some(1000), 1000 + 4 * 60), "hace 4 min");
         assert_eq!(hace(Some(0), 2 * 3600), "hace 2 h");
+    }
+
+    #[test]
+    fn el_resumen_es_una_linea_sin_markdown_y_cortada() {
+        assert_eq!(linea_resumen("**Plan** listo\n\nmás texto", 100), "Plan listo");
+        assert_eq!(linea_resumen("\n  \n# Título `x`\n- paso", 100), "Título x");
+        assert_eq!(linea_resumen("", 100), "");
+        let largo = "a".repeat(150);
+        let corto = linea_resumen(&largo, 20);
+        assert_eq!(corto.chars().count(), 20, "cortado con …");
+        assert!(corto.ends_with('…'));
+    }
+
+    #[test]
+    fn la_seleccion_con_teclado_queda_siempre_a_la_vista() {
+        let vh = 480.0;
+        let mut offset = 0.0;
+        for indice in 0..22 {
+            let y = CABECERA_H + indice as f32 * FILA_H;
+            if let Some(nuevo) = desplazamiento_para(y, FILA_H, offset, vh) {
+                offset = nuevo;
+            }
+            assert!(y >= offset && y + FILA_H <= offset + vh, "la fila {indice} fuera de [{offset}, {})", offset + vh);
+        }
+        assert_eq!(desplazamiento_para(100.0, FILA_H, 200.0, vh), Some(100.0), "subir: la fila queda arriba");
+        assert_eq!(desplazamiento_para(300.0, FILA_H, 0.0, vh), None, "dentro: no hay que mover nada");
     }
 }

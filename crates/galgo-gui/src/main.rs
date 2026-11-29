@@ -388,6 +388,8 @@ struct App {
     palette_cursor: usize,
     /// «Quién me necesita» abierta: la fila elegida (índice en `quien::elegibles`). `None` = cerrada.
     quien: Option<usize>,
+    /// Desplazamiento y alto visible de la lista de «quién me necesita» (lo informa la propia lista).
+    quien_scroll: (f32, f32),
     /// Pestañas y splits de cada workspace (solo en la GUI).
     layouts: layout::Layouts,
     /// Split pedido y aún sin panel: (panel con foco, lado a lado).
@@ -545,6 +547,7 @@ enum Message {
     CloseQuien,
     QuienMove(isize),
     QuienPick(usize),
+    QuienScroll(f32, f32),
     PaletteQuery(String),
     PaletteMove(isize),
     PaletteRun(usize),
@@ -2758,6 +2761,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if n > 0 {
                 app.quien = app.quien.map(|c| proyecto::mover(c.min(n - 1), delta, n));
             }
+            // La fila elegida queda a la vista: si no lo está, la lista se desplaza lo justo.
+            quien::seguir(app)
+        }
+        Message::QuienScroll(y, alto) => {
+            app.quien_scroll = (y, alto);
             Task::none()
         }
         Message::QuienPick(i) => {
