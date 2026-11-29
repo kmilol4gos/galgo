@@ -1962,6 +1962,20 @@ sleep 0.3; ! galgo ls | grep -qE "queda148|fuera148"; check "ninguno de los dos 
 galgo stop >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "162. propuestas de agentes: solo Claude propone; un shell no; lo pendiente se dice"
+galgo ls >/dev/null 2>&1
+mkdir -p "$TMP/c162/bin"; printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' > "$TMP/c162/bin/claude"; chmod +x "$TMP/c162/bin/claude"
+galgo spawn shell162 --workspace prop162 -- bash --norc >/dev/null
+galgo spawn claude162 --workspace prop162 -- "$TMP/c162/bin/claude" >/dev/null
+sleep 2
+PROP='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"galgo_proponer","arguments":{"agentes":[{"nombre":"rev162","papel":"revisa"}]}}}'
+INI='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+galgo send shell162 "printf '%s\n' '$INI' '$PROP' | GALGO_PANE=shell162 \"$ROOT/target/debug/galgo-mcp\" > $TMP/c162/shell.out" >/dev/null
+galgo send claude162 "printf '%s\n' '$INI' '$PROP' | GALGO_PANE=claude162 \"$ROOT/target/debug/galgo-mcp\" > $TMP/c162/claude.out" >/dev/null
+sleep 4
+grep -q "solo Claude" "$TMP/c162/shell.out"; check "un shell no propone: el daemon lo dice" $?
+grep -q "pendiente de aprobaci" "$TMP/c162/claude.out"; check "Claude propone y queda pendiente de aprobación" $?
+
 # El comprobador se niega si el directorio contiene HOME, así que se le da el real.
 HOME="$HOME_REAL" "$ROOT/scripts/comprobar-huerfanos.sh" "$TMP" >"$TMP/huerfanos" 2>&1
 rc=$?
