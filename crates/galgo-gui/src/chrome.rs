@@ -424,6 +424,7 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
             .push(icon_button(split_icon(false), "Dividir hacia abajo  ⌘⇧D", Message::SplitFocused(false)));
     }
     bar = bar
+        .push_maybe(crate::quien::indicador(app))
         .push(proyecto_control(app))
         // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
         .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })

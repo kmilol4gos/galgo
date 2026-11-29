@@ -15,6 +15,7 @@ mod fonts;
 mod layout;
 mod palette;
 mod proyecto;
+mod quien;
 mod prefs;
 #[cfg(feature = "pruebas")]
 mod pruebas;
@@ -385,6 +386,8 @@ struct App {
     /// Paleta de comandos abierta: texto de búsqueda y resultado resaltado.
     palette: Option<String>,
     palette_cursor: usize,
+    /// «Quién me necesita» abierta: la fila elegida (índice en `quien::elegibles`). `None` = cerrada.
+    quien: Option<usize>,
     /// Pestañas y splits de cada workspace (solo en la GUI).
     layouts: layout::Layouts,
     /// Split pedido y aún sin panel: (panel con foco, lado a lado).
@@ -537,6 +540,11 @@ enum Message {
     /// Paleta de comandos (C): abrir/cerrar, buscar, mover el resaltado, ejecutar (por índice de resultado).
     OpenPalette,
     ClosePalette,
+    /// «Quién me necesita»: abre o cierra la vista; ↑↓ eligen (índice); Enter va al agente elegido.
+    OpenQuien,
+    CloseQuien,
+    QuienMove(isize),
+    QuienPick(usize),
     PaletteQuery(String),
     PaletteMove(isize),
     PaletteRun(usize),
@@ -600,7 +608,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin proyecto"));
         items.push(PaletteItem { label: format!("Panel · {}", p.name), detail, message: Message::Select(p.id) });
     }
-    let commands: [(&str, &str, Message); 27] = [
+    let commands: [(&str, &str, Message); 28] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -612,6 +620,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Lanzar agente…", "Cmd+Shift+L", Message::OpenLauncher),
         ("Cerrar panel", "Cmd+W", Message::CloseFocused),
         ("Siguiente que necesita atención", "Cmd+Shift+U", Message::NextAttention),
+        ("Quién me necesita", "Cmd+Shift+J", Message::OpenQuien),
         ("Lanzar Claude aquí", "", Message::Launch(launch::Agent::Claude)),
         ("Lanzar Codex aquí", "", Message::Launch(launch::Agent::Codex)),
         ("Lanzar PI aquí", "", Message::Launch(launch::Agent::Pi)),
@@ -649,6 +658,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
     let lower = c.as_str().to_lowercase();
     match (lower.as_str(), modifiers.shift()) {
         ("p", true) => Some(Message::OpenPalette),
+        ("j", true) => Some(Message::OpenQuien),
         ("k", false) => Some(Message::ClearScreen),
         (",", false) => Some(Message::OpenSettings),
         ("n", true) => Some(Message::OpenNewNamedWorkspace),
@@ -2735,6 +2745,28 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.palette = None;
             Task::none()
         }
+        Message::OpenQuien => {
+            app.quien = if app.quien.is_some() { None } else { Some(0) };
+            Task::none()
+        }
+        Message::CloseQuien => {
+            app.quien = None;
+            Task::none()
+        }
+        Message::QuienMove(delta) => {
+            let n = quien::elegibles(&quien::de_app(app)).len();
+            if n > 0 {
+                app.quien = app.quien.map(|c| proyecto::mover(c.min(n - 1), delta, n));
+            }
+            Task::none()
+        }
+        Message::QuienPick(i) => {
+            app.quien = None;
+            match quien::elegibles(&quien::de_app(app)).get(i) {
+                Some(&id) => select(app, id),
+                None => Task::none(),
+            }
+        }
         Message::PaletteQuery(query) => {
             app.palette = Some(query);
             app.palette_cursor = 0;
@@ -3511,6 +3543,17 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+            // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+J cierran; nada llega al terminal.
+            if let Some(cursor) = app.quien {
+                return match &key {
+                    Key::Named(Named::Escape) => update(app, Message::CloseQuien),
+                    Key::Named(Named::ArrowDown) => update(app, Message::QuienMove(1)),
+                    Key::Named(Named::ArrowUp) => update(app, Message::QuienMove(-1)),
+                    Key::Named(Named::Enter) => update(app, Message::QuienPick(cursor)),
+                    _ if modifiers.command() && modifiers.shift() && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("j")) => update(app, Message::CloseQuien),
+                    _ => Task::none(),
+                };
+            }
             // Menú abierto («+ Agregar»): flechas eligen, Enter ejecuta, Esc cierra; nada llega al terminal.
             if let Some((_, sel)) = app.menu.filter(|_| !modifiers.command()) {
                 return match &key {
@@ -4126,7 +4169,9 @@ fn view(app: &App) -> Element<'_, Message> {
     if app.snap.is_some() {
         traza_una_vez(3, "primer pintado con contenido del panel");
     }
-    let main: Element<'_, Message> = if app.panes.is_empty() && app.ws_pendiente.is_none() {
+    let main: Element<'_, Message> = if app.quien.is_some() {
+        quien::vista(app)
+    } else if app.panes.is_empty() && app.ws_pendiente.is_none() {
         chrome::welcome_view(app)
     } else {
         // Un proyecto con nombre enseña su vista (equipo, aviso y terminal en columna); el resto, el área de paneles.
@@ -6599,6 +6644,24 @@ mod capas_tests {
             modifiers,
             text: None,
         }))
+    }
+
+    /// «Quién me necesita»: Cmd+Shift+J la abre y la cierra; con ella abierta, lo que se escribe no llega a ningún panel.
+    #[test]
+    fn quien_me_necesita_se_abre_y_se_cierra_sin_dejar_escribir() {
+        let cmd_shift = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
+        let mut app = App::default();
+        assert!(matches!(shortcut(&Key::Character("J".into()), cmd_shift), Some(Message::OpenQuien)));
+        let _ = update(&mut app, Message::OpenQuien);
+        assert_eq!(app.quien, Some(0));
+        let _ = update(&mut app, tecla(Key::Character("x".into()), keyboard::Modifiers::empty()));
+        assert_eq!(app.quien, Some(0), "una letra no mueve ni cierra la vista");
+        assert!(app.palette.is_none() && app.menu.is_none());
+        let _ = update(&mut app, tecla(Key::Character("J".into()), cmd_shift));
+        assert_eq!(app.quien, None, "Cmd+Shift+J la cierra");
+        let _ = update(&mut app, Message::OpenQuien);
+        let _ = update(&mut app, tecla(Key::Named(Named::Escape), keyboard::Modifiers::empty()));
+        assert_eq!(app.quien, None, "Esc la cierra");
     }
 
     /// M4 (review-14): con los ajustes abiertos, Cmd+Opt+flecha no mueve el foco del split de detrás, y Cmd+Shift+Enter
