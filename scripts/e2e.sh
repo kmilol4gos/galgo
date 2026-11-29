@@ -136,7 +136,7 @@ echo '{"hook_event_name":"UserPromptSubmit","prompt":"haz X"}' | hook w10
 galgo ls | grep w10 | grep -q working; check "UserPromptSubmit -> working" $?
 echo '{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}' | hook w10
 galgo ls | grep w10 | grep -q blocked; check "permission_prompt -> blocked" $?
-galgo wait w10 --pane mgr10 --timeout 2 | grep -q "permission"; check "el manager se entera del bloqueo (wait vuelve)" $?
+galgo wait w10 --pane mgr10 --timeout 2 | grep -q "necesita tu permiso"; check "el manager se entera del bloqueo (wait vuelve)" $?
 echo '{"hook_event_name":"PostToolUse","tool_name":"Bash"}' | hook w10
 galgo ls | grep w10 | grep -q working; check "PostToolUse tras aprobar -> working" $?
 echo '{"hook_event_name":"Stop","last_assistant_message":"terminé la tarea 10: 3 archivos"}' | hook w10
