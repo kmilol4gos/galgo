@@ -12,6 +12,8 @@ pub const MODELOS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 pub const MAX_PAPEL: usize = 40;
 pub const MAX_INSTRUCCIONES: usize = 2000;
 pub const MAX_PROYECTO: usize = 40;
+/// Espera de un agente tras un rechazo antes de volver a proponer.
+pub const ENFRIAMIENTO_RECHAZO: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Estado {
@@ -159,9 +161,9 @@ pub fn validar_agentes(agentes: &[AgentePropuesto], ya_existen: &[String], ya_en
     Ok(limpios)
 }
 
-/// «claude» es el primer componente de la ruta de un argumento (o el propio programa).
+/// Es claude el programa que corre: el primer argumento de la línea de órdenes (no un argumento que se llame «claude»).
 fn es_claude_args(args: &str) -> bool {
-    args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude"))
+    args.split_whitespace().next().is_some_and(|t| t.rsplit('/').next() == Some("claude"))
 }
 
 /// Un proceso claude entre los descendientes de `raiz` (la misma búsqueda que los agentes, pero solo de claude).
@@ -221,6 +223,11 @@ impl State {
         }
         if self.propuestas.iter().any(|q| q.from == from && q.estado == Estado::Pendiente) {
             bail!("ya tienes una propuesta pendiente de aprobación");
+        }
+        // Tras un rechazo, el mismo agente espera unos minutos antes de volver a proponer: no se empuja por insistencia.
+        if let Some(hasta) = self.enfriamiento.get(&from).filter(|h| std::time::Instant::now() < **h) {
+            let falta = hasta.duration_since(std::time::Instant::now()).as_secs() / 60 + 1;
+            bail!("tu última propuesta fue rechazada: espera {falta} min antes de proponer otra");
         }
         let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
         let proyecto = match proyecto {
@@ -291,6 +298,7 @@ impl State {
         let q = &mut self.propuestas[idx];
         q.estado = Estado::Rechazada;
         let from = q.from;
+        self.enfriamiento.insert(from, std::time::Instant::now() + ENFRIAMIENTO_RECHAZO);
         self.push(from, from, "failed", format!("propuesta #{id} rechazada por la persona: no se creó nada"));
         Ok(None)
     }
@@ -421,5 +429,33 @@ mod tests {
         assert!(!escritura_mezclada("проект"), "solo cirílico: no mezcla");
         assert_eq!(esqueleto("сос"), esqueleto("coc"), "сос (cirílico) se lee como coc");
         assert_ne!(esqueleto("optica"), esqueleto("optika"));
+    }
+
+    #[test]
+    fn solo_cuenta_claude_como_programa_no_como_argumento() {
+        assert!(es_claude_args("/usr/local/bin/claude --settings x"));
+        assert!(es_claude_args("claude"));
+        assert!(!es_claude_args("sh -c sleep 60 claude"), "un argumento que se llama claude no cuenta");
+        assert!(!es_claude_args("less claude/notas.md"));
+    }
+
+    #[test]
+    fn tras_un_rechazo_el_agente_espera_antes_de_volver_a_proponer() {
+        use galgo_proto::AgentePropuesto;
+        let mut st = State { epoch: 0, ..State::default() };
+        let mut p = Pane::ghost(1, "jefe".into(), vec!["claude".into()], None, vec![], None, None);
+        p.ghost = false;
+        p.cwd = Some("/proyecto".into());
+        p.workspace = Some("p".into());
+        st.panes.insert(1, p);
+        // Un agente claude: el primer argumento de su línea de órdenes es claude.
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
+        let a = || vec![AgentePropuesto { nombre: "r".into(), papel: "x".into(), instrucciones: None, modelo: None }];
+        st.proponer(1, None, a()).unwrap();
+        st.decidir(1, false, "").unwrap();
+        let err = st.proponer(1, None, a()).unwrap_err().to_string();
+        assert!(err.contains("espera") && err.contains("min"), "{err}");
+        st.enfriamiento.insert(1, std::time::Instant::now() - std::time::Duration::from_secs(1));
+        assert!(st.proponer(1, None, a()).is_ok(), "pasada la espera, sí");
     }
 }

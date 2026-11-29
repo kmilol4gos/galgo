@@ -404,6 +404,8 @@ struct State {
     /// Propuestas de agentes (solo en memoria: no sobreviven un reinicio). Ver `propuestas.rs`.
     propuestas: Vec<propuestas::Propuesta>,
     next_propuesta: u64,
+    /// Hasta cuándo no puede proponer de nuevo un agente cuya propuesta fue rechazada.
+    enfriamiento: std::collections::HashMap<u32, std::time::Instant>,
     /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
     avisos_turno: std::collections::HashSet<u64>,
     /// Ejecución actual del daemon. Los ids de mensaje llevan el epoch en la parte alta.

@@ -74,6 +74,9 @@ pub struct SavedPane {
     /// Panel de un agente en modo orquestador (A3). Un estado anterior no lo tiene: se carga como no orquestado.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orquestador: bool,
+    /// Lo creó una propuesta aprobada: no puede proponer, ni tras reiniciar el daemon. Un estado anterior no lo tiene.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub creado_por_propuesta: bool,
     /// El panel tenía proceso al guardar. Al restaurar, su manager recibe el aviso de que ya no existe.
     pub alive: bool,
     pub inbox: Vec<SavedMsg>,
@@ -299,6 +302,7 @@ pub fn snapshot(st: &State) -> Saved {
                 workspace: p.workspace.clone(),
                 cwd: p.cwd_vivo(),
                 orquestador: p.orquestador,
+                creado_por_propuesta: p.creado_por_propuesta,
                 alive: !p.ghost && !p.exited,
                 inbox: p
                     .inbox
@@ -389,6 +393,7 @@ pub fn restore(st: &mut State, saved: Saved) {
         }
         let mut pane = Pane::ghost(sp.id, sp.name, sp.cmd, sp.manager, inbox, sp.workspace, sp.cwd);
         pane.orquestador = sp.orquestador;
+        pane.creado_por_propuesta = sp.creado_por_propuesta;
         st.panes.insert(sp.id, pane);
     }
     // El aviso va después de cargar todos los paneles, para que el nombre del que se fue esté disponible.
@@ -465,6 +470,7 @@ mod tests {
                     cwd: None,
                     alive: true,
                     orquestador: false,
+                    creado_por_propuesta: false,
                     inbox: vec![SavedMsg { id: (1 << 32) | 1, from: 1, from_name: "mgr".into(), kind: "done".into(), summary: "previo".into(), created_unix: unix_now() }],
                 },
                 SavedPane {
@@ -476,6 +482,7 @@ mod tests {
                     cwd: None,
                     alive: true,
                     orquestador: false,
+                    creado_por_propuesta: false,
                     inbox: vec![SavedMsg { id: (2 << 32) | 4, from: 2, from_name: "w".into(), kind: "done".into(), summary: "hecho".into(), created_unix: unix_now() }],
                 },
             ],
@@ -668,5 +675,22 @@ mod tests {
         // Ya con el estado nuevo, la carga usa ese y no el anterior.
         let (again, from) = load_with_migration(&state_path, legacy_path(&socket).as_deref());
         assert!(again.is_some() && from.is_none());
+    }
+}
+
+#[cfg(test)]
+mod marca_persistente_tests {
+    use super::SavedPane;
+
+    /// «Creado por propuesta» sobrevive al guardado; un estado anterior (sin el campo) se carga como no creado.
+    #[test]
+    fn la_marca_de_creado_por_propuesta_se_guarda() {
+        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, alive: true, inbox: vec![] };
+        let json = serde_json::to_string(&con).unwrap();
+        assert!(json.contains("creado_por_propuesta"));
+        let vuelta: SavedPane = serde_json::from_str(&json).unwrap();
+        assert!(vuelta.creado_por_propuesta);
+        let anterior: SavedPane = serde_json::from_str(r#"{"id":2,"name":"x","cmd":[],"manager":null,"alive":false,"inbox":[]}"#).unwrap();
+        assert!(!anterior.creado_por_propuesta, "un estado anterior no marca nada");
     }
 }
