@@ -2921,15 +2921,71 @@ fn cadena_de_procesos(pid: Option<i32>) -> String {
     }
 }
 
-/// Espera una señal de cierre, escribe el estado pendiente y sale.
-async fn on_signal(d: Arc<Daemon>, kind: tokio::signal::unix::SignalKind) {
-    let Ok(mut sig) = tokio::signal::unix::signal(kind) else { return };
-    sig.recv().await;
-    anotar_cierre(&format!("señal de cierre {}", kind.as_raw_value()));
-    let socket = d.socket.clone();
-    let _ = tokio::task::spawn_blocking(move || d.persist_now()).await;
-    let _ = std::fs::remove_file(socket);
-    std::process::exit(0);
+/// Texto de una señal de cierre: qué señal, quién la envió (si_pid) y su cadena de procesos.
+fn texto_de_senal(sig: i32, pid: i32, cadena: &str) -> String {
+    if pid > 0 {
+        format!("señal de cierre {sig} enviada por {pid}: {cadena}")
+    } else {
+        format!("señal de cierre {sig} (sin emisor identificado)")
+    }
+}
+
+/// Último señal recibida y quién la envió. El manejador (async-signal-safe: solo atómicos y write) las guarda y avisa
+/// por una tubería; el hilo de cierre las lee. Así se conserva `si_pid`, que `tokio::signal` no expone.
+static SENAL_NUM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static SENAL_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static SENAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+extern "C" fn manejar_senal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let pid = if info.is_null() { 0 } else { unsafe { (*info).si_pid } };
+    SENAL_PID.store(pid, SeqCst);
+    SENAL_NUM.store(sig, SeqCst);
+    let fd = SENAL_PIPE.load(SeqCst);
+    if fd >= 0 {
+        let b = [1u8];
+        unsafe {
+            libc::write(fd, b.as_ptr() as *const libc::c_void, 1);
+        }
+    }
+}
+
+/// Instala el cierre por señal (SIGTERM, SIGINT, SIGHUP). Al llegar una, el hilo de cierre anota quién la envió y
+/// hace lo de siempre: escribe el estado pendiente, quita el socket y sale.
+fn instalar_cierre_por_senal(d: Arc<Daemon>) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    SENAL_PIPE.store(fds[1], SeqCst);
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = manejar_senal as usize;
+            sa.sa_flags = libc::SA_SIGINFO;
+            libc::sigemptyset(&mut sa.sa_mask);
+            if libc::sigaction(sig, &sa, std::ptr::null_mut()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    let lectura = fds[0];
+    std::thread::spawn(move || {
+        let mut b = [0u8; 1];
+        unsafe {
+            libc::read(lectura, b.as_mut_ptr() as *mut libc::c_void, 1);
+        }
+        let pid = SENAL_PID.load(SeqCst);
+        let sig = SENAL_NUM.load(SeqCst);
+        let cadena = if pid > 0 { cadena_de_procesos(Some(pid)) } else { String::new() };
+        anotar_cierre(&texto_de_senal(sig, pid, &cadena));
+        let socket = d.socket.clone();
+        d.persist_now();
+        let _ = std::fs::remove_file(socket);
+        std::process::exit(0);
+    });
+    Ok(())
 }
 
 #[tokio::main]
@@ -2987,14 +3043,8 @@ async fn main() -> Result<()> {
         let d = Arc::clone(&daemon);
         std::thread::spawn(move || persist_loop(d, persist_rx));
     }
-    // M2: cierre de sesión, `kill` o Ctrl-C: lo pendiente se escribe antes de salir.
-    for kind in [
-        tokio::signal::unix::SignalKind::terminate(),
-        tokio::signal::unix::SignalKind::interrupt(),
-        tokio::signal::unix::SignalKind::hangup(),
-    ] {
-        tokio::spawn(on_signal(Arc::clone(&daemon), kind));
-    }
+    // M2: cierre de sesión, `kill` o Ctrl-C: lo pendiente se escribe antes de salir. Se anota quién lo envió.
+    instalar_cierre_por_senal(Arc::clone(&daemon))?;
     {
         let d = Arc::clone(&daemon);
         std::thread::spawn(move || usage::poll_loop(d, usage_rx));
@@ -4538,6 +4588,17 @@ mod orquestador_tests {
         assert!(nuevo.panes[&1].inbox.iter().any(|m| m.kind == "failed"), "el jefe recibe el aviso");
         assert_eq!(nuevo.tasks[0].context.as_deref(), Some("en la raíz"));
         assert_eq!(nuevo.next_task, 1);
+    }
+}
+
+#[cfg(test)]
+mod senal_tests {
+    use super::texto_de_senal;
+
+    #[test]
+    fn la_senal_de_cierre_dice_quien_la_envio() {
+        assert_eq!(texto_de_senal(15, 4242, "4242 zsh ← 1 launchd"), "señal de cierre 15 enviada por 4242: 4242 zsh ← 1 launchd");
+        assert_eq!(texto_de_senal(2, 0, ""), "señal de cierre 2 (sin emisor identificado)");
     }
 }
 
