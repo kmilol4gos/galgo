@@ -40,7 +40,7 @@ impl Env {
 
 /// Herramientas de la delegación: lo único que un agente orquestado necesita (A4). El resto de galgo (`spawn`,
 /// `send`, `read`…) saltaría los frenos del modo orquestador, así que no se sirve a esos agentes.
-pub const HERRAMIENTAS_ORQUESTADOR: [&str; 4] = ["galgo_delegate", "galgo_tasks", "galgo_task_done", "galgo_inbox"];
+pub const HERRAMIENTAS_ORQUESTADOR: [&str; 5] = ["galgo_delegate", "galgo_tasks", "galgo_task_done", "galgo_inbox", "galgo_equipo"];
 
 /// Herramientas que este servidor ofrece con este entorno.
 pub fn herramientas(env: &Env) -> Vec<Value> {
@@ -148,7 +148,32 @@ fn tool_result(text: &str, is_error: bool) -> Value {
 }
 
 /// Ejecuta una herramienta. `Ok` es el JSON de la respuesta del daemon; `Err`, el mensaje de error.
+/// Los otros agentes de MI proyecto (su workspace): nombre, estado. Sin proyecto, la lista es vacía y se dice.
+fn equipo(daemon: &dyn Fn(Request) -> Result<Response>, env: &Env) -> Result<Value, String> {
+    let yo = env.pane.clone().ok_or("galgo_equipo necesita GALGO_PANE: solo lo usa un agente de galgo")?;
+    let resp = daemon(Request::List).map_err(|e| format!("{e:#}"))?;
+    if !resp.ok {
+        return Err(resp.error.unwrap_or_else(|| "error desconocido del daemon".into()));
+    }
+    let Value::Array(paneles) = resp.data else { return Err("respuesta inesperada del daemon".into()) };
+    let Some(mio) = paneles.iter().find(|p| p["name"].as_str() == Some(yo.as_str())) else {
+        return Err(format!("no encuentro el panel {yo}"));
+    };
+    let Some(proyecto) = mio["workspace"].as_str().map(str::to_string) else {
+        return Ok(json!({ "proyecto": null, "agentes": [], "aviso": "este panel no está en un proyecto: no hay otros agentes con los que delegar" }));
+    };
+    let agentes: Vec<Value> = paneles
+        .iter()
+        .filter(|p| p["name"].as_str() != Some(yo.as_str()) && p["workspace"].as_str() == Some(proyecto.as_str()) && p["agent"].as_bool() == Some(true))
+        .map(|p| json!({ "nombre": p["name"], "estado": p["status"] }))
+        .collect();
+    Ok(json!({ "proyecto": proyecto, "agentes": agentes }))
+}
+
 fn run_tool(name: &str, args: &Value, daemon: &dyn Fn(Request) -> Result<Response>, env: &Env) -> Result<String, String> {
+    if name == "galgo_equipo" {
+        return equipo(daemon, env).map(|v| v.to_string());
+    }
     let req = build_request(name, args, env)?;
     let resp = daemon(req).map_err(|e| format!("{e:#}"))?;
     if !resp.ok {
@@ -276,6 +301,12 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 /// Definiciones que devuelve `tools/list`.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
+        tool(
+            "galgo_equipo",
+            "Lista los otros agentes de tu proyecto, por nombre y estado. Delega por ese nombre con galgo_delegate; un agente de otro proyecto no se alcanza.",
+            json!({}),
+            &[],
+        ),
         tool(
             "galgo_list",
             "Lista los paneles con su estado, manager, workspace y entregas pendientes. Con workspace, solo los de ese workspace.",
@@ -467,6 +498,33 @@ mod tests {
         assert!(herramientas(&normal).len() > 4, "sin el modo, siguen todas");
     }
 
+    /// galgo_equipo: los otros agentes de MI proyecto (con su nombre y estado); fuera de él no salen; sin proyecto, se dice.
+    #[test]
+    fn equipo_lista_los_agentes_del_mismo_proyecto() {
+        let daemon = |req: Request| -> Result<Response> {
+            assert!(matches!(req, Request::List));
+            Ok(Response {
+                ok: true,
+                error: None,
+                data: json!([
+                    { "name": "jefe", "workspace": "plataforma", "agent": true, "status": "idle" },
+                    { "name": "worker", "workspace": "plataforma", "agent": true, "status": "working" },
+                    { "name": "otro", "workspace": "optica", "agent": true, "status": "idle" },
+                    { "name": "shell", "workspace": "plataforma", "agent": false, "status": "idle" },
+                ]),
+            })
+        };
+        let env = Env { pane: Some("jefe".into()), cwd: None, orquestador: true };
+        let out = equipo(&daemon, &env).unwrap();
+        assert_eq!(out["proyecto"], "plataforma");
+        assert_eq!(out["agentes"], json!([{ "nombre": "worker", "estado": "working" }]), "solo los agentes de su proyecto");
+
+        let suelto = json!([{ "name": "jefe", "workspace": null, "agent": true, "status": "idle" }]);
+        let sin = |_: Request| -> Result<Response> { Ok(Response { ok: true, error: None, data: suelto.clone() }) };
+        let out = equipo(&sin, &env).unwrap();
+        assert!(out["aviso"].as_str().unwrap().contains("no está en un proyecto"));
+    }
+
     #[test]
     fn tools_list_expone_las_herramientas() {
         let r = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &no_daemon, None);
@@ -475,6 +533,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "galgo_equipo",
                 "galgo_list",
                 "galgo_spawn",
                 "galgo_send",
