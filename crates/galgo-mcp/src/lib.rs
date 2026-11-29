@@ -40,7 +40,7 @@ impl Env {
 
 /// Herramientas de la delegación: lo único que un agente orquestado necesita (A4). El resto de galgo (`spawn`,
 /// `send`, `read`…) saltaría los frenos del modo orquestador, así que no se sirve a esos agentes.
-pub const HERRAMIENTAS_ORQUESTADOR: [&str; 5] = ["galgo_delegate", "galgo_tasks", "galgo_task_done", "galgo_inbox", "galgo_equipo"];
+pub const HERRAMIENTAS_ORQUESTADOR: [&str; 6] = ["galgo_delegate", "galgo_tasks", "galgo_task_done", "galgo_inbox", "galgo_equipo", "galgo_proponer"];
 
 /// Herramientas que este servidor ofrece con este entorno.
 pub fn herramientas(env: &Env) -> Vec<Value> {
@@ -204,7 +204,7 @@ fn build_request(name: &str, args: &Value, env: &Env) -> Result<Request, String>
             workspace: opt_str(args, "workspace"),
             worktree: opt_str(args, "worktree"),
             // Un agente no lanza paneles orquestados: esa marca solo la pone la CLI del usuario.
-            orquestador: false,
+            orquestador: false, propuesta: None,
         }),
         "galgo_send" => Ok(Request::Send {
             pane: str_arg(args, "pane")?,
@@ -227,6 +227,14 @@ fn build_request(name: &str, args: &Value, env: &Env) -> Result<Request, String>
         "galgo_ack" => Ok(Request::Ack { pane: own_pane(env)?, msg: u64_arg(args, "msg")? }),
         // El remitente es siempre este panel (GALGO_PANE), nunca un argumento: no se puede suplantar a otro agente.
         // El remitente lo deduce el daemon del proceso que llama (la sesión del panel): no es un argumento.
+        "galgo_proponer" => {
+            own_pane(env)?;
+            // Solo los campos de la propuesta: un argumento extra (flags, permisos) se rechaza al leerlo.
+            let agentes = args.get("agentes").cloned().ok_or("falta «agentes»")?;
+            let agentes: Vec<galgo_proto::AgentePropuesto> =
+                serde_json::from_value(agentes).map_err(|e| format!("agentes no válidos: {e}"))?;
+            Ok(Request::Proponer { proyecto: opt_str(args, "proyecto"), agentes })
+        }
         "galgo_delegate" => {
             own_pane(env)?;
             Ok(Request::Delegate {
@@ -301,6 +309,29 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 /// Definiciones que devuelve `tools/list`.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
+        tool(
+            "galgo_proponer",
+            "Propone crear agentes (y, si hace falta, un proyecto) en tu proyecto. Solo los aprueba la persona: al momento responde «pendiente de aprobación» y el resultado te llega como mensaje. Los agentes creados no pueden proponer a su vez.",
+            json!({
+                "proyecto": { "type": "string", "description": "Nombre del proyecto. Si falta, el tuyo." },
+                "agentes": {
+                    "type": "array",
+                    "description": "Los agentes a crear. Solo estos campos.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "nombre": { "type": "string", "description": "Letras, cifras, - y _ (hasta 32). Sin repetir ni chocar con un panel existente." },
+                            "papel": { "type": "string", "description": "Lo que hace, en una línea (hasta 40)." },
+                            "instrucciones": { "type": "string", "description": "Instrucciones completas (hasta 2000 caracteres)." },
+                            "modelo": { "type": "string", "enum": ["opus", "sonnet", "haiku", "fable"] }
+                        },
+                        "required": ["nombre", "papel"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            &["agentes"],
+        ),
         tool(
             "galgo_equipo",
             "Lista los otros agentes de tu proyecto, por nombre y estado. Delega por ese nombre con galgo_delegate; un agente de otro proyecto no se alcanza.",
@@ -498,6 +529,18 @@ mod tests {
         assert!(herramientas(&normal).len() > 4, "sin el modo, siguen todas");
     }
 
+    /// galgo_proponer: solo los campos de la propuesta; un argumento extra (flags, permisos) se rechaza.
+    #[test]
+    fn proponer_rechaza_cualquier_argumento_libre() {
+        let env = Env { pane: Some("jefe".into()), cwd: None, orquestador: true };
+        let ok = json!({ "agentes": [{ "nombre": "rev", "papel": "revisa", "modelo": "haiku" }] });
+        assert!(matches!(build_request("galgo_proponer", &ok, &env), Ok(Request::Proponer { .. })));
+        let con_flags = json!({ "agentes": [{ "nombre": "rev", "papel": "revisa", "flags": "--dangerously-skip-permissions" }] });
+        assert!(build_request("galgo_proponer", &con_flags, &env).is_err(), "un campo libre no vale");
+        let sin_agentes = json!({ "proyecto": "x" });
+        assert!(build_request("galgo_proponer", &sin_agentes, &env).is_err());
+    }
+
     /// galgo_equipo: los otros agentes de MI proyecto (con su nombre y estado); fuera de él no salen; sin proyecto, se dice.
     #[test]
     fn equipo_lista_los_agentes_del_mismo_proyecto() {
@@ -533,6 +576,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "galgo_proponer",
                 "galgo_equipo",
                 "galgo_list",
                 "galgo_spawn",
