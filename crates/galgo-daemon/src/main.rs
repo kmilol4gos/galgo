@@ -122,6 +122,8 @@ struct Pane {
     hooked: bool,
     /// Último motivo de bloqueo avisado al manager; un motivo nuevo se avisa aunque ya estuviera blocked.
     last_blocked: Option<String>,
+    /// Galgo pidió matar este panel (kill o cierre). Solo en memoria: sin tarea ni trabajo, su salida no avisa.
+    cierre_pedido: bool,
     /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
     estado_desde: Option<u64>,
     /// Estado que vio el último `tick` (para detectar el cambio).
@@ -303,6 +305,7 @@ impl Pane {
             estado_desde: None,
             estado_visto: None,
             texto_hook: None,
+            cierre_pedido: false,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -1524,6 +1527,7 @@ impl Daemon {
             estado_desde: None,
             estado_visto: None,
             texto_hook: None,
+            cierre_pedido: false,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -1617,11 +1621,12 @@ impl Daemon {
         let manager = {
             let mut st = self.state.lock().unwrap();
             st.touch();
-            // Sin tarea abierta y sin haber trabajado, la salida no es un resultado que el manager espere: no se avisa.
+            // Solo se calla la salida que galgo pidió (kill o cierre) cuando no hay tarea abierta y no hubo trabajo. Cualquier
+            // salida propia, con error o sin él, avisa como siempre: un manager tiene que enterarse de que su worker murió.
             let tarea_abierta = st.tasks.iter().any(|t| t.to == id && t.status.abierta());
             let Some(p) = st.panes.get_mut(&id) else { return };
             let trabajo = tarea_abierta || p.touched_since_report || p.tarea_en_turno;
-            let notify = trabajo && (!p.reported || p.touched_since_report);
+            let notify = !(p.cierre_pedido && !trabajo) && (!p.reported || p.touched_since_report);
             p.exited = true;
             p.status = Status::Exited;
             let manager = p.manager;
@@ -2598,6 +2603,7 @@ impl Daemon {
         if !exited {
             let mut st = self.state.lock().unwrap();
             if let Some(p) = st.panes.get_mut(&id) {
+                p.cierre_pedido = true;
                 if p.exited {
                     exited = true;
                 } else if let Err(e) = p.killer.kill() {
@@ -4735,8 +4741,18 @@ mod fallos_orquestacion_tests {
         let _w = vivo(&mut st, 2, "w", true, Status::Idle);
         st.panes.get_mut(&2).unwrap().manager = Some(1);
         let d = daemon_con(st);
+        d.state.lock().unwrap().panes.get_mut(&2).unwrap().cierre_pedido = true;
         d.on_exit(2, None);
-        assert!(avisos_de(&d, 1).is_empty(), "salida sin tarea: {:?}", avisos_de(&d, 1));
+        assert!(avisos_de(&d, 1).is_empty(), "kill sin tarea: callado: {:?}", avisos_de(&d, 1));
+
+        // Una salida propia con error, sin tarea ni trabajo, sí avisa al manager.
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        let d = daemon_con(st);
+        d.on_exit(2, Some(3));
+        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("salió con código 3")), "salida con error sin tarea: avisa: {:?}", avisos_de(&d, 1));
 
         let mut st = State { epoch: 3, ..State::default() };
         let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
