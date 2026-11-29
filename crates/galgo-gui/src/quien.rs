@@ -290,6 +290,7 @@ mod tests {
             resultado_pendiente: None,
             estado_desde: desde,
             texto: None,
+            resuelto_para_agente: false,
         }
     }
 

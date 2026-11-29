@@ -44,6 +44,10 @@ pub fn marca(p: &PaneInfo, sin_leer: bool) -> Marca {
     if p.status == Status::Blocked {
         return Marca::Espera;
     }
+    // Un worker que terminó tras cerrar una tarea de otro agente: su resultado ya va a ese agente. Calma, nunca «terminó».
+    if p.resuelto_para_agente && p.status == Status::Done {
+        return Marca::Calma;
+    }
     // Un aviso huérfano (resultado sin confirmar) se entrega solo: no es algo que pida a la persona. Se mira el estado.
     match attention::badge(p, sin_leer) {
         Some(attention::Badge::Blocked) => Marca::Espera,
@@ -369,6 +373,15 @@ mod tests {
         let mut p = panel(1, Status::Blocked, true);
         p.orphan = true;
         assert_eq!(marca(&p, false), Marca::Espera);
+    }
+
+    #[test]
+    fn un_worker_resuelto_para_agente_cuenta_en_calma_aunque_no_se_haya_visto() {
+        let mut p = panel(1, Status::Done, true);
+        p.resuelto_para_agente = true;
+        assert_eq!(marca(&p, true), Marca::Calma, "su resultado va al agente que lo delegó: no te necesita");
+        p.status = Status::Failed;
+        assert_eq!(marca(&p, true), Marca::Fallo, "falló: sigue igual");
     }
 
     fn panel(id: u32, estado: Status, hooked: bool) -> PaneInfo {

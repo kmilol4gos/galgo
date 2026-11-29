@@ -300,6 +300,7 @@ mod tests {
             agent: false, hooked: false, frenado: false, resultado_pendiente: None,
             estado_desde: None,
             texto: None,
+            resuelto_para_agente: false,
         }
     }
 }
