@@ -452,7 +452,12 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
         Cmd::Delegate { .. } | Cmd::Task { .. } => {
             let id = data["id"].as_u64();
             match id {
-                Some(id) => println!("tarea #{id}: {}", data["status"].as_str().unwrap_or("?")),
+                Some(id) => {
+                    println!("tarea #{id}: {}", data["status"].as_str().unwrap_or("?"));
+                    if let Some(aviso) = data["aviso"].as_str() {
+                        println!("aviso: {aviso}");
+                    }
+                }
                 None => println!("{}", data["ok"].as_bool().map_or("hecho".to_string(), |_| "tarea cerrada".to_string())),
             }
         }

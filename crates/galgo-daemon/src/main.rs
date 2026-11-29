@@ -440,6 +440,7 @@ impl Task {
             files: self.files.clone(),
             depth: self.depth,
             created_unix: self.created_unix,
+            aviso: None,
         }
     }
 }
@@ -493,6 +494,12 @@ fn archivos_cambiados(cwd: &str) -> Vec<String> {
 }
 
 impl State {
+    /// Un panel espera a sus subtareas si tiene tareas delegadas abiertas en destinos que sí pueden recibirlas (vivos y
+    /// con hooks). Una subtarea que nunca llegará (destino sin hooks o muerto) no cuenta: de esa sí hay que avisar.
+    fn espera_subtareas(&self, id: u32) -> bool {
+        self.tasks.iter().any(|t| t.from == id && t.status.abierta() && self.panes.get(&t.to).is_some_and(|d| d.hooked && !d.exited && !d.ghost))
+    }
+
     /// Sella desde cuándo está cada panel en su estado: un cambio de estado desde el último `tick` cuenta desde ahora.
     fn sellar_estados(&mut self, ahora: u64) {
         for p in self.panes.values_mut() {
@@ -1591,8 +1598,11 @@ impl Daemon {
         let manager = {
             let mut st = self.state.lock().unwrap();
             st.touch();
+            // Sin tarea abierta y sin haber trabajado, la salida no es un resultado que el manager espere: no se avisa.
+            let tarea_abierta = st.tasks.iter().any(|t| t.to == id && t.status.abierta());
             let Some(p) = st.panes.get_mut(&id) else { return };
-            let notify = !p.reported || p.touched_since_report;
+            let trabajo = tarea_abierta || p.touched_since_report || p.tarea_en_turno;
+            let notify = trabajo && (!p.reported || p.touched_since_report);
             p.exited = true;
             p.status = Status::Exited;
             let manager = p.manager;
@@ -1618,7 +1628,7 @@ impl Daemon {
     /// mismo proceso en primer plano que al escribir el texto y con el cursor visible (M3). Toma el candado del estado y
     /// luego el de la pantalla, nunca los dos a la vez.
     fn motivo_sin_enter(&self, id: u32, fg_antes: Option<i32>) -> Option<String> {
-        let (pantalla, fg) = {
+        let (pantalla, fg, es_pi, pi_libre) = {
             let st = self.state.lock().unwrap();
             let Some(p) = st.panes.get(&id) else { return Some("el panel ya no existe".into()) };
             if p.ghost || p.exited {
@@ -1627,14 +1637,22 @@ impl Daemon {
             if p.status == Status::Blocked {
                 return Some("el agente está bloqueado: espera una decisión".into());
             }
-            (Arc::clone(&p.screen), p.fg_pid())
+            let es_pi = p.cmd.first().and_then(|c| std::path::Path::new(c).file_name()).is_some_and(|n| n == "pi");
+            // PI oculta el cursor siempre y dibuja el suyo. Su señal fiable: su extensión avisa al abrir un diálogo
+            // (blocked, arriba) y al cerrarlo (idle/done/failed). Con hooks y libre, no hay diálogo: se puede enviar.
+            let pi_libre = es_pi && p.hooked && matches!(p.status, Status::Idle | Status::Done | Status::Failed);
+            (Arc::clone(&p.screen), p.fg_pid(), es_pi, pi_libre)
         };
         if fg != fg_antes {
             return Some("cambió el proceso en primer plano".into());
         }
         let oculto = pantalla.lock().unwrap().screen().hide_cursor();
-        if oculto {
-            return Some("el cursor está oculto: hay un diálogo abierto".into());
+        if oculto && !pi_libre {
+            return Some(if es_pi {
+                "PI oculta siempre el cursor y sin hooks no sabemos si hay un diálogo abierto: no se manda el Enter".into()
+            } else {
+                "el cursor está oculto: hay un diálogo abierto".into()
+            });
         }
         None
     }
@@ -2189,9 +2207,15 @@ impl Daemon {
                             // A3 (revisión 23): en orquestación el resultado de una tarea llega por la tarea (task_done). Un turno
                             // de un manager orquestado que tuvo una tarea no manda la nota «terminó» con el texto final: sería un
                             // segundo resultado que abre otro turno. Si la tarea quedó abierta, el manager se entera una vez.
+                            // Un turno que termina esperando sus propias subtareas (destinos que sí reciben) no es un turno
+                            // abandonado ni terminado: queda en curso, sin avisar al manager. Lo que no puede llegar sí se avisa.
+                            let esperando = event == HookEvent::TurnEnded && st.espera_subtareas(id);
+                            if esperando {
+                                st.panes.get_mut(&id).unwrap().status = Status::Working;
+                            }
                             let tarea_en_turno = std::mem::take(&mut st.panes.get_mut(&id).unwrap().tarea_en_turno);
                             let orquestado = st.panes[&id].orquestador;
-                            let sin_nota = !reported && orquestado && tarea_en_turno && event == HookEvent::TurnEnded && manager.is_some();
+                            let sin_nota = !esperando && !reported && orquestado && tarea_en_turno && event == HookEvent::TurnEnded && manager.is_some();
                             if let (true, Some(m)) = (sin_nota, manager) {
                                 // Las tareas abiertas que este turno no cerró: el manager se entera una vez por tarea.
                                 let nuevas: Vec<u64> = st
@@ -2212,7 +2236,7 @@ impl Daemon {
                                 }
                             }
                             // Si ya hubo un `galgo done` explícito en este turno, no se duplica.
-                            if !reported && !sin_nota {
+                            if !reported && !sin_nota && !esperando {
                                 let failed = event == HookEvent::Failed;
                                 match manager {
                                     Some(m) => {
@@ -2327,6 +2351,10 @@ impl Daemon {
                         p.name.clone()
                     };
                     let depth = st.check_delegation(from_id, to_id, workspace.as_deref())?;
+                    // Sin hooks el destino no avisa cuándo está libre: la tarea no se le entregará sola. Se dice ya, no al cabo.
+                    let aviso = (!st.panes[&to_id].hooked).then(|| {
+                        format!("«{to_name}» no ha enviado avisos de estado (hooks): no sabemos cuándo está libre, así que la tarea no se le entregará sola. Queda pendiente hasta que alguien la atienda en su terminal.")
+                    });
                     st.next_task += 1;
                     let id = st.next_task;
                     let created_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -2351,7 +2379,10 @@ impl Daemon {
                     st.delegaciones.push((from_id, ahora));
                     st.podar_tareas(ahora);
                     st.entregar(to_id);
-                    st.tasks.iter().find(|t| t.id == id).map(Task::info)
+                    st.tasks.iter().find(|t| t.id == id).map(Task::info).map(|mut i| {
+                        i.aviso = aviso;
+                        i
+                    })
                 };
                 self.notify.notify_waiters();
                 Ok(serde_json::to_value(info)?)
@@ -4530,5 +4561,132 @@ mod quien_tests {
         panel(&mut st, 1, Status::Idle);
         let info = st.info(&st.panes[&1], 30);
         assert_eq!((info.estado_desde, info.texto), (None, None));
+    }
+}
+
+#[cfg(test)]
+mod fallos_orquestacion_tests {
+    use super::tests_fantasmas::{daemon_con, fantasma};
+    use super::*;
+
+    /// Panel vivo con su entrada conectada (como en `orquestador_tests`).
+    fn vivo(st: &mut State, id: u32, name: &str, hooked: bool, status: Status) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let mut p = fantasma(id, name, None);
+        p.ghost = false;
+        p.exited = false;
+        p.hooked = hooked;
+        p.status = status;
+        p.listo_desde = hooked.then(|| Instant::now() - Duration::from_secs(60));
+        p.prompt_libre.store(true, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        p.input = tx;
+        st.panes.insert(id, p);
+        rx
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    fn avisos_de(d: &Daemon, id: u32) -> Vec<String> {
+        d.state.lock().unwrap().panes[&id].inbox.iter().map(|m| m.summary.clone()).collect()
+    }
+
+    /// 1. Un worker que delega su subtarea a un destino que sí recibe y termina su turno está esperando: no es una falsa
+    ///    alarma para el jefe, y no figura como «terminó».
+    #[test]
+    fn un_worker_que_espera_su_subtarea_no_avisa_ni_figura_terminado() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        let _rev = vivo(&mut st, 3, "rev", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        let d = daemon_con(st);
+        let r = rt();
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "tarea uno".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "3".into(), task: "subtarea".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::TurnEnded, summary: Some("delegué".into()), source: None })).unwrap();
+        assert!(!avisos_de(&d, 1).iter().any(|t| t.contains("sin cerrar")), "falsa alarma: {:?}", avisos_de(&d, 1));
+        assert_eq!(d.state.lock().unwrap().panes[&2].status, Status::Working, "esperando su subtarea: en curso, no terminado");
+    }
+
+    /// 1b. Si la subtarea no puede llegar (destino sin hooks), el turno sin cerrar sí se avisa como antes.
+    #[test]
+    fn si_la_subtarea_no_puede_llegar_el_turno_sin_cerrar_se_avisa() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        let _sin_hooks = vivo(&mut st, 3, "sh", false, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        let d = daemon_con(st);
+        let r = rt();
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "tarea uno".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "3".into(), task: "subtarea".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::TurnEnded, summary: Some("delegué".into()), source: None })).unwrap();
+        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("sin cerrar la tarea #1")), "{:?}", avisos_de(&d, 1));
+    }
+
+    /// 2. Delegar a un panel sin hooks lo dice en la respuesta, al momento; a uno con hooks no.
+    #[test]
+    fn delegar_a_un_panel_sin_hooks_lo_dice_en_la_respuesta() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _con = vivo(&mut st, 2, "con", true, Status::Idle);
+        let _sin = vivo(&mut st, 3, "opencode", false, Status::Idle);
+        let d = daemon_con(st);
+        let r = rt();
+        let sin = r.block_on(d.handle(Some(1), Request::Delegate { to: "3".into(), task: "t".into(), context: None })).unwrap();
+        let aviso = sin["aviso"].as_str().expect("aviso al delegar en un panel sin hooks");
+        assert!(aviso.contains("opencode") && aviso.contains("no sabemos cuándo está libre") && aviso.contains("no se le entregará sola"), "{aviso}");
+        let con = r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "t".into(), context: None })).unwrap();
+        assert!(con.get("aviso").is_none(), "con hooks no hay aviso: {con}");
+    }
+
+    /// 4. Un worker sin tarea ni trabajo que sale no despierta al jefe; con una tarea abierta, sí.
+    #[test]
+    fn un_worker_que_sale_sin_tarea_ni_trabajo_no_despierta_al_jefe() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        let d = daemon_con(st);
+        d.on_exit(2, None);
+        assert!(avisos_de(&d, 1).is_empty(), "salida sin tarea: {:?}", avisos_de(&d, 1));
+
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        let d = daemon_con(st);
+        let r = rt();
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "t".into(), context: None })).unwrap();
+        d.on_exit(2, None);
+        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("salió sin código")), "con tarea abierta sí avisa: {:?}", avisos_de(&d, 1));
+    }
+
+    /// 3. PI oculta el cursor siempre: con su hook libre se puede mandar el Enter; un diálogo (blocked) o un hook
+    ///    sin datos no. Claude con el cursor oculto sigue igual que antes.
+    #[test]
+    fn pi_con_cursor_oculto_se_envia_solo_si_su_hook_dice_libre() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _pi = vivo(&mut st, 1, "pi", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/usr/local/bin/pi".into()];
+        st.panes[&1].screen.lock().unwrap().process(b"\x1b[?25l");
+        let fg = st.panes[&1].fg_pid();
+        let d = daemon_con(st);
+        assert_eq!(d.motivo_sin_enter(1, fg), None, "PI libre por su hook: se manda el Enter");
+
+        d.state.lock().unwrap().panes.get_mut(&1).unwrap().status = Status::Blocked;
+        assert!(d.motivo_sin_enter(1, fg).unwrap().contains("bloqueado"), "PI con diálogo: no");
+
+        d.state.lock().unwrap().panes.get_mut(&1).unwrap().status = Status::Working;
+        let motivo = d.motivo_sin_enter(1, fg).unwrap();
+        assert!(motivo.contains("PI oculta siempre el cursor") && motivo.contains("no sabemos"), "{motivo}");
+
+        d.state.lock().unwrap().panes.get_mut(&1).unwrap().cmd = vec!["/usr/local/bin/claude".into()];
+        d.state.lock().unwrap().panes.get_mut(&1).unwrap().status = Status::Idle;
+        assert_eq!(d.motivo_sin_enter(1, fg).as_deref(), Some("el cursor está oculto: hay un diálogo abierto"), "claude no se relaja");
     }
 }

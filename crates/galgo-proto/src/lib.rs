@@ -149,6 +149,9 @@ pub struct TaskInfo {
     pub files: Vec<String>,
     pub depth: u8,
     pub created_unix: u64,
+    /// Aviso para quien delega, si la tarea no llegará sola (p. ej. el destino no envía avisos de estado). Ausente si no hay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aviso: Option<String>,
 }
 
 /// Qué hacer con el worktree de tarea de un panel.
