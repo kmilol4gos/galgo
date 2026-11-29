@@ -560,7 +560,7 @@ enum Message {
     DecidirPropuesta(u64, bool),
     Propuestas(Result<Vec<galgo_proto::PropuestaInfo>, String>),
     PropuestaDecidida(u64, bool, Result<serde_json::Value, String>),
-    PropuestaCreada(Vec<PaneInfo>, Vec<(String, String)>, Vec<String>),
+    PropuestaCreada(Vec<PaneInfo>, Vec<String>),
     PaletteQuery(String),
     PaletteMove(isize),
     PaletteRun(usize),
@@ -2851,7 +2851,6 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let existentes: Vec<String> = names(app).into_iter().map(String::from).collect();
             let (rows, cols) = grid_for(app.window);
             let rutas = rutas_orquestador();
-            let papeles = propuestas_ui::papeles(&info);
             Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || match rutas {
@@ -2868,7 +2867,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     .await
                     .unwrap_or_default()
                 },
-                move |(paneles, fallidos)| Message::PropuestaCreada(paneles, papeles.clone(), fallidos),
+                |(paneles, fallidos)| Message::PropuestaCreada(paneles, fallidos),
             )
         }
         Message::PropuestaDecidida(id, _, Err(e)) => {
@@ -2877,14 +2876,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Propuestas(_) | Message::PropuestaDecidida(_, _, _) => Task::none(),
-        Message::PropuestaCreada(paneles, papeles, fallidos) => {
+        Message::PropuestaCreada(paneles, fallidos) => {
+            // La fila muestra el NOMBRE del agente (es con el que se le delega); el papel largo va en el recuadro.
             let (rows, cols) = grid_for(app.window);
             for p in paneles {
                 app.sizes.insert(p.id, (rows, cols));
                 app.panes.push(p);
-            }
-            for (nombre, papel) in papeles {
-                app.roles.insert(nombre, papel);
             }
             app.layouts.sync_nombrado(&pane_nombres(app));
             if !fallidos.is_empty() {

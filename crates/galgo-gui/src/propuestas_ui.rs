@@ -166,10 +166,6 @@ pub fn crear_agentes(info: &PropuestaInfo, existentes: &[String], rutas: &(Strin
     (paneles, creados, fallidos)
 }
 
-/// Los papeles de los agentes creados, para que la fila muestre «papel · agente».
-pub fn papeles(info: &PropuestaInfo) -> Vec<(String, String)> {
-    info.agentes.iter().map(|a| (a.nombre.clone(), a.papel.clone())).collect()
-}
 
 /// Carga las propuestas pendientes del daemon (la GUI las consulta con el mismo ritmo que la lista de paneles).
 pub fn cargar() -> Task<Message> {
@@ -248,9 +244,13 @@ mod tests {
         assert!(fallidos.iter().any(|f| f.contains("r0") && f.contains("ya hay un panel")), "{fallidos:?}");
     }
 
+    /// La fila de un agente creado por propuesta muestra su nombre como papel: «revisor · claude», no el papel largo.
     #[test]
-    fn los_papeles_salen_de_la_propuesta() {
-        assert_eq!(papeles(&propuesta(1, 2)), vec![("r0".to_string(), "revisa".to_string()), ("r1".to_string(), "revisa".to_string())]);
+    fn la_fila_muestra_el_nombre_del_agente_no_el_papel_largo() {
+        let mut app = App::default();
+        let json = serde_json::json!({ "id": 5, "name": "revisor", "status": "idle", "cmd": ["/bin/claude"], "unacked": 0, "orphan": false, "agent": true, "hooked": false, "frenado": false });
+        app.panes.push(serde_json::from_value(json).unwrap());
+        assert_eq!(crate::proyecto::etiqueta_agente(&app, &app.panes[0]), "revisor · claude");
     }
 
     #[test]
