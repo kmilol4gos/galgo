@@ -496,8 +496,11 @@ fn archivos_cambiados(cwd: &str) -> Vec<String> {
 impl State {
     /// Un panel espera a sus subtareas si tiene tareas delegadas abiertas en destinos que sí pueden recibirlas (vivos y
     /// con hooks). Una subtarea que nunca llegará (destino sin hooks o muerto) no cuenta: de esa sí hay que avisar.
+    /// Un resultado de subtarea sin confirmar en su buzón también cuenta: se entregará como un turno nuevo.
     fn espera_subtareas(&self, id: u32) -> bool {
-        self.tasks.iter().any(|t| t.from == id && t.status.abierta() && self.panes.get(&t.to).is_some_and(|d| d.hooked && !d.exited && !d.ghost))
+        let abiertas = self.tasks.iter().any(|t| t.from == id && t.status.abierta() && self.panes.get(&t.to).is_some_and(|d| d.hooked && !d.exited && !d.ghost));
+        let resultados = self.panes.get(&id).is_some_and(|p| p.inbox.iter().any(|m| !m.acked));
+        abiertas || resultados
     }
 
     /// Sella desde cuándo está cada panel en su estado: un cambio de estado desde el último `tick` cuenta desde ahora.
@@ -2207,11 +2210,12 @@ impl Daemon {
                             // A3 (revisión 23): en orquestación el resultado de una tarea llega por la tarea (task_done). Un turno
                             // de un manager orquestado que tuvo una tarea no manda la nota «terminó» con el texto final: sería un
                             // segundo resultado que abre otro turno. Si la tarea quedó abierta, el manager se entera una vez.
-                            // Un turno que termina esperando sus propias subtareas (destinos que sí reciben) no es un turno
-                            // abandonado ni terminado: queda en curso, sin avisar al manager. Lo que no puede llegar sí se avisa.
+                            // Un turno que termina esperando sus subtareas (o con sus resultados por entregar) no es un turno
+                            // abandonado ni terminado: no avisa al manager. El estado sigue libre (Idle): la compuerta de
+                            // entrega necesita un panel libre para pegarle el resultado; si no, se bloquea el flujo.
                             let esperando = event == HookEvent::TurnEnded && st.espera_subtareas(id);
                             if esperando {
-                                st.panes.get_mut(&id).unwrap().status = Status::Working;
+                                st.panes.get_mut(&id).unwrap().status = Status::Idle;
                             }
                             let tarea_en_turno = std::mem::take(&mut st.panes.get_mut(&id).unwrap().tarea_en_turno);
                             let orquestado = st.panes[&id].orquestador;
@@ -4570,7 +4574,7 @@ mod fallos_orquestacion_tests {
     use super::*;
 
     /// Panel vivo con su entrada conectada (como en `orquestador_tests`).
-    fn vivo(st: &mut State, id: u32, name: &str, hooked: bool, status: Status) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    pub(crate) fn vivo(st: &mut State, id: u32, name: &str, hooked: bool, status: Status) -> std::sync::mpsc::Receiver<Vec<u8>> {
         let mut p = fantasma(id, name, None);
         p.ghost = false;
         p.exited = false;
@@ -4584,11 +4588,11 @@ mod fallos_orquestacion_tests {
         rx
     }
 
-    fn rt() -> tokio::runtime::Runtime {
+    pub(crate) fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
     }
 
-    fn avisos_de(d: &Daemon, id: u32) -> Vec<String> {
+    pub(crate) fn avisos_de(d: &Daemon, id: u32) -> Vec<String> {
         d.state.lock().unwrap().panes[&id].inbox.iter().map(|m| m.summary.clone()).collect()
     }
 
@@ -4608,7 +4612,7 @@ mod fallos_orquestacion_tests {
         r.block_on(d.handle(Some(2), Request::Delegate { to: "3".into(), task: "subtarea".into(), context: None })).unwrap();
         r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::TurnEnded, summary: Some("delegué".into()), source: None })).unwrap();
         assert!(!avisos_de(&d, 1).iter().any(|t| t.contains("sin cerrar")), "falsa alarma: {:?}", avisos_de(&d, 1));
-        assert_eq!(d.state.lock().unwrap().panes[&2].status, Status::Working, "esperando su subtarea: en curso, no terminado");
+        assert_eq!(d.state.lock().unwrap().panes[&2].status, Status::Idle, "esperando su subtarea: libre (la compuerta de entrega lo necesita), sin nota al jefe");
     }
 
     /// 1b. Si la subtarea no puede llegar (destino sin hooks), el turno sin cerrar sí se avisa como antes.
@@ -4688,5 +4692,75 @@ mod fallos_orquestacion_tests {
         d.state.lock().unwrap().panes.get_mut(&1).unwrap().cmd = vec!["/usr/local/bin/claude".into()];
         d.state.lock().unwrap().panes.get_mut(&1).unwrap().status = Status::Idle;
         assert_eq!(d.motivo_sin_enter(1, fg).as_deref(), Some("el cursor está oculto: hay un diálogo abierto"), "claude no se relaja");
+    }
+}
+
+#[cfg(test)]
+mod espera_entrega_tests {
+    use super::fallos_orquestacion_tests::{avisos_de, rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Antes de cada entrega, el panel vuelve a estar libre tal como lo deja un turno terminado (ver `marcar_listo`).
+    fn liberar(d: &Daemon, id: u32) {
+        d.state.lock().unwrap().panes.get_mut(&id).unwrap().listo_desde = Some(Instant::now() - Duration::from_secs(60));
+    }
+
+    fn bytes_recibidos(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> String {
+        let mut todo = String::new();
+        while let Ok(b) = rx.try_recv() {
+            todo.push_str(&String::from_utf8_lossy(&b));
+        }
+        todo
+    }
+
+    fn montar() -> (Arc<Daemon>, std::sync::mpsc::Receiver<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let w = vivo(&mut st, 2, "w", true, Status::Idle);
+        let rev = vivo(&mut st, 3, "rev", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        (daemon_con(st), w, rev)
+    }
+
+    /// El worker delega #2 a revisor y su turno termina ANTES de que revisor termine: el worker queda libre (la
+    /// compuerta lo necesita), no avisa al jefe, y el resultado de #2 se escribe en su entrada cuando llega.
+    #[test]
+    fn stop_antes_de_la_subtarea_y_el_resultado_llega_despues() {
+        let (d, w_rx, _rev_rx) = montar();
+        let r = rt();
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "tarea uno".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "3".into(), task: "subtarea".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::TurnEnded, summary: Some("delegué".into()), source: None })).unwrap();
+        assert!(!avisos_de(&d, 1).iter().any(|t| t.contains("sin cerrar")), "sin nota al jefe: {:?}", avisos_de(&d, 1));
+        assert_eq!(d.state.lock().unwrap().panes[&2].status, Status::Idle, "libre: la compuerta puede entregar");
+        bytes_recibidos(&w_rx);
+
+        liberar(&d, 2);
+        r.block_on(d.handle(Some(3), Request::TaskDone { id: 2, summary: "hecho".into(), ok: true })).unwrap();
+        liberar(&d, 2);
+        d.try_inject(2);
+        let escrito = bytes_recibidos(&w_rx);
+        assert!(escrito.contains("tarea #2"), "el resultado se escribe en la entrada del worker: {escrito:?}");
+        assert!(!avisos_de(&d, 1).iter().any(|t| t.contains("sin cerrar")), "y sigue sin nota al jefe: {:?}", avisos_de(&d, 1));
+    }
+
+    /// Orden inverso: la subtarea termina ANTES del Stop. El resultado espera en el buzón; el Stop no avisa al jefe, y
+    /// el resultado se entrega después, con el worker libre.
+    #[test]
+    fn la_subtarea_termina_antes_del_stop_y_el_resultado_se_entrega_al_quedar_libre() {
+        let (d, w_rx, _rev_rx) = montar();
+        let r = rt();
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "tarea uno".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "3".into(), task: "subtarea".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(3), Request::TaskDone { id: 2, summary: "hecho".into(), ok: true })).unwrap();
+        bytes_recibidos(&w_rx);
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::TurnEnded, summary: Some("delegué".into()), source: None })).unwrap();
+        assert!(!avisos_de(&d, 1).iter().any(|t| t.contains("sin cerrar")), "sin nota al jefe: {:?}", avisos_de(&d, 1));
+        liberar(&d, 2);
+        d.try_inject(2);
+        let escrito = bytes_recibidos(&w_rx);
+        assert!(escrito.contains("tarea #2"), "el resultado llega al worker libre: {escrito:?}");
     }
 }
