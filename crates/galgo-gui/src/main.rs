@@ -15,6 +15,7 @@ mod fonts;
 mod layout;
 mod palette;
 mod proyecto;
+mod propuestas_ui;
 mod quien;
 mod prefs;
 #[cfg(feature = "pruebas")]
@@ -388,6 +389,9 @@ struct App {
     palette_cursor: usize,
     /// «Quién me necesita» abierta: la fila elegida (índice en `quien::elegibles`). `None` = cerrada.
     quien: Option<usize>,
+    /// Propuestas de agentes pendientes (las trae el refresco) y la que tiene abierto el recuadro.
+    propuestas: Vec<galgo_proto::PropuestaInfo>,
+    propuesta_abierta: Option<u64>,
     /// Desplazamiento y alto visible de la lista de «quién me necesita» (lo informa la propia lista).
     quien_scroll: (f32, f32),
     /// Pestañas y splits de cada workspace (solo en la GUI).
@@ -548,6 +552,15 @@ enum Message {
     QuienMove(isize),
     QuienPick(usize),
     QuienScroll(f32, f32),
+    OpenPropuesta(u64),
+    /// Guion de pruebas: abre la primera propuesta pendiente; decide la abierta (lo mismo que el botón).
+    AbrirPrimeraPropuesta,
+    DecidirAbierta(bool),
+    ClosePropuesta,
+    DecidirPropuesta(u64, bool),
+    Propuestas(Result<Vec<galgo_proto::PropuestaInfo>, String>),
+    PropuestaDecidida(u64, bool, Result<serde_json::Value, String>),
+    PropuestaCreada(Vec<PaneInfo>, Vec<(String, String)>, Vec<String>),
     PaletteQuery(String),
     PaletteMove(isize),
     PaletteRun(usize),
@@ -610,6 +623,10 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     for p in &app.panes {
         let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin proyecto"));
         items.push(PaletteItem { label: format!("Panel · {}", p.name), detail, message: Message::Select(p.id) });
+    }
+    for p in &app.propuestas {
+        let n = p.agentes.len();
+        items.push(PaletteItem { label: format!("Propuesta · «{}» propone {n} agente{}", p.proponente, if n == 1 { "" } else { "s" }), detail: "propuesta".into(), message: Message::OpenPropuesta(p.id) });
     }
     let commands: [(&str, &str, Message); 28] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
@@ -2616,7 +2633,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
-        Message::TickList if !app.listing => { app.listing = true; Task::batch([load_panes(), load_limits()]) }
+        Message::TickList if !app.listing => { app.listing = true; Task::batch([load_panes(), load_limits(), propuestas_ui::cargar()]) }
         Message::TickList => Task::none(),
         Message::NewTab => {
             let (workspace, cwd) = focus_context(app);
@@ -2781,6 +2798,95 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::QuienScroll(y, alto) => {
             app.quien_scroll = (y, alto);
             Task::none()
+        }
+        Message::Propuestas(Ok(lista)) => {
+            // Si la que tiene abierta el recuadro ya no está pendiente (la decidió otro), el recuadro se cierra.
+            if app.propuesta_abierta.is_some_and(|id| !lista.iter().any(|p| p.id == id)) {
+                app.propuesta_abierta = None;
+            }
+            app.propuestas = lista;
+            Task::none()
+        }
+        Message::Propuestas(Err(_)) => Task::none(),
+        Message::OpenPropuesta(id) => {
+            app.propuesta_abierta = Some(id);
+            Task::none()
+        }
+        Message::AbrirPrimeraPropuesta => {
+            app.propuesta_abierta = app.propuestas.first().map(|p| p.id);
+            Task::none()
+        }
+        Message::DecidirAbierta(aprobar) => match app.propuesta_abierta {
+            Some(id) => propuestas_ui::decidir(id, aprobar),
+            None => Task::none(),
+        },
+        Message::ClosePropuesta => {
+            app.propuesta_abierta = None;
+            Task::none()
+        }
+        Message::DecidirPropuesta(id, aprobar) => propuestas_ui::decidir(id, aprobar),
+        Message::PropuestaDecidida(id, false, Ok(_)) => {
+            app.propuesta_abierta = None;
+            app.propuestas.retain(|p| p.id != id);
+            Task::none()
+        }
+        Message::PropuestaDecidida(id, true, Ok(valor)) => {
+            app.propuesta_abierta = None;
+            app.propuestas.retain(|p| p.id != id);
+            let info = match serde_json::from_value::<galgo_proto::PropuestaInfo>(valor) {
+                Ok(i) => i,
+                Err(e) => {
+                    app.error = Some(format!("propuesta #{id}: no llegó lo que hay que crear ({e})"));
+                    return Task::none();
+                }
+            };
+            // El proyecto nuevo nace con la carpeta del proponente; sus agentes le dan su pastilla.
+            if !app.explicit.contains_key(&info.proyecto) {
+                app.explicit.insert(info.proyecto.clone(), info.carpeta.clone());
+            }
+            let existentes: Vec<String> = names(app).into_iter().map(String::from).collect();
+            let (rows, cols) = grid_for(app.window);
+            let rutas = rutas_orquestador();
+            let papeles = propuestas_ui::papeles(&info);
+            Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || match rutas {
+                        Ok(r) => {
+                            let (paneles, _creados, fallidos) = propuestas_ui::crear_agentes(&info, &existentes, &r, rows, cols);
+                            (paneles, fallidos)
+                        }
+                        Err(e) => {
+                            let fallidos: Vec<String> = info.agentes.iter().map(|a| format!("{}: {e}", a.nombre)).collect();
+                            let _ = request(Request::ResolverPropuesta { id: info.id, creados: vec![], fallidos: fallidos.clone() });
+                            (Vec::new(), fallidos)
+                        }
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                move |(paneles, fallidos)| Message::PropuestaCreada(paneles, papeles.clone(), fallidos),
+            )
+        }
+        Message::PropuestaDecidida(id, _, Err(e)) => {
+            app.propuesta_abierta = None;
+            app.error = Some(format!("propuesta #{id}: {e}"));
+            Task::none()
+        }
+        Message::Propuestas(_) | Message::PropuestaDecidida(_, _, _) => Task::none(),
+        Message::PropuestaCreada(paneles, papeles, fallidos) => {
+            let (rows, cols) = grid_for(app.window);
+            for p in paneles {
+                app.sizes.insert(p.id, (rows, cols));
+                app.panes.push(p);
+            }
+            for (nombre, papel) in papeles {
+                app.roles.insert(nombre, papel);
+            }
+            app.layouts.sync_nombrado(&pane_nombres(app));
+            if !fallidos.is_empty() {
+                app.error = Some(format!("algunos agentes no se crearon: {}", fallidos.join("; ")));
+            }
+            load_panes()
         }
         Message::QuienPick(i) => {
             app.quien = None;
@@ -3577,6 +3683,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+            // Recuadro de una propuesta: Esc cierra sin decidir, ⌘Enter aprueba (Enter solo no); nada llega al terminal.
+            if let Some(id) = app.propuesta_abierta {
+                return match &key {
+                    Key::Named(Named::Escape) => update(app, Message::ClosePropuesta),
+                    Key::Named(Named::Enter) if modifiers.command() => update(app, Message::DecidirPropuesta(id, true)),
+                    _ => Task::none(),
+                };
+            }
             // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+J cierran; nada llega al terminal.
             if let Some(cursor) = app.quien {
                 return match &key {
@@ -4247,6 +4361,10 @@ fn view(app: &App) -> Element<'_, Message> {
         let etiqueta = format!("Papel de «{nombre}» (lo que se muestra antes del agente)");
         let panel = chrome::campo_dialogo("Renombrar", &etiqueta, papel, "Enter guarda");
         return chrome::floating(base, panel, 380.0, Message::CancelarPapel);
+    }
+    // Una propuesta de agentes: el recuadro con todo lo que se creará. Solo la persona decide desde aquí.
+    if let Some(panel) = propuestas_ui::dialogo(app) {
+        return chrome::floating(base, panel, 620.0, Message::ClosePropuesta);
     }
     match body_mode(app) {
         Body::Palette => chrome::floating(base, chrome::palette_panel(app), 600.0, Message::ClosePalette),

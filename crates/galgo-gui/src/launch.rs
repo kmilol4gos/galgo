@@ -51,7 +51,7 @@ impl Agent {
     /// Modelos que se ofrecen en el lanzador. Vacío = el que trae el agente por defecto.
     pub fn models(self) -> &'static [&'static str] {
         match self {
-            Agent::Claude => &["opus", "sonnet", "haiku"],
+            Agent::Claude => &["opus", "sonnet", "haiku", "fable"],
             Agent::Codex => &["gpt-5.6-terra", "gpt-5.5"],
             Agent::Pi | Agent::OpenCode | Agent::Shell => &[],
         }
@@ -83,7 +83,7 @@ pub fn spawn_request(name: &str, cmd: Vec<String>, cwd: &str, workspace: Option<
         cols,
         workspace,
         worktree: None,
-        orquestador: false,
+        orquestador: false, propuesta: None,
     }
 }
 
@@ -288,7 +288,7 @@ pub fn agent_request(
         cols,
         workspace,
         worktree,
-        orquestador: false,
+        orquestador: false, propuesta: None,
     }
 }
 
@@ -319,7 +319,7 @@ pub fn duo_request(
         cols,
         workspace: Some(workspace.to_string()),
         worktree: None,
-        orquestador: true,
+        orquestador: true, propuesta: None,
     })
 }
 
