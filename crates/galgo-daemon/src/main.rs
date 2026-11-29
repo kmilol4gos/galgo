@@ -5243,7 +5243,7 @@ mod propuestas_flujo_tests {
         assert_eq!(info["agentes"][0]["nombre"], "r1");
         assert_eq!(info["agentes"][0]["modelo"], "sonnet");
         r.block_on(d.handle(None, Request::ResolverPropuesta { id: 1, creados: vec!["r1".into()], fallidos: vec![] })).unwrap();
-        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("propuesta #1 aprobada: creados r1")), "{:?}", avisos_de(&d, 1));
+        assert!(avisos_de(&d, 1).iter().any(|t| t == "la persona aprobó tu propuesta: se crearon r1"), "{:?}", avisos_de(&d, 1));
     }
 
     #[test]
@@ -5255,7 +5255,7 @@ mod propuestas_flujo_tests {
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
         let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false, resumen: String::new() })).unwrap();
         assert!(info.is_null());
-        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("rechazada por la persona")), "{:?}", avisos_de(&d, 1));
+        assert!(avisos_de(&d, 1).iter().any(|t| t == "la persona rechazó tu propuesta de r1: no se creó nada"), "{:?}", avisos_de(&d, 1));
         assert!(d.state.lock().unwrap().pendientes().is_empty());
     }
 }
