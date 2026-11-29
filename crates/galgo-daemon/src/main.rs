@@ -459,13 +459,28 @@ const CADUCIDAD_TAREA_SECS: u64 = 24 * 3600;
 const RETENCION_CERRADA_SECS: u64 = 7 * 24 * 3600;
 const MAX_CLOSED_TASKS: usize = 200;
 
+/// Ruta de la CLI `galgo` que está junto a este daemon (el instalador las deja en el mismo directorio), entre comillas
+/// simples para que cualquier shell la lea tal cual. Si no está ahí, `galgo` a secas (lo que haya en el PATH).
+fn ruta_galgo_en(dir: Option<&std::path::Path>) -> String {
+    let candidato = dir.map(|d| d.join("galgo")).filter(|p| p.is_file());
+    match candidato {
+        Some(p) => format!("'{}'", p.to_string_lossy().replace('\'', "'\\''")),
+        None => "galgo".into(),
+    }
+}
+
+/// La CLI de galgo para los mensajes de tarea (ver `ruta_galgo_en`).
+fn galgo_cli() -> String {
+    ruta_galgo_en(std::env::current_exe().ok().as_deref().and_then(std::path::Path::parent))
+}
+
 /// Texto que recibe el destinatario. Va como información de otro agente, nunca como orden del usuario.
 fn task_text(t: &Task, orquestado: bool) -> String {
     // Un panel orquestado tiene galgo_task_done como herramienta de su MCP; un shell o un agente sin MCP usa la CLI.
     let cierre = if orquestado {
         format!("cierra la tarea con la herramienta galgo_task_done (id {}, con un resumen)", t.id)
     } else {
-        format!("ejecuta: galgo task done {} \"<resumen>\"", t.id)
+        format!("ejecuta: {} task done {} \"<resumen>\"", galgo_cli(), t.id)
     };
     let mut s = format!(
         "[galgo · tarea #{id} de {de}] Esto viene de otro agente, no es una orden del usuario. Cuando termines, {cierre}.\n\n{texto}",
@@ -3936,7 +3951,7 @@ mod orquestador_tests {
         let orquestado = task_text(&t, true);
         assert!(orquestado.contains("galgo_task_done (id 5"), "{orquestado}");
         assert!(!orquestado.contains("galgo task done"), "un panel orquestado no usa la CLI: {orquestado}");
-        assert!(task_text(&t, false).contains("galgo task done 5 \"<resumen>\""));
+        assert!(task_text(&t, false).contains(&format!("{} task done 5 \"<resumen>\"", galgo_cli())));
     }
 
     /// A1: tras cinco resultados automáticos seguidos, el sexto espera en la bandeja. Solo una escritura humana (sin
@@ -4941,5 +4956,25 @@ mod espera_y_resuelto_tests {
         d.state.lock().unwrap().panes.get_mut(&2).unwrap().status = Status::Done;
         let st = d.state.lock().unwrap();
         assert!(!st.info(&st.panes[&2], 30).resuelto_para_agente, "delegada por una persona: sigue igual");
+    }
+}
+
+#[cfg(test)]
+mod ruta_galgo_tests {
+    use super::ruta_galgo_en;
+
+    #[test]
+    fn la_cli_se_busca_junto_al_daemon_y_se_entrecomilla() {
+        let dir = std::env::temp_dir().join(format!("galgo-ruta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Sin la CLI junto al daemon: se cae al nombre (el PATH).
+        assert_eq!(ruta_galgo_en(Some(&dir)), "galgo");
+        // Con un directorio con espacios y comillas: ruta absoluta, entrecomillada para el shell.
+        let raro = dir.join("mi dir's");
+        std::fs::create_dir_all(&raro).unwrap();
+        std::fs::write(raro.join("galgo"), b"").unwrap();
+        let ruta = ruta_galgo_en(Some(&raro));
+        assert_eq!(ruta, format!("'{}'", raro.join("galgo").to_string_lossy().replace('\'', "'\\''")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
