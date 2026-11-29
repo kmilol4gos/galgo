@@ -331,7 +331,8 @@ echo "23. un worker terminado no deja zombis y el aviso trae el código de salid
 galgo spawn m23 -- bash --norc >/dev/null
 galgo spawn z23 --manager m23 -- bash -c "echo \$PPID > $TMP/ppid23; exit 3" >/dev/null
 sleep 1
-galgo inbox --pane m23 | grep -q "z23 \[exited\].*código 3"; check "el aviso exited trae el código 3" $?
+# Un worker sin tarea ni trabajo que sale no despierta al manager (orquestación, punto 4): no hay aviso.
+galgo inbox --pane m23 | grep -q "sin mensajes pendientes"; check "sin tarea ni trabajo, la salida no avisa al manager" $?
 DPID=$(cat "$TMP/ppid23")
 [ "$(ps -axo ppid=,stat= | awk -v d="$DPID" '$1 == d && $2 ~ /Z/' | wc -l | tr -d ' ')" = "0" ]; check "ningún zombi del daemon" $?
 
