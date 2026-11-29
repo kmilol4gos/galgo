@@ -1,38 +1,76 @@
-# Modo orquestador: delegación entre agentes
+# Modo orquestador
 
-galgo es el cartero: los agentes no se hablan directo. Aprobado por el usuario con este ejemplo: Claude (manager) delega «crea POST /api/coupons/validate» a GPT/Codex; GPT la recibe solo, puede preguntar de vuelta, entrega un resumen y Claude lo recibe sin que nadie copie nada. Igual entre dos Claude (programa / revisa).
+Un agente de Claude puede trabajar dentro de un proyecto de galgo: delegar tareas a otros agentes del mismo proyecto,
+recibir sus resultados y proponer agentes nuevos. Galgo no cambia la configuración de Claude del usuario: los
+argumentos de arranque (servidor MCP, instrucciones de rol y el hook de arranque) van por la línea de órdenes.
 
-## Corte 1 (ahora): delegar y recibir el resultado
-- **Tarea**: id, de, para, texto, contexto, estado (pendiente, entregada, en_curso, bloqueada, lista, fallida), resumen; persistida en el daemon.
-- **Herramientas** (MCP y CLI equivalentes): `galgo_delegate(to, task, context)`, `galgo_task_done(id, summary, ok)`, `galgo_tasks()`. El remitente es siempre `GALGO_PANE` (no se puede suplantar desde los argumentos).
-- **Entrega**: solo cuando el destinatario es un agente con hooks y está idle. Se pega con bracketed paste y se envía. NUNCA si está bloqueado, trabajando, en un diálogo (p. ej. confianza de carpeta) o si no ha emitido ningún hook. La cabecera del mensaje dice de quién viene y que es información de otro agente, no una orden del usuario. Texto sin caracteres de control ni invisibles.
-- **Resultado**: vuelve al remitente por el mismo camino (acuse de recibo existente). Si el worker usa worktree, incluye la lista de archivos cambiados.
-- **Conexión automática sin tocar la config del usuario**: al lanzar el agente desde galgo en modo orquestador, pasar el servidor MCP y las instrucciones de rol por argumentos de arranque. Verificar con `claude --help` y `codex --help` qué admite cada uno (no asumir). El MCP necesita GALGO_PANE y GALGO_SOCKET explícitos.
-- **Hooks**: la entrega depende de saber que el destinatario está idle. Claude ya tiene hooks instalados. Para Codex, investigar si se pueden pasar por argumentos; si solo se puede editando su config, NO hacerlo: informar para pedir permiso al usuario.
-- **Frenos**: profundidad máxima de delegación 3, máximo de tareas abiertas por par y por workspace; error claro al superarlos. Sin flags que salten permisos de los agentes.
+## Cómo nace un agente orquestado
 
-## Equipo desde la GUI (paleta: «Equipo: jefe + worker»)
-- Abre una pestaña nueva con un split, como cualquier otra: `jefe` (rol manager) a la izquierda y `worker` a la derecha, ambos `claude` en modo orquestador, en la carpeta del panel enfocado (o el HOME). Sin grupo propio: la pestaña va en el grupo que se ve. No toca la pestaña actual; el foco queda en el jefe.
-- Los argumentos de arranque (MCP, rol, hook de `SessionStart`) se construyen con la misma función que la CLI (`galgo_proto::orquestacion::argv`), sin copia. El modelo es el predeterminado de Claude.
-- Workspace explícito por equipo (`equipo`, `equipo-2`…): delegan entre sí en cualquier carpeta, también fuera de git y en el HOME. Dos equipos en la misma carpeta no se mezclan ni chocan de nombres (`jefe-2`, `worker-2`).
-- La pestaña se llama «jefe + worker · <carpeta>»; la cabecera de cada panel, «jefe · <título> · <carpeta>» (o «worker · …»). Los roles se guardan con las preferencias, así que el equipo sigue etiquetado tras cerrar y abrir la GUI (mientras el daemon siga vivo).
-- El workspace del daemon del equipo (`equipo`, `equipo-2`…) es interno: solo define el alcance de la delegación.
-- **Un solo canal de resultado**: en orquestación el resultado de una tarea llega por la tarea (`galgo_task_done`). El turno de un worker que tuvo una tarea (y la cerró) no manda al manager la nota «terminó» con el texto final del turno. Si el turno acaba con la tarea abierta, el manager se entera una vez por tarea («sin cerrar la tarea #N»). Un fallo, un bloqueo o una salida del worker sí avisan siempre.
-- `galgo tasks` de un manager orquestado confirma el resultado de las tareas terminadas que le muestra: no se le vuelve a pegar. Una lectura de una persona no confirma.
-- Si `claude` no está en el PATH del daemon, la GUI lo dice y no lanza nada. Si el worker no arranca, el jefe ya lanzado se quita: no queda medio equipo.
-- Una línea de ayuda temporal: «Escribe la tarea en el jefe; él la delega al worker».
-- Los diálogos de confianza y permisos los responde siempre la persona: el equipo no envía ningún prompt al arrancar.
-- Limitación: si el daemon se reinicia, un agente del equipo que falte vuelve como shell (la relación de rol no se restaura).
+- **«+ Agregar → Claude»** dentro de un proyecto: Claude arranca en modo orquestador con rol libre, dentro de un shell.
+  Al salir de Claude queda el shell, y el panel vuelve a ser normal (ya no recibe tareas ni tiene restricciones).
+- **«Equipo: jefe + worker»** dentro de un proyecto: jefe y worker nacen en el proyecto, con sus nombres libres.
+- **Propuesta aprobada**: ver abajo.
 
-## Entrega y frenos (revisión 22)
-- **Resultados**: un manager orquestado (o con `--inject`) recibe sus resultados por la misma compuerta que las tareas, en una sola entrega pegada con Enter. Tras escribirse quedan confirmados y no se repiten. El pegado dice de qué agente viene y que no es una orden del usuario.
-- **Sin hooks no se escribe nada**: `--inject` exige que el panel tenga hooks de agente, esté libre y con el prompt visible. Un shell o un agente sin hooks no recibe sus resultados por terminal; quedan en `galgo inbox`.
-- **Freno de turnos automáticos**: tras 5 resultados automáticos seguidos, los siguientes esperan en la bandeja (se ven con `galgo inbox` y `galgo tasks` avisa). Solo una escritura humana (la GUI o la terminal, sin panel detrás) reanuda. Lo que manda otro panel no cuenta.
-- **Confirmación**: un panel orquestado que lee su propio inbox (`galgo_inbox`) confirma lo que lee; no se vuelve a pegar. Una persona o el otro panel que consulta no confirma.
-- **Enter diferido**: `galgo send` a un agente escribe el texto y, 150 ms después, el Enter, solo si el agente sigue libre (no bloqueado, cursor visible, mismo proceso en primer plano). Si no, el Enter no se manda y `galgo send` lo dice.
+Un `claude` escrito a mano en una terminal no es orquestado.
 
-## Corte 2
-`galgo_ask`/respuesta entre iguales, línea de tiempo lateral (Cmd+Shift+O) con pausar/intervenir, preset «Claude dirige, GPT programa».
+## Herramientas del MCP
 
-## Corte 3
-Revisión en bucle con tope de vueltas, derivar según cuota, coste por workspace.
+Un agente orquestado ve: `galgo_delegate`, `galgo_tasks`, `galgo_task_done`, `galgo_inbox`, `galgo_equipo` y
+`galgo_proponer`.
+
+- `galgo_equipo`: los otros agentes de **su** proyecto, con nombre y estado. Así sabe a quién delegar por nombre.
+  Un agente de otro proyecto no sale, y delegarle da el error de proyecto.
+- `galgo_delegate`: solo dentro del propio proyecto. Si el destino no envía avisos de estado (sin hooks), la respuesta
+  lo dice: la tarea no se le entregará sola.
+
+## Propuestas de agentes
+
+Un agente puede **proponer** crear agentes (y, si hace falta, un proyecto). Solo la persona lo aprueba o rechaza.
+
+```
+galgo_proponer({
+  proyecto?: "nombre",          // si falta, el del que propone
+  agentes: [{ nombre, papel, instrucciones?, modelo? }]
+})
+```
+
+- Responde al momento «pendiente de aprobación». El resultado (creados, fallidos o rechazada) llega al proponente como
+  mensaje, igual que el resultado de una tarea.
+- **Quién puede proponer**: solo un agente de Claude que no fue creado por una propuesta. Una pendiente por agente.
+- **Qué se valida** (todo, antes de guardar la propuesta):
+  - nombres válidos (letras, cifras, `-` y `_`, hasta 32), sin repetir y sin chocar con un panel vivo;
+  - modelo de lista cerrada: `opus`, `sonnet`, `haiku` o `fable`;
+  - papel de una línea, hasta 40 caracteres;
+  - instrucciones hasta 2000 caracteres, sin caracteres de control ni invisibles (direccionales, de ancho cero);
+  - cupo de **6 agentes por proyecto**, contando los que ya existen;
+  - carpeta = la del proponente (no se elige);
+  - ningún campo libre: un argumento extra (flags, permisos) se rechaza.
+- Si el proyecto propuesto no es el del proponente, la respuesta avisa: no podrá delegarles, porque la delegación es
+  dentro de su propio proyecto.
+
+### Aprobación (la persona)
+
+- Un aviso discreto en la barra (««claude» propone N agentes»). No roba el foco ni abre nada.
+- Al abrirlo (clic o paleta), el recuadro muestra todo lo que se va a crear: proyecto, carpeta, cada agente con su modelo,
+  su papel y sus instrucciones completas (desplazables).
+- **Aprobar**: botón o ⌘Enter. **Rechazar**: botón. **Esc** cierra sin decidir. Enter solo no aprueba.
+- Mientras el recuadro está abierto, nada se escribe en la terminal.
+- Solo decide una petición sin panel detrás (la GUI o una terminal fuera de galgo). Un panel no puede aprobar, rechazar,
+  resolver ni crear agentes de una propuesta: el daemon lo rechaza.
+
+Al aprobar, cada agente arranca como Claude en modo orquestador, dentro del proyecto (su pastilla aparece aunque el
+proyecto sea nuevo), con su papel en la fila. Sus instrucciones van junto a las de rol, marcadas como pedidas por un
+agente y aprobadas por la persona. Si algo falla a medias, se dice: qué se creó y qué no, con el motivo. Lo que se creó
+se queda; nada se deshace en silencio.
+
+### Limitaciones
+
+- Las propuestas **no sobreviven un reinicio del daemon**: una propuesta pendiente se pierde si se reinicia, y el
+  proponente no recibe aviso en ese caso.
+- Los agentes aprobados se crean como los de «+ Agregar»: el shell del usuario y el `claude` del PATH.
+
+## Modo de pruebas
+
+`scripts/pruebas-ux.sh`, escenario 7: un `claude` de mentira (un shell que ejecuta lo que le llega), propuestas que salen
+del `galgo-mcp` real desde la shell de cada panel, y la GUI con el guion: `propuesta` abre la primera pendiente,
+`tecla cmd+enter` la aprueba, `rechazar` la rechaza.

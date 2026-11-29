@@ -135,4 +135,31 @@ nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
 abrir "esperar 24" "tecla cmd+shift+j" "esperar 400"
 foto 20-quien-vacia 12; cerrar
 "$G" stop >/dev/null 2>&1
+echo "7. propuestas de agentes: aviso, recuadro, aprobada, rechazada, ventana estrecha"
+# Un «claude» de mentira en el PATH (un shell que ejecuta lo que le llega, sin usar sus argumentos): aprobar crea agentes
+# que no tocan el claude del usuario, y los mensajes de cada panel se pueden mandar con galgo send. Las
+# propuestas salen del MCP real (galgo-mcp) desde la shell de cada panel, así que las valida el daemon de verdad.
+nuevo; mkdir -p "$T/bin"; printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
+export PATH="$T/bin:$PATH"
+MCP="$ROOT/target/release/galgo-mcp"
+"$G" spawn jefe --workspace plataforma --cwd "$CARPETA" -- "$T/bin/claude" >/dev/null
+"$G" spawn otro --workspace plataforma --cwd "$CARPETA" -- "$T/bin/claude" >/dev/null
+/bin/sleep 3
+propone() { # panel, json de los argumentos
+  "$G" send "$1" "printf '%s\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}' '{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"galgo_proponer\",\"arguments\":$2}}' | GALGO_PANE=$1 \"$MCP\"" >/dev/null
+  /bin/sleep 2
+}
+propone jefe '{"agentes":[{"nombre":"revisor-1","papel":"revisa los tests","modelo":"haiku","instrucciones":"## Revisa\n- corre los tests de la GUI\n- no toques main\n- resume lo que encuentres en dos líneas"},{"nombre":"tester-2","papel":"prueba la vista","modelo":"sonnet"}]}'
+propone otro '{"proyecto":"optica","agentes":[{"nombre":"docs-3","papel":"escribe la documentación"}]}'
+abrir "esperar 24" "esperar 8"
+foto 22-aviso-propuesta 6; cerrar_ventana
+abrir "esperar 24" "propuesta" "esperar 16"
+foto 23-recuadro-propuesta 8; cerrar_ventana
+abrir "esperar 24" "propuesta" "tecla cmd+enter" "esperar 200"
+foto 24-propuesta-aprobada 20; cerrar_ventana
+abrir "esperar 24" "propuesta" "rechazar" "esperar 200"
+foto 25-propuesta-rechazada 10; cerrar_ventana
+propone jefe '{"agentes":[{"nombre":"docs-4","papel":"documenta el modo orquestador","instrucciones":"Primer párrafo con contexto largo para que se vea el desplazamiento.\n\nSegundo párrafo con más detalles sobre lo que hay que documentar y cómo.\n\nTercer párrafo: no toques el código, solo la documentación del modo orquestador en docs/."}]}'
+abrir "esperar 24" "ventana 700 480" "propuesta" "esperar 16"
+foto 26-recuadro-estrecho 8; cerrar
 echo "capturas en $SALIDA: hay que mirarlas una a una"
