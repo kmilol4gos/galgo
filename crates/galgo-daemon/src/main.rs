@@ -2129,6 +2129,8 @@ impl Daemon {
                     p.reported = true;
                     p.touched_since_report = false;
                     p.last_summary = Some(summary.clone());
+                    // El resumen del resultado es el texto de la fila mientras el panel siga en ese estado.
+                    p.texto_hook = Some((p.status, summary.clone()));
                     let manager = p.manager;
                     if let Some(m) = manager {
                         st.push(m, id, kind, summary);
@@ -4762,5 +4764,29 @@ mod espera_entrega_tests {
         d.try_inject(2);
         let escrito = bytes_recibidos(&w_rx);
         assert!(escrito.contains("tarea #2"), "el resultado llega al worker libre: {escrito:?}");
+    }
+}
+
+#[cfg(test)]
+mod done_texto_tests {
+    use super::tests_fantasmas::{daemon_con, fantasma};
+    use super::*;
+
+    /// `galgo done` con un resumen multilínea deja ese texto como el de la fila (la GUI muestra solo su primera línea).
+    #[test]
+    fn galgo_done_deja_su_resumen_como_texto_del_panel() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut p = fantasma(1, "p", None);
+        p.ghost = false;
+        p.exited = false;
+        p.status = Status::Working;
+        st.panes.insert(1, p);
+        let d = daemon_con(st);
+        let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        r.block_on(d.handle(Some(1), Request::Done { pane: "1".into(), summary: "**Catálogo listo**\n\n- tallas".into(), failed: false })).unwrap();
+        let st = d.state.lock().unwrap();
+        let info = st.info(&st.panes[&1], 30);
+        assert_eq!(info.status, Status::Done);
+        assert_eq!(info.texto.as_deref(), Some("**Catálogo listo**\n\n- tallas"));
     }
 }

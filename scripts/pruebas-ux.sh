@@ -113,13 +113,23 @@ hook "$L" '{"hook_event_name":"UserPromptSubmit","prompt":"catálogo"}'
 # Con la ventana abierta: Enter sobre el primer agente (plataforma) deja sin seleccionar a planificador; luego planificador
 # termina su turno (queda «terminó» sin ver) y la vista se vuelve a abrir. ↓↓ + Enter lo llevan a optica: la píldora cambia.
 abrir "esperar 24" "tecla cmd+shift+j" "tecla enter" "esperar 40" "tecla cmd+shift+j" "esperar 16" "tecla down" "tecla down" "esperar 8" "tecla enter" "esperar 400"
-/bin/sleep 8; "$G" send "$L" "\"$G\" done --summary 'terminó el catálogo de tallas; falta revisarlo'" >/dev/null
+# Resumen largo y multilínea con markdown: la fila debe mostrar solo su primera línea, sin marcas.
+printf '%s\n' '**Catálogo listo**' '' '- tallas 36 a 46' '- `falta` revisar los precios' 'detalle que no se ve' > "$T/resumen.md"
+/bin/sleep 8; "$G" send "$L" "\"$G\" done --summary \"\$(cat $T/resumen.md)\"" >/dev/null
 foto 16-quien-me-necesita 12; foto 17-quien-enter-otro-proyecto 12; cerrar_ventana
 # Barra estrecha con píldoras y sin la vista; luego la vista estrecha.
 abrir "esperar 24" "ventana 700 480" "esperar 400"
 foto 18-barra-estrecha-pildoras 10; cerrar_ventana
 abrir "esperar 24" "ventana 700 480" "tecla cmd+shift+j" "esperar 400"
 foto 19-quien-estrecha 12; cerrar_ventana
+# Muchos agentes: 16 más en TRABAJANDO (22 filas). La selección baja con el teclado y debe quedar siempre a la vista.
+for i in $(seq 1 16); do "$G" spawn "extra-$i" --cwd "$CARPETA" -- "$T/bin/claude" -f +m >/dev/null; done
+/bin/sleep 3
+for i in $(seq 1 16); do hook "extra-$i" '{"hook_event_name":"UserPromptSubmit","prompt":"tarea '$i'"}'; done
+/bin/sleep 2
+KEYS=(); for i in $(seq 1 15); do KEYS+=("tecla down"); done
+abrir "esperar 24" "tecla cmd+shift+j" "esperar 20" "${KEYS[@]}" "esperar 400"
+foto 21-quien-muchos-agentes 14; cerrar_ventana
 nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
 abrir "esperar 24" "tecla cmd+shift+j" "esperar 400"
 foto 20-quien-vacia 12; cerrar
