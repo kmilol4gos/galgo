@@ -261,7 +261,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
         None => {
             // Nombre largo: se corta con «…» y el nombre entero sale al pasar el puntero.
             let corto = crate::sidebar::recortar(&visible, 18);
-            let texto = text(corto.clone()).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
+            let texto = text(corto.clone()).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None);
             let con_nombre: Element<'_, Message> = if corto != visible {
                 iced::widget::tooltip(texto, container(text(visible.clone()).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
             } else {
@@ -314,7 +314,7 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
     let n = tab.root.ids().len();
     // Un shell normal es solo su nombre. Un agente real (lanzado por galgo o con hooks) suma su estado y, si
     // espera algo de ti, un contador de pendientes.
-    let mut label = row![text(name.clone()).size(theme::BODY_SIZE)].spacing(7).align_y(Alignment::Center);
+    let mut label = row![text(name.clone()).size(theme::BODY_SIZE).wrapping(iced::widget::text::Wrapping::None)].spacing(7).align_y(Alignment::Center);
     if let Some(p) = pane.filter(|p| p.agent) {
         label = label.push(dot(theme::status_color(p.status), 6.0));
         let pendientes = p.unacked + usize::from(p.status == Status::Blocked);
@@ -385,14 +385,29 @@ pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> El
     stack(vec![base, container(caja).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).padding(iced::Padding { top: 56.0, ..Default::default() }).into()]).into()
 }
 
-pub fn tabs_bar(app: &App) -> Element<'_, Message> {
-    // Una sola fila (terminal primero): sin miga; el hueco de los semáforos de macOS arrastra la ventana.
-    let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow)].spacing(4).align_y(Alignment::Center).height(TABS_H - 1.0);
-    // P0: salen TODAS las pestañas de todos los workspaces. Solo se agrupan (píldora) los workspaces que el usuario
-    // creó con nombre; los deducidos por git (nexo/main…) son pestañas sueltas en la misma fila.
-    // Todas las pestañas, en el orden en que se crearon, sin importar el workspace. Un workspace con nombre se agrupa
-    // en su píldora (en la posición de su primera pestaña); el resto son pestañas sueltas.
+/// Anchura estimada de un carácter de la barra (px). Alta a propósito: la estimación nunca deja que algo se pase.
+const ANCHO_CHAR: f32 = 8.0;
+/// Separación entre pestañas y anchura de cada marca «‹ N» / «N ›» de lo oculto.
+const SEP_PESTANA: f32 = 4.0;
+const MARCA_OCULTAS: f32 = 40.0;
+
+/// Una pestaña o pastilla de la barra, con su anchura estimada. `activa` es la que tiene el foco: esa siempre se ve.
+struct Item<'a> {
+    el: Element<'a, Message>,
+    ancho: f32,
+    activa: bool,
+}
+
+/// Anchura estimada de una pestaña suelta: su nombre más el icono, el contador y la ×.
+fn ancho_pestana(app: &App, tab: &layout::Tab) -> f32 {
+    let nombre = app.panes.iter().find(|p| p.id == tab.focus).map_or(1, |p| etiqueta_pestana(p, app.roles.get(&p.name).map(String::as_str)).chars().count());
+    70.0 + ANCHO_CHAR * nombre.min(40) as f32
+}
+
+/// Todas las pestañas y pastillas, en el orden de la barra (sin encajar).
+fn items_de_pestanas(app: &App) -> Vec<Item<'_>> {
     let focus = focus_key(app);
+    let mut items = Vec::new();
     let mut agrupados: Vec<&str> = Vec::new();
     for (key, i) in app.layouts.en_orden() {
         let tab = &app.layouts.by_key[key].tabs[i];
@@ -402,20 +417,75 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
                 continue;
             }
             agrupados.push(key.as_str());
-            let ws = &app.layouts.by_key[key];
-            let pestanas: Vec<Element<'_, Message>> = ws
-                .tabs
-                .iter()
-                .enumerate()
-                .map(|(j, t)| boton_pestana(app, key, j, t, focus.as_deref() == Some(key.as_str()) && j == ws.active))
-                .collect();
-            bar = bar.push(group_pill(app, key.clone(), pestanas));
+            // La pastilla solo muestra marca y nombre: la anchura es la de su nombre (cortado a 18).
+            let visible = app.alias.get(key).cloned().unwrap_or_else(|| key.clone());
+            let ancho = 90.0 + ANCHO_CHAR * visible.chars().count().min(18) as f32;
+            items.push(Item { el: group_pill(app, key.clone(), Vec::new()), ancho, activa: focus.as_deref() == Some(key.as_str()) });
         } else {
             // Clic derecho sobre la pestaña: su menú contextual (renombrar, mover a un proyecto, cerrar).
-            bar = bar.push(mouse_area(boton_pestana(app, key, i, tab, active)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(tab.focus))));
+            let el = mouse_area(boton_pestana(app, key, i, tab, active)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(tab.focus))).into();
+            items.push(Item { el, ancho: ancho_pestana(app, tab), activa: active });
         }
     }
+    items
+}
+
+/// Qué pestañas caben en `ancho`: la activa y sus vecinas, alternando izquierda y derecha. Devuelve el rango visible
+/// (`inicio..fin`) o `None` si todas caben. La anchura es la estimada; con el recorte de la barra no se rompe nada.
+pub fn ventana_visible(anchos: &[f32], activa: usize, ancho: f32) -> Option<(usize, usize)> {
+    let total: f32 = anchos.iter().map(|a| a + SEP_PESTANA).sum();
+    if total <= ancho || anchos.is_empty() {
+        return None;
+    }
+    let (mut l, mut r) = (activa, activa);
+    let mut usado = anchos[activa] + SEP_PESTANA + 2.0 * MARCA_OCULTAS;
+    loop {
+        let mut avanza = false;
+        if l > 0 && usado + anchos[l - 1] + SEP_PESTANA <= ancho {
+            l -= 1;
+            usado += anchos[l] + SEP_PESTANA;
+            avanza = true;
+        }
+        if r + 1 < anchos.len() && usado + anchos[r + 1] + SEP_PESTANA <= ancho {
+            r += 1;
+            usado += anchos[r] + SEP_PESTANA;
+            avanza = true;
+        }
+        if !avanza {
+            return Some((l, r + 1));
+        }
+    }
+}
+
+/// Las pestañas que caben en `ancho`, sin partir ninguna línea. Lo que no cabe se cuenta a los lados.
+fn encajar(items: Vec<Item<'_>>, ancho: f32) -> Element<'_, Message> {
+    let anchos: Vec<f32> = items.iter().map(|i| i.ancho).collect();
+    let activa = items.iter().position(|i| i.activa).unwrap_or(0);
+    let (inicio, fin) = ventana_visible(&anchos, activa, ancho).unwrap_or((0, items.len()));
+    let mut fila = row![].spacing(SEP_PESTANA as u16).align_y(Alignment::Center);
+    if inicio > 0 {
+        fila = fila.push(text(format!("‹ {inicio}")).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+    }
+    for it in items.into_iter().enumerate().filter(|(i, _)| (inicio..fin).contains(i)).map(|(_, it)| it) {
+        fila = fila.push(it.el);
+    }
+    if fin < anchos.len() {
+        fila = fila.push(text(format!("{} ›", anchos.len() - fin)).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+    }
+    container(fila).width(Length::Fill).clip(true).into()
+}
+
+pub fn tabs_bar(app: &App) -> Element<'_, Message> {
+    // Las pestañas ocupan lo que sobra y se encajan con su anchura real (responsive). Los controles de la derecha
+    // van fuera de ese hueco: siempre se ven enteros.
+    let pestanas = mouse_area(iced::widget::responsive(move |size| encajar(items_de_pestanas(app), size.width)))
+        .on_press(Message::DragWindow);
+    let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), pestanas]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .height(TABS_H - 1.0);
     // Con un solo panel no hay cabecera en el marco: sus acciones de split van aquí, en la barra superior.
+    let focus = focus_key(app);
     let un_panel = focus.as_ref().and_then(|k| app.layouts.active_tab(k)).is_some_and(|t| matches!(t.root, layout::Node::Leaf(_)));
     // En un proyecto se ve un panel cada vez: dividir no mostraría nada.
     if un_panel && crate::proyecto::activa(app).is_none() {
@@ -428,7 +498,6 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
         .push(proyecto_control(app))
         // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
         .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })
-        .push(mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow))
         .push(icon_button(text("⌘").size(14).color(MUTED).into(), "Paleta de comandos  ⌘⇧P", Message::OpenPalette))
         .push(Space::with_width(8));
     column![container(bar).width(Length::Fill).style(theme::surface(SIDEBAR)), theme::rule(false)].into()
@@ -1152,4 +1221,36 @@ pub fn team_confirm_panel(app: &App) -> Element<'_, Message> {
         .padding([10, 16]),
     ]
     .into()
+}
+
+#[cfg(test)]
+mod barra_tests {
+    use super::ventana_visible;
+
+    #[test]
+    fn si_todo_cabe_no_se_oculta_nada() {
+        assert_eq!(ventana_visible(&[100.0, 100.0], 0, 500.0), None);
+    }
+
+    #[test]
+    fn la_activa_siempre_queda_dentro_y_lo_visible_cabe() {
+        let anchos = [120.0, 120.0, 120.0, 120.0, 120.0, 120.0];
+        for act in 0..anchos.len() {
+            let (l, r) = ventana_visible(&anchos, act, 480.0).expect("no caben todas");
+            assert!(l <= act && act < r, "la activa {act} fuera de {l}..{r}");
+            let usado: f32 = anchos[l..r].iter().map(|a| a + 4.0).sum::<f32>() + if l > 0 { 40.0 } else { 0.0 } + if r < anchos.len() { 40.0 } else { 0.0 };
+            assert!(usado <= 480.0 + 1e-3, "lo visible ocupa {usado} > 480");
+        }
+    }
+
+    #[test]
+    fn alterna_izquierda_y_derecha_alrededor_de_la_activa() {
+        let anchos = [100.0; 9];
+        assert_eq!(ventana_visible(&anchos, 4, 400.0), Some((3, 6)), "la activa en medio: vecinas a ambos lados");
+    }
+
+    #[test]
+    fn una_activa_mas_ancha_que_la_barra_sigue_visible_sola() {
+        assert_eq!(ventana_visible(&[900.0, 100.0], 0, 300.0), Some((0, 1)));
+    }
 }

@@ -81,37 +81,46 @@ abrir "esperar 24" "agregar" "elegir 0" "esperar 400"
 foto 14-dos-terminales 16; cerrar_ventana
 abrir "esperar 24" "ventana 700 480" "esperar 400"
 foto 15-ventana-estrecha 12; cerrar
-echo "6. quién me necesita: dos proyectos, un agente en cada estado, ventana estrecha, Enter y vacía"
-# Agentes simulados: cada hook se manda desde la shell de su panel (`galgo hook claude`, que lee el JSON por stdin).
-# «sindatos» es un programa llamado claude que no manda hooks: va a «sin datos». planificador tiene a decide por manager: su
-# turno terminado queda «terminó» y sin leer (solo si el cambio ocurre con la ventana abierta).
-# Agente simulado: una copia de zsh llamada claude (firmada de nuevo: una copia sin firma la mata macOS). Con -f +m no
-# tiene control de trabajos, así el hook corre en el grupo del agente, como con claude real.
-nuevo; mkdir -p "$T/bin" "$T/sin"; cp /bin/zsh "$T/bin/claude" && codesign -f -s - "$T/bin/claude" 2>/dev/null
+echo "6. quién me necesita: dos proyectos (píldoras), agentes en cada estado, Enter a otro proyecto, ventana estrecha y vacía"
+# Los proyectos con nombre se crean en la GUI (⌘⇧N) y sus paneles se crean dentro con «+ Agregar»: así la GUI los pone en
+# su proyecto. Luego cada terminal se convierte en un agente simulado (exec de una copia de zsh llamada claude; sus hooks
+# salen de su propia shell). Las preferencias (gui-prefs.json) están junto al socket aislado.
+nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
+mkdir -p "$T/bin" "$T/sin"; cp /bin/zsh "$T/bin/claude" && codesign -f -s - "$T/bin/claude" 2>/dev/null
 printf '#!/bin/sh\nexec sleep 3600\n' > "$T/sin/claude"; chmod +x "$T/sin/claude"
-# nocorrect: la shell del usuario corrige argumentos («claude» → «.claude») y pediría confirmación.
+abrir "esperar 24" "tecla cmd+shift+n" "texto plataforma" "tecla enter" "esperar 30" \
+  "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" \
+  "tecla cmd+shift+n" "texto optica" "tecla enter" "esperar 30" \
+  "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "esperar 8"
+/bin/sleep 56; cerrar_ventana
+# Paneles por proyecto (el primero de cada uno queda como shell normal).
+ids() { "$G" ls --json | python3 -c 'import json,sys; ws=sys.argv[1]; print(" ".join(str(p["id"]) for p in sorted(json.load(sys.stdin), key=lambda p: p["id"]) if p.get("workspace")==ws))' "$1"; }
+PL=($(ids plataforma)); OP=($(ids optica))
+[ "${#PL[@]}" -ge 4 ] && [ "${#OP[@]}" -ge 4 ] || { echo "  no hay 4 paneles por proyecto: ${PL[*]} / ${OP[*]}"; cerrar; exit 1; }
+D=${PL[1]}; T1=${PL[2]}; S=${PL[3]}; P=${OP[1]}; R=${OP[2]}; L=${OP[3]}
 hook() { "$G" send "$1" "printf '%s' '$2' | nocorrect \"$G\" hook claude" >/dev/null; }
-"$G" spawn decide --workspace plataforma --cwd "$CARPETA" -- "$T/bin/claude" -f +m >/dev/null
-"$G" spawn tester --workspace plataforma --cwd "$CARPETA" -- "$T/bin/claude" -f +m >/dev/null
-"$G" spawn programador --workspace optica --cwd "$CARPETA" -- "$T/bin/claude" -f +m >/dev/null
-"$G" spawn revisor --workspace optica --cwd "$CARPETA" -- "$T/bin/claude" -f +m >/dev/null
-"$G" spawn planificador --workspace optica --manager decide --cwd "$CARPETA" -- "$T/bin/claude" -f +m >/dev/null
-"$G" spawn sindatos --workspace plataforma --cwd "$CARPETA" -- "$T/sin/claude" >/dev/null
+exec_en() { "$G" send "$1" "exec \"$T/bin/claude\" -f +m" >/dev/null; }
+exec_en "$D"; exec_en "$T1"; "$G" send "$S" "exec \"$T/sin/claude\"" >/dev/null
+exec_en "$P"; exec_en "$R"; exec_en "$L"
 /bin/sleep 3
-hook decide '{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"¿borro la columna legacy?"}'
-hook tester '{"hook_event_name":"StopFailure","error":"falló el test de redondeo"}'
-hook programador '{"hook_event_name":"UserPromptSubmit","prompt":"importa recetas"}'
-hook revisor '{"hook_event_name":"UserPromptSubmit","prompt":"revisa"}'
-hook revisor '{"hook_event_name":"Notification","notification_type":"idle_prompt"}'
-hook planificador '{"hook_event_name":"UserPromptSubmit","prompt":"catálogo"}'
+hook "$D" '{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"¿borro la columna legacy?"}'
+hook "$T1" '{"hook_event_name":"StopFailure","error":"falló el test de redondeo"}'
+hook "$P" '{"hook_event_name":"UserPromptSubmit","prompt":"importa recetas"}'
+hook "$R" '{"hook_event_name":"UserPromptSubmit","prompt":"revisa"}'
+hook "$R" '{"hook_event_name":"Notification","notification_type":"idle_prompt"}'
+hook "$L" '{"hook_event_name":"UserPromptSubmit","prompt":"catálogo"}'
 /bin/sleep 3
-# Con la ventana abierta: planificador termina su turno (queda sin ver) y se abre la vista. ↓↓ y Enter van a planificador.
-abrir "esperar 24" "tecla cmd+shift+j" "esperar 40" "tecla down" "tecla down" "esperar 8" "tecla enter" "esperar 400"
-/bin/sleep 8; hook planificador '{"hook_event_name":"Stop","last_assistant_message":"terminó el catálogo de tallas; falta revisarlo"}'
-foto 16-quien-me-necesita 6; foto 17-quien-enter 12; cerrar_ventana
+# Con la ventana abierta: Enter sobre el primer agente (plataforma) deja sin seleccionar a planificador; luego planificador
+# termina su turno (queda «terminó» sin ver) y la vista se vuelve a abrir. ↓↓ + Enter lo llevan a optica: la píldora cambia.
+abrir "esperar 24" "tecla cmd+shift+j" "tecla enter" "esperar 40" "tecla cmd+shift+j" "esperar 16" "tecla down" "tecla down" "esperar 8" "tecla enter" "esperar 400"
+/bin/sleep 8; "$G" send "$L" "\"$G\" done --summary 'terminó el catálogo de tallas; falta revisarlo'" >/dev/null
+foto 16-quien-me-necesita 12; foto 17-quien-enter-otro-proyecto 12; cerrar_ventana
+# Barra estrecha con píldoras y sin la vista; luego la vista estrecha.
+abrir "esperar 24" "ventana 700 480" "esperar 400"
+foto 18-barra-estrecha-pildoras 10; cerrar_ventana
 abrir "esperar 24" "ventana 700 480" "tecla cmd+shift+j" "esperar 400"
-foto 18-quien-estrecha 12; cerrar
+foto 19-quien-estrecha 12; cerrar_ventana
 nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
 abrir "esperar 24" "tecla cmd+shift+j" "esperar 400"
-foto 19-quien-vacia 12; cerrar
+foto 20-quien-vacia 12; cerrar
 echo "capturas en $SALIDA: hay que mirarlas una a una"
