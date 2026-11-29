@@ -25,7 +25,8 @@ swiftc -o "$SALIDA/ventana" "$SALIDA/ventana.swift" || exit 1
 T=""; P=""
 # Carpeta ya confiada para claude (el escenario 4 no debe encontrar diálogos de confianza).
 DEMO_CLAUDE="${GALGO_DEMO_CLAUDE:-$CARPETA}"
-nuevo() { # arranca un daemon aislado
+nuevo() { # arranca un daemon aislado (y detiene el del escenario anterior, para no dejar ninguno vivo)
+  [ -n "$T" ] && "$G" stop >/dev/null 2>&1
   T=$(mktemp -d); export GALGO_SOCKET="$T/g.sock"
 }
 abrir() { # guion (líneas)
@@ -133,4 +134,5 @@ foto 21-quien-muchos-agentes 14; cerrar_ventana
 nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
 abrir "esperar 24" "tecla cmd+shift+j" "esperar 400"
 foto 20-quien-vacia 12; cerrar
+"$G" stop >/dev/null 2>&1
 echo "capturas en $SALIDA: hay que mirarlas una a una"
