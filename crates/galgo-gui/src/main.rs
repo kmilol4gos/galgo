@@ -988,8 +988,9 @@ struct DuoPlan {
 }
 
 /// Plan de un equipo nuevo: un workspace y dos nombres que no chocan con los que ya existen. Puro.
-fn plan_equipo(nombres: &[&str], workspaces: &[&str], root: &str, (rows, cols): (u16, u16), rutas: (&str, &str, &str)) -> DuoPlan {
-    let key = launch::free_name("equipo", workspaces);
+fn plan_equipo(nombres: &[&str], workspaces: &[&str], root: &str, (rows, cols): (u16, u16), rutas: (&str, &str, &str), proyecto: Option<&str>) -> DuoPlan {
+    // Dentro de un proyecto, el equipo vive en él (su fila); sin proyecto, en un workspace nuevo «equipo».
+    let key = proyecto.map(str::to_string).unwrap_or_else(|| launch::free_name("equipo", workspaces));
     let jefe = launch::free_name("jefe", nombres);
     let con_jefe: Vec<&str> = nombres.iter().copied().chain(std::iter::once(jefe.as_str())).collect();
     let worker = launch::free_name("worker", &con_jefe);
@@ -1025,7 +1026,9 @@ fn launch_duo(app: &mut App) -> Task<Message> {
         app.error = Some(format!("no se lanzó el equipo: no encuentro galgo-mcp junto a {galgo}"));
         return Task::none();
     }
-    let root = cwd_nuevo(app);
+    // Dentro de un proyecto, el equipo se crea en su carpeta y en su fila; sin proyecto, como hasta ahora.
+    let proyecto = proyecto::activa(app);
+    let root = proyecto.as_deref().and_then(|k| app.explicit.get(k).cloned()).unwrap_or_else(|| cwd_nuevo(app));
     let nombres: Vec<String> = names(app).into_iter().map(String::from).collect();
     let nombres: Vec<&str> = nombres.iter().map(String::as_str).collect();
     let mut workspaces: Vec<&str> = app.explicit.keys().map(String::as_str).collect();
@@ -1033,7 +1036,7 @@ fn launch_duo(app: &mut App) -> Task<Message> {
     let size = grid_for(app.window);
     let sock = galgo_proto::socket_path().to_string_lossy().into_owned();
     let mcp = mcp.to_string_lossy().into_owned();
-    let plan = plan_equipo(&nombres, &workspaces, &root, size, (&mcp, &sock, &galgo));
+    let plan = plan_equipo(&nombres, &workspaces, &root, size, (&mcp, &sock, &galgo), proyecto.as_deref());
     let req = match launch::duo_request(&plan.jefe, "manager", None, &plan.key, &root, size.0, size.1, &mcp, &sock, &galgo) {
         Ok(r) => r,
         Err(e) => {
@@ -5717,9 +5720,9 @@ mod tests {
     #[test]
     fn un_segundo_equipo_no_choca_de_nombres_ni_de_workspace() {
         let rutas = ("/b/galgo-mcp", "/s.sock", "/b/galgo");
-        let primero = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas);
+        let primero = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas, None);
         assert_eq!((primero.key.as_str(), primero.jefe.as_str(), primero.worker.as_str()), ("equipo", "jefe", "worker"));
-        let segundo = plan_equipo(&["jefe", "worker"], &["equipo"], "/tmp/casa", (40, 140), rutas);
+        let segundo = plan_equipo(&["jefe", "worker"], &["equipo"], "/tmp/casa", (40, 140), rutas, None);
         assert_eq!((segundo.key.as_str(), segundo.jefe.as_str(), segundo.worker.as_str()), ("equipo-2", "jefe-2", "worker-2"));
     }
 
@@ -5727,7 +5730,7 @@ mod tests {
     #[test]
     fn el_equipo_enfoca_al_jefe_y_el_worker_se_parte_a_su_lado() {
         let rutas = ("/b/galgo-mcp", "/s.sock", "/b/galgo");
-        let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas);
+        let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas, None);
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
         let mut jefe = pane_info(7, "jefe", Status::Idle);
         jefe.cwd = Some("/Users/x/pruebas".into());
@@ -5752,7 +5755,7 @@ mod tests {
         let _ = update(&mut app, Message::LaunchFailed("worker".into(), "boom".into()));
         assert!(app.duo_worker.is_none() && !app.duo_en_curso);
         assert!(app.error.as_deref().is_some_and(|e| e.contains("se quitó el jefe")), "{:?}", app.error);
-        let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), ("/b/galgo-mcp", "/s.sock", "/b/galgo"));
+        let plan = plan_equipo(&[], &[], "/tmp/casa", (40, 140), ("/b/galgo-mcp", "/s.sock", "/b/galgo"), None);
         let mut app = App { duo_en_curso: true, ..Default::default() };
         let _ = update(&mut app, Message::DuoJefe(plan, Err("No such file or directory (os error 2)".into())));
         assert!(!app.duo_en_curso);
@@ -6818,5 +6821,22 @@ mod anchos_tests {
         assert_eq!(cells_of('\u{301}'), 0, "el acento combinado no avanza");
         assert_eq!(cells_of('a'), 1);
         assert_eq!(cells_of('\u{e0b0}'), 1, "el separador powerline ocupa una celda");
+    }
+}
+
+#[cfg(test)]
+mod equipo_en_proyecto_tests {
+    use super::*;
+
+    /// Dentro de un proyecto, el equipo usa su clave (su fila) y sus nombres no chocan con los existentes.
+    #[test]
+    fn el_equipo_dentro_de_un_proyecto_vive_en_el() {
+        let rutas = ("/b/galgo", "/b/galgo-mcp", "/s.sock");
+        let plan = plan_equipo(&["jefe", "worker"], &["plataforma"], "/tmp/casa", (40, 140), rutas, Some("plataforma"));
+        assert_eq!(plan.key, "plataforma", "el equipo está en el proyecto");
+        assert_eq!(plan.jefe, "jefe-2", "el nombre no choca con el jefe que ya existe");
+        assert_eq!(plan.worker, "worker-2");
+        let sin = plan_equipo(&[], &[], "/tmp/casa", (40, 140), rutas, None);
+        assert_eq!(sin.key, "equipo", "sin proyecto, como hasta ahora");
     }
 }
