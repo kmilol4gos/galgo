@@ -8,6 +8,8 @@ use iced::{Alignment, Length};
 
 /// Alto máximo de la lista de instrucciones dentro del recuadro (se desplaza).
 const ALTO_INSTRUCCIONES: f32 = 260.0;
+/// Líneas de instrucciones que caben sin desplazar.
+const LINEAS_VISIBLES: usize = 8;
 
 /// Aviso en la barra: «<agente> propone N agente(s)». Sin propuestas, nada.
 pub fn aviso(app: &App) -> Option<Element<'_, Message>> {
@@ -16,6 +18,36 @@ pub fn aviso(app: &App) -> Option<Element<'_, Message>> {
     let etiqueta = format!("«{}» propone {} agente{}", p.proponente, n, if n == 1 { "" } else { "s" });
     let texto = text(etiqueta).size(theme::SMALL_SIZE).color(theme::ACCENT).wrapping(iced::widget::text::Wrapping::None);
     Some(theme::btn(texto).padding([4, 10]).on_press(Message::OpenPropuesta(p.id)).style(theme::row(false)).into())
+}
+
+/// De dónde sale el proyecto de la propuesta, para que la persona lo vea de un vistazo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origen {
+    /// No existe: lo creará esta propuesta.
+    Nuevo,
+    /// Ya existe y es el del proponente.
+    DelProponente,
+    /// Ya existe y es de otro (otro equipo): los agentes que entren podrán recibir y delegar tareas ahí.
+    Ajeno,
+}
+
+/// Dónde cae el proyecto: si no existe, nuevo; si es el del proponente, suyo; si no, ajeno.
+pub fn origen(existe: bool, proyecto_del_proponente: Option<&str>, proyecto: &str) -> Origen {
+    if !existe {
+        Origen::Nuevo
+    } else if proyecto_del_proponente == Some(proyecto) {
+        Origen::DelProponente
+    } else {
+        Origen::Ajeno
+    }
+}
+
+fn etiqueta_origen(o: Origen) -> &'static str {
+    match o {
+        Origen::Nuevo => "proyecto NUEVO (lo crea esta propuesta)",
+        Origen::DelProponente => "del proponente",
+        Origen::Ajeno => "proyecto AJENO: ya existe y no es el del proponente",
+    }
 }
 
 /// Una línea de un agente en el recuadro: nombre, modelo y papel; debajo, sus instrucciones completas (se desplazan).
@@ -30,6 +62,8 @@ fn agente_view<'a>(a: &'a AgentePropuesto) -> Element<'a, Message> {
     .align_y(Alignment::Center);
     let mut bloque = column![cabecera].spacing(6);
     if let Some(i) = &a.instrucciones {
+        // Si no caben, se desplazan; y se dice cuánto hay, para que nadie apruebe sin verlo entero.
+        let lineas = i.lines().count();
         bloque = bloque.push(
             container(scrollable(text(i.clone()).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).height(Length::Shrink))
                 .max_height(ALTO_INSTRUCCIONES)
@@ -37,6 +71,9 @@ fn agente_view<'a>(a: &'a AgentePropuesto) -> Element<'a, Message> {
                 .width(Length::Fill)
                 .style(theme::surface(theme::TERM_BG)),
         );
+        if lineas > LINEAS_VISIBLES {
+            bloque = bloque.push(text(format!("↓ hay más: {lineas} líneas en total, desplaza las instrucciones para verlas todas")).size(theme::SMALL_SIZE).color(theme::ACCENT));
+        }
     } else {
         bloque = bloque.push(text("sin instrucciones adicionales").size(theme::SMALL_SIZE).color(theme::DIM));
     }
@@ -52,7 +89,7 @@ pub fn dialogo(app: &App) -> Option<Element<'_, Message>> {
         text(format!("«{}» propone crear {} agente{}", p.proponente, p.agentes.len(), if p.agentes.len() == 1 { "" } else { "s" }))
             .size(theme::BODY_SIZE + 2.0)
             .color(theme::TEXT),
-        text(format!("Proyecto: {}", p.proyecto)).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
+        text(format!("Proyecto: {} · {}", p.proyecto, etiqueta_origen(origen_de(app, p)))).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
         text(format!("Carpeta: {}", p.carpeta)).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
         text("Cada uno arranca como Claude en modo orquestador, dentro del proyecto. Lo que pida un agente solo se crea si lo apruebas.")
             .size(theme::SMALL_SIZE)
@@ -84,6 +121,13 @@ pub fn dialogo(app: &App) -> Option<Element<'_, Message>> {
         container(column![acciones, pista].spacing(6)).padding([10, 16]),
     ];
     Some(cuerpo.into())
+}
+
+/// El origen de una propuesta según lo que hay ahora en la GUI (el proyecto existe si tiene paneles o está en la lista).
+fn origen_de(app: &App, p: &PropuestaInfo) -> Origen {
+    let existe = app.explicit.contains_key(&p.proyecto) || app.panes.iter().any(|q| q.workspace.as_deref() == Some(p.proyecto.as_str()));
+    let del_proponente = app.panes.iter().find(|q| q.name == p.proponente).and_then(|q| q.workspace.clone());
+    origen(existe, del_proponente.as_deref(), &p.proyecto)
 }
 
 /// Crea los agentes aprobados: uno por uno, en su proyecto, con el mismo arranque que «+ Agregar → Claude». Cada uno que
@@ -207,5 +251,13 @@ mod tests {
     #[test]
     fn los_papeles_salen_de_la_propuesta() {
         assert_eq!(papeles(&propuesta(1, 2)), vec![("r0".to_string(), "revisa".to_string()), ("r1".to_string(), "revisa".to_string())]);
+    }
+
+    #[test]
+    fn el_origen_del_proyecto_es_nuevo_propio_o_ajeno() {
+        assert_eq!(origen(false, None, "p"), Origen::Nuevo);
+        assert_eq!(origen(true, Some("p"), "p"), Origen::DelProponente);
+        assert_eq!(origen(true, Some("otro"), "p"), Origen::Ajeno, "existe y es de otro equipo");
+        assert_eq!(origen(true, None, "p"), Origen::Ajeno, "el proponente sin proyecto: el existente no es suyo");
     }
 }
