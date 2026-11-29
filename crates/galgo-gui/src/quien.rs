@@ -91,7 +91,9 @@ pub fn indicador(app: &App) -> Option<Element<'_, Message>> {
         return None;
     }
     let etiqueta = if n == 1 { "1 te espera".to_string() } else { format!("{n} te esperan") };
-    Some(theme::btn(text(etiqueta).size(theme::SMALL_SIZE).color(theme::BLOCKED)).padding([4, 10]).on_press(Message::OpenQuien).style(theme::row(false)).into())
+    // Sin partir la línea: en ventana estrecha la barra la aprieta, y un «te esperan» partido se monta sobre el «+».
+    let texto = text(etiqueta).size(theme::SMALL_SIZE).color(theme::BLOCKED).wrapping(iced::widget::text::Wrapping::None);
+    Some(theme::btn(texto).padding([4, 10]).on_press(Message::OpenQuien).style(theme::row(false)).into())
 }
 
 fn cabecera(etiqueta: &str) -> Element<'_, Message> {

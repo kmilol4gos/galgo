@@ -40,6 +40,10 @@ pub enum Marca {
 
 /// Marca de un panel. `sin_leer` es si su último resultado aún no se ha visto.
 pub fn marca(p: &PaneInfo, sin_leer: bool) -> Marca {
+    // Un bloqueo manda sobre todo, también sobre un aviso huérfano: quien espera una decisión nunca se ve como terminado.
+    if p.status == Status::Blocked {
+        return Marca::Espera;
+    }
     match attention::badge(p, sin_leer) {
         Some(attention::Badge::Blocked) => Marca::Espera,
         Some(attention::Badge::DoneUnread) | Some(attention::Badge::Orphan) => Marca::Visto,
@@ -358,6 +362,13 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_bloqueo_con_aviso_huerfano_sigue_siendo_espera() {
+        let mut p = panel(1, Status::Blocked, true);
+        p.orphan = true;
+        assert_eq!(marca(&p, false), Marca::Espera);
+    }
 
     fn panel(id: u32, estado: Status, hooked: bool) -> PaneInfo {
         let mut p = crate::tests::pane_info(id, "x", estado);

@@ -24,6 +24,14 @@ Se pasa **entera** tras cualquier cambio, no solo la parte tocada. En daemon ais
 - [ ] Renombrar papel, mover pestaña, cerrar agente, cerrar proyecto.
 - [ ] Ventana estrecha: nada se corta ni se solapa.
 
+## Quién me necesita
+- [ ] Cmd+Shift+J abre la vista; la paleta y el indicador «N te esperan» la abren también (el indicador solo sale si N > 0).
+- [ ] TE ESPERAN: primero quien pide una decisión, luego el que falló, luego el que terminó sin ver; cada fila con su forma, su palabra, proyecto y «hace N min».
+- [ ] TRABAJANDO aparte; EN CALMA solo como recuento; «sin datos: N» para los agentes sin hooks.
+- [ ] ↑ ↓ eligen, Enter va a ese agente (cambia de proyecto si hace falta), clic igual, Esc cierra; mientras está abierta nada se escribe en el terminal.
+- [ ] Ventana estrecha: nada se corta ni se solapa.
+- [ ] Sin proyectos creados: funciona; sin nadie que espere: «Nadie te espera.».
+
 ## Aspecto
 - [ ] Alineación y márgenes en ventana normal, estrecha y a pantalla completa.
 - [ ] Ningún carácter roto en la interfaz.
