@@ -121,7 +121,9 @@ pub fn map_event(p: &Value) -> Option<(HookEvent, Option<String>)> {
         )),
         "Notification" => match p.get("notification_type")?.as_str()? {
             "permission_prompt" | "elicitation_dialog" | "agent_needs_input" => {
-                Some((HookEvent::Blocked, text("message")))
+                // El aviso genérico de Claude sale en inglés: se dice en español. Otros textos se dejan como vienen.
+                let generico = text("message").filter(|m| m.starts_with("Claude needs") && m.contains("permission"));
+                Some((HookEvent::Blocked, generico.map(|_| "necesita tu permiso".to_string()).or_else(|| text("message"))))
             }
             "idle_prompt" => Some((HookEvent::Idle, None)),
             _ => None,
@@ -494,7 +496,11 @@ mod tests {
         let stop = json!({"hook_event_name": "Stop", "last_assistant_message": "  listo  "});
         assert_eq!(map_event(&stop), Some((HookEvent::TurnEnded, Some("listo".into()))));
         let perm = json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs permission"});
-        assert_eq!(map_event(&perm), Some((HookEvent::Blocked, Some("Claude needs permission".into()))));
+        assert_eq!(map_event(&perm), Some((HookEvent::Blocked, Some("necesita tu permiso".into()))), "el aviso genérico sale en español");
+        let perm_bash = json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"});
+        assert_eq!(map_event(&perm_bash), Some((HookEvent::Blocked, Some("necesita tu permiso".into()))));
+        let otro = json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "¿borro la columna?"});
+        assert_eq!(map_event(&otro), Some((HookEvent::Blocked, Some("¿borro la columna?".into()))), "otros textos se dejan como vienen");
         let idle = json!({"hook_event_name": "Notification", "notification_type": "idle_prompt"});
         assert_eq!(map_event(&idle), Some((HookEvent::Idle, None)));
         let other = json!({"hook_event_name": "Notification", "notification_type": "auth_success"});
