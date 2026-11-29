@@ -33,13 +33,63 @@ pub struct Propuesta {
     pub estado: Estado,
 }
 
-/// Caracteres invisibles o de control de formato (direccionales, de ancho cero, BOM…): no se aceptan en nada que llegue a
-/// un prompt, porque ocultan texto a la persona que aprueba.
-fn es_invisible(c: char) -> bool {
+/// Caracteres que la persona no ve pero el modelo sí lee, o que cortan o desordenan lo que se muestra: formato (Cf),
+/// los «ignorables por defecto» de Unicode (selectores de variación, rellenos, etiquetas), separadores de línea y de
+/// párrafo, y los rellenos de ancho cero y braille. Ninguno llega a un prompt.
+pub fn es_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
+}
+
+/// Un nombre de proyecto no puede mezclar alfabetos (latino con cirílico o griego): es el truco de «plataformа».
+pub fn escritura_mezclada(texto: &str) -> bool {
+    let latina = texto.chars().any(|c| c.is_ascii_alphabetic());
+    let otra = texto.chars().any(|c| matches!(c, '\u{0370}'..='\u{03FF}' | '\u{0400}'..='\u{04FF}'));
+    latina && otra
+}
+
+/// Letras que se parecen a una latina (cirílicas y griegas): para comparar nombres como lo ve una persona.
+fn parecido_latino(c: char) -> char {
+    match c {
+        'а' => 'a', 'е' => 'e', 'о' => 'o', 'р' => 'p', 'с' => 'c', 'у' => 'y', 'х' => 'x', 'і' => 'i', 'ј' => 'j', 'ѕ' => 's',
+        'һ' => 'h', 'ԁ' => 'd', 'ԛ' => 'q', 'ԝ' => 'w', 'ӏ' => 'l', 'ѵ' => 'v', 'А' => 'a', 'Е' => 'e', 'О' => 'o', 'Р' => 'p',
+        'С' => 'c', 'Х' => 'x', 'І' => 'i', 'Ј' => 'j', 'Ѕ' => 's', 'Т' => 't', 'М' => 'm', 'Н' => 'h', 'В' => 'b', 'К' => 'k',
+        'α' => 'a', 'ο' => 'o', 'ρ' => 'p', 'ν' => 'v', 'ι' => 'i', 'κ' => 'k', 'υ' => 'u', 'χ' => 'x', 'τ' => 't', 'ε' => 'e',
+        'Α' => 'a', 'Ο' => 'o', 'Ρ' => 'p', 'Ε' => 'e', 'Τ' => 't', 'Ι' => 'i',
+        otro => otro,
+    }
+}
+
+/// Lo que una persona ve de un nombre: minúsculas y letras parecidas unificadas a latinas.
+pub fn esqueleto(texto: &str) -> String {
+    texto.chars().map(parecido_latino).collect::<String>().to_lowercase()
 }
 
 /// Un texto de una línea: sin saltos ni caracteres de control ni invisibles, con tope de longitud.
@@ -54,6 +104,7 @@ pub fn texto_linea(campo: &str, texto: &str, max: usize) -> Result<String> {
     if let Some(c) = t.chars().find(|c| c.is_control() || es_invisible(*c)) {
         bail!("{campo} tiene un carácter no permitido (U+{:04X})", c as u32);
     }
+    // Ningún campo de una línea puede ocultar otro texto a la persona: se mira igual que los demás.
     Ok(t.to_string())
 }
 
@@ -173,7 +224,18 @@ impl State {
         }
         let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
         let proyecto = match proyecto {
-            Some(x) => texto_linea("el proyecto", &x, MAX_PROYECTO)?,
+            Some(x) => {
+                let nombre = texto_linea("el proyecto", &x, MAX_PROYECTO)?;
+                if escritura_mezclada(&nombre) {
+                    bail!("el nombre del proyecto mezcla alfabetos (latino con cirílico o griego): escríbelo con un solo alfabeto");
+                }
+                // Un nombre que se lee igual que un proyecto existente (letras parecidas) se rechaza: no se puede confundir.
+                let existentes: Vec<String> = self.panes.values().filter_map(|q| q.workspace.clone()).collect();
+                if let Some(parecido) = existentes.iter().find(|e| *e != &nombre && esqueleto(e) == esqueleto(&nombre)) {
+                    bail!("el proyecto «{nombre}» se parece demasiado a «{parecido}» (letras parecidas): usa otro nombre");
+                }
+                nombre
+            }
             None => p.workspace.clone().ok_or_else(|| anyhow!("no estás en un proyecto: indica el nombre del proyecto"))?,
         };
         let aviso = (p.workspace.as_deref() != Some(proyecto.as_str())).then(|| {
@@ -319,5 +381,25 @@ mod tests {
         let ps = "  100 1 /bin/zsh -i -c claude --settings x\n  101 100 claude --mcp-config y\n  200 1 /bin/zsh -i\n  201 200 sleep 9\n";
         assert!(claude_en_salida_ps(ps, 100), "claude es hijo del shell");
         assert!(!claude_en_salida_ps(ps, 200), "un shell sin claude no lo es, aunque lo nombre");
+    }
+
+    #[test]
+    fn caracteres_de_formato_y_etiquetas_no_pasan_ni_en_instrucciones_ni_en_papel() {
+        // Etiquetas (U+E0041 es una «A» oculta), direccionales, ancho cero, separadores de línea y braille.
+        for raro in ["revisa\u{E0041}", "haz\u{202E}esto", "a\u{200B}b", "a\u{2028}b", "a\u{2029}b", "a\u{2800}b", "a\u{FE0F}b", "a\u{3164}b"] {
+            let a = AgentePropuesto { instrucciones: Some(raro.into()), ..agente("x") };
+            assert!(validar_agentes(&[a], &[], 0).is_err(), "instrucciones con {raro:?}");
+            let p = AgentePropuesto { papel: raro.into(), ..agente("x") };
+            assert!(validar_agentes(&[p], &[], 0).is_err(), "papel con {raro:?}");
+        }
+    }
+
+    #[test]
+    fn un_nombre_de_proyecto_que_mezcla_alfabetos_o_se_parece_a_otro_se_rechaza() {
+        assert!(escritura_mezclada("plataformа"), "la última letra es cirílica");
+        assert!(!escritura_mezclada("plataforma"));
+        assert!(!escritura_mezclada("проект"), "solo cirílico: no mezcla");
+        assert_eq!(esqueleto("сос"), esqueleto("coc"), "сос (cirílico) se lee como coc");
+        assert_ne!(esqueleto("optica"), esqueleto("optika"));
     }
 }
