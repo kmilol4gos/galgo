@@ -261,6 +261,7 @@ fn run() -> Result<()> {
             rows: 40,
             cols: 140,
             orquestador: *orquestador,
+            propuesta: None,
         },
         Cmd::Ls { .. } => Request::List,
         Cmd::Send { pane, text, no_enter } => {

@@ -3,6 +3,7 @@
 mod cwd;
 mod peer;
 mod persist;
+mod propuestas;
 mod usage;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -126,6 +127,8 @@ struct Pane {
     cierre_pedido: bool,
     /// El agente orquestado ya corrió en este panel: cuando deja de correr, el panel vuelve a ser normal.
     orquestado_visto: bool,
+    /// Lo creó una propuesta aprobada por la persona: no puede proponer a su vez.
+    creado_por_propuesta: bool,
     /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
     estado_desde: Option<u64>,
     /// Estado que vio el último `tick` (para detectar el cambio).
@@ -328,6 +331,7 @@ impl Pane {
             texto_hook: None,
             cierre_pedido: false,
             orquestado_visto: false,
+            creado_por_propuesta: false,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -397,6 +401,9 @@ fn no_proceso(name: &str) -> anyhow::Error {
 
 #[derive(Default)]
 struct State {
+    /// Propuestas de agentes (solo en memoria: no sobreviven un reinicio). Ver `propuestas.rs`.
+    propuestas: Vec<propuestas::Propuesta>,
+    next_propuesta: u64,
     /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
     avisos_turno: std::collections::HashSet<u64>,
     /// Ejecución actual del daemon. Los ids de mensaje llevan el epoch en la parte alta.
@@ -1605,6 +1612,7 @@ impl Daemon {
             texto_hook: None,
             cierre_pedido: false,
             orquestado_visto: false,
+            creado_por_propuesta: false,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -1923,6 +1931,16 @@ impl Daemon {
     /// restricción. Un panel solo actúa sobre sí mismo en lo suyo (su resultado, su buzón, su estado, sus hooks); sobre
     /// otros, solo dentro de su workspace, y un agente orquestado nunca. Ningún panel detiene el daemon.
     fn autorizar(&self, sender: Option<u32>, req: &Request) -> Result<()> {
+        // Aprobar, rechazar y resolver propuestas es de la persona: ningún panel lo hace, ni crea agentes de una propuesta.
+        if sender.is_some() {
+            match req {
+                Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } => {
+                    bail!("solo la persona aprueba o rechaza las propuestas: esta llamada viene de un panel")
+                }
+                Request::Spawn { propuesta: Some(_), .. } => bail!("un panel no crea agentes de una propuesta aprobada"),
+                _ => {}
+            }
+        }
         let Some(s) = sender else { return Ok(()) };
         let st = self.state.lock().unwrap();
         let (orquestado, ws_propio) = st.panes.get(&s).map_or((false, None), |p| (p.orquestador, p.workspace.clone()));
@@ -1964,6 +1982,7 @@ impl Daemon {
                     alcance(pane)?;
                 }
             }
+            Request::Proponer { .. } => {}
             Request::Spawn { .. } if orquestado => bail!("un agente orquestado no lanza paneles"),
             Request::Shutdown => bail!("un panel no detiene el daemon"),
             _ => {}
@@ -1974,7 +1993,7 @@ impl Daemon {
     async fn handle(self: &Arc<Self>, sender: Option<u32>, req: Request) -> Result<Value> {
         self.autorizar(sender, &req)?;
         match req {
-            Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador } => {
+            Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador, propuesta } => {
                 let rama = worktree.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
                 let (cwd, workspace) = match rama {
                     // Worktree propio: el panel arranca dentro, y el workspace sale del repo original, no del worktree.
@@ -2006,6 +2025,7 @@ impl Daemon {
                 let mut st = self.state.lock().unwrap();
                 if let Some(p) = st.panes.get_mut(&id) {
                     p.orquestador = orquestador;
+                    p.creado_por_propuesta = propuesta.is_some();
                 }
                 st.touch();
                 let mut v = serde_json::to_value(st.info(&st.panes[&id], self.orphan_secs))?;
@@ -2409,6 +2429,26 @@ impl Daemon {
                 let dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
                 let instalado = |nombre: &str| dirs.iter().any(|d| d.join(nombre).is_file());
                 Ok(json!({ "claude": instalado("claude"), "opencode": instalado("opencode"), "pi": instalado("pi") }))
+            }
+            Request::Proponer { proyecto, agentes } => {
+                let from = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede proponer agentes: esta llamada no viene de ninguno"))?;
+                let (id, aviso) = self.state.lock().unwrap().proponer(from, proyecto, agentes)?;
+                self.notify.notify_waiters();
+                Ok(json!({ "id": id, "estado": "pendiente de aprobación", "aviso": aviso }))
+            }
+            Request::Propuestas => {
+                let st = self.state.lock().unwrap();
+                Ok(serde_json::to_value(st.pendientes())?)
+            }
+            Request::DecidirPropuesta { id, aprobar } => {
+                let info = self.state.lock().unwrap().decidir(id, aprobar)?;
+                self.notify.notify_waiters();
+                Ok(serde_json::to_value(info)?)
+            }
+            Request::ResolverPropuesta { id, creados, fallidos } => {
+                self.state.lock().unwrap().resolver(id, creados, fallidos)?;
+                self.notify.notify_waiters();
+                Ok(json!({}))
             }
             Request::SetWorkspace { panes, workspace } => {
                 let workspace = workspace.trim().to_string();
@@ -4300,7 +4340,7 @@ mod orquestador_tests {
         assert!(r.block_on(d.handle(Some(4), envia("4"))).is_ok(), "ni a sí mismo está prohibido");
         let lanza = Request::Spawn {
             name: "nuevo".into(), cmd: vec!["bash".into()], cwd: None, manager: None, inject: false, rows: 24, cols: 80,
-            workspace: None, worktree: None, orquestador: true,
+            workspace: None, worktree: None, orquestador: true, propuesta: None,
         };
         assert!(r.block_on(d.handle(Some(4), lanza)).is_err(), "un agente orquestado no lanza paneles");
         assert!(r.block_on(d.handle(Some(1), Request::Shutdown)).is_err(), "un panel no detiene el daemon");
@@ -5089,5 +5129,114 @@ mod mover_tests {
         let err = r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["2".into()], workspace: "otro".into() })).unwrap_err().to_string();
         assert!(err.contains("tarea(s) abierta(s)") && err.contains("w"), "{err}");
         assert_ne!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("otro"), "no cambió nada");
+    }
+}
+
+#[cfg(test)]
+mod propuestas_flujo_tests {
+    use super::fallos_orquestacion_tests::{avisos_de, rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+    use galgo_proto::AgentePropuesto;
+
+    fn agente(nombre: &str) -> AgentePropuesto {
+        AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: Some("sonnet".into()) }
+    }
+
+    /// Un Claude en el proyecto «plataforma», con carpeta.
+    fn claude(st: &mut State, id: u32, name: &str) {
+        let _rx = vivo(st, id, name, true, Status::Idle);
+        let p = st.panes.get_mut(&id).unwrap();
+        p.cmd = vec!["/usr/local/bin/claude".into()];
+        p.workspace = Some("plataforma".into());
+        p.cwd = Some("/proyecto".into());
+        std::mem::forget(_rx);
+    }
+
+    #[test]
+    fn solo_claude_propone_y_solo_una_propuesta_pendiente() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let _sh = vivo(&mut st, 2, "sh", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().cmd = vec!["/bin/zsh".into()];
+        st.panes.get_mut(&2).unwrap().workspace = Some("plataforma".into());
+        let d = daemon_con(st);
+        let propone = |from: u32, agentes: Vec<AgentePropuesto>| Request::Proponer { proyecto: None, agentes };
+        let err = r.block_on(d.handle(Some(2), propone(2, vec![agente("r1")]))).unwrap_err().to_string();
+        assert!(err.contains("solo Claude"), "{err}");
+        let ok = r.block_on(d.handle(Some(1), propone(1, vec![agente("r1")]))).unwrap();
+        assert_eq!(ok["estado"], "pendiente de aprobación");
+        let otra = r.block_on(d.handle(Some(1), propone(1, vec![agente("r2")]))).unwrap_err().to_string();
+        assert!(otra.contains("ya tienes una propuesta pendiente"), "{otra}");
+    }
+
+    #[test]
+    fn un_agente_creado_por_propuesta_no_propone() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        claude(&mut st, 1, "nuevo");
+        st.panes.get_mut(&1).unwrap().creado_por_propuesta = true;
+        let d = daemon_con(st);
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("x")] })).unwrap_err().to_string();
+        assert!(err.contains("no puede proponer"), "{err}");
+    }
+
+    /// Un panel no aprueba, no rechaza, no resuelve ni crea agentes de una propuesta: solo la persona (sin panel).
+    #[test]
+    fn un_panel_no_puede_aprobar_ni_resolver_ni_crear() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
+        for req in [
+            Request::Propuestas,
+            Request::DecidirPropuesta { id: 1, aprobar: true },
+            Request::ResolverPropuesta { id: 1, creados: vec![], fallidos: vec![] },
+        ] {
+            let err = r.block_on(d.handle(Some(1), req)).unwrap_err().to_string();
+            assert!(err.contains("solo la persona"), "{err}");
+        }
+        let spawn = Request::Spawn {
+            name: "x".into(), cmd: vec!["claude".into()], cwd: None, manager: None, inject: false, rows: 24, cols: 80,
+            workspace: None, worktree: None, orquestador: false, propuesta: Some(1),
+        };
+        let err = r.block_on(d.handle(Some(1), spawn)).unwrap_err().to_string();
+        assert!(err.contains("no crea agentes de una propuesta"), "{err}");
+        // La propuesta sigue pendiente: nada se aprobó desde el panel.
+        assert_eq!(d.state.lock().unwrap().pendientes().len(), 1);
+    }
+
+    /// La persona aprueba (sin panel): lo que se va a crear llega entero, y el resultado vuelve al proponente.
+    #[test]
+    fn aprobar_entrega_lo_que_se_crea_y_el_resultado_vuelve_al_proponente() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("nuevo".into()), agentes: vec![agente("r1")] })).map(|v| {
+            assert!(v["aviso"].as_str().unwrap().contains("no podrás delegarles"), "proyecto distinto: se avisa");
+        }).unwrap();
+        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true })).unwrap();
+        assert_eq!(info["proyecto"], "nuevo");
+        assert_eq!(info["carpeta"], "/proyecto");
+        assert_eq!(info["agentes"][0]["nombre"], "r1");
+        assert_eq!(info["agentes"][0]["modelo"], "sonnet");
+        r.block_on(d.handle(None, Request::ResolverPropuesta { id: 1, creados: vec!["r1".into()], fallidos: vec![] })).unwrap();
+        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("propuesta #1 aprobada: creados r1")), "{:?}", avisos_de(&d, 1));
+    }
+
+    #[test]
+    fn rechazar_avisa_al_proponente_y_no_crea_nada() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
+        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false })).unwrap();
+        assert!(info.is_null());
+        assert!(avisos_de(&d, 1).iter().any(|t| t.contains("rechazada por la persona")), "{:?}", avisos_de(&d, 1));
+        assert!(d.state.lock().unwrap().pendientes().is_empty());
     }
 }

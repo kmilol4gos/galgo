@@ -154,6 +154,28 @@ pub struct TaskInfo {
     pub aviso: Option<String>,
 }
 
+/// Un agente que un agente propone crear. Solo estos campos: no hay argumentos libres, ni flags, ni permisos.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentePropuesto {
+    pub nombre: String,
+    pub papel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrucciones: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelo: Option<String>,
+}
+
+/// Una propuesta pendiente tal como la ve la GUI (y la respuesta de `DecidirPropuesta` al aprobarla).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PropuestaInfo {
+    pub id: u64,
+    pub proponente: String,
+    pub proyecto: String,
+    pub carpeta: String,
+    pub agentes: Vec<AgentePropuesto>,
+}
+
 /// Qué hacer con el worktree de tarea de un panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -188,7 +210,23 @@ pub enum Request {
         /// Panel de un agente en modo orquestador: no puede lanzar paneles ni actuar sobre otros (revisión 17, A3).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         orquestador: bool,
+        /// Id de la propuesta aprobada que crea este agente. Un agente así no puede proponer (ver `Proponer`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        propuesta: Option<u64>,
     },
+    /// Un agente propone crear otros (y, si hace falta, un proyecto). Solo lo aprueba la persona: queda pendiente hasta
+    /// `DecidirPropuesta` (desde fuera de galgo) y el resultado vuelve al proponente como un mensaje.
+    Proponer {
+        #[serde(default)]
+        proyecto: Option<String>,
+        agentes: Vec<AgentePropuesto>,
+    },
+    /// Propuestas pendientes de decisión (para la GUI).
+    Propuestas,
+    /// La persona aprueba o rechaza una propuesta. Solo sin panel detrás (GUI o terminal fuera de galgo).
+    DecidirPropuesta { id: u64, aprobar: bool },
+    /// La GUI informa del resultado de crear los agentes aprobados (solo sin panel detrás).
+    ResolverPropuesta { id: u64, creados: Vec<String>, fallidos: Vec<String> },
     List,
     Send {
         pane: String,

@@ -24,7 +24,7 @@ pub fn instrucciones(nombre: &str, rol: &str) -> String {
 }
 
 /// Nombre de agente aceptable: letras, cifras, `-` y `_`, de 1 a 32 caracteres (entra en la configuración TOML sin escapes).
-fn nombre_valido(nombre: &str) -> bool {
+pub fn nombre_valido(nombre: &str) -> bool {
     (1..=32).contains(&nombre.chars().count()) && nombre.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
