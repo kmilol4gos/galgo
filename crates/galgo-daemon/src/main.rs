@@ -2422,8 +2422,12 @@ impl Daemon {
                 let mut st = self.state.lock().unwrap();
                 // Todos o ninguno: si uno no se puede mover, ninguno cambia.
                 let ids: Vec<u32> = panes.iter().map(|p| st.resolve(p)).collect::<Result<_>>()?;
-                if ids.iter().any(|id| st.panes[id].orquestador) {
-                    bail!("un agente orquestado no cambia de proyecto: su delegación es de su proyecto");
+                // Se rechaza solo lo que tiene tareas abiertas (propias o recibidas): cambiarlo las dejaría sin su equipo.
+                for id in &ids {
+                    let abiertas = st.tasks.iter().filter(|t| (t.from == *id || t.to == *id) && t.status.abierta()).count();
+                    if abiertas > 0 {
+                        bail!("{} tiene {abiertas} tarea(s) abierta(s): ciérralas antes de mover el panel", st.panes[id].name);
+                    }
                 }
                 for id in ids {
                     st.panes.get_mut(&id).unwrap().workspace = Some(workspace.clone());
@@ -3693,10 +3697,11 @@ mod tests_fantasmas {
         assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"));
         assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "  ".into() })).is_err());
         assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "a\u{1b}b".into() })).is_err());
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["jefe".into()], workspace: "optica".into() })).is_err(), "un orquestado no se mueve");
-        assert_eq!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("plataforma"));
-        // Un lote con un orquestado no mueve ni a los demás.
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into(), "jefe".into()], workspace: "galgo".into() })).is_err());
+        // Un orquestado sin tareas abiertas se mueve (las tareas abiertas son lo único que lo impide).
+        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["jefe".into()], workspace: "optica".into() })).expect("orquestado sin tareas: se mueve");
+        assert_eq!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("optica"));
+        // Todo o nada: un lote con un panel que no existe no mueve a los demás.
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into(), "nadie".into()], workspace: "galgo".into() })).is_err());
         assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"), "todo o nada"); 
     }
 
@@ -5055,5 +5060,34 @@ mod agente_en_hijos_tests {
         assert!(!agente_en_salida_ps(ps2, 200), "la línea del shell no es un agente corriendo");
         // Un claude que no es descendiente del panel no cuenta.
         assert!(!agente_en_salida_ps(ps, 999));
+    }
+}
+
+#[cfg(test)]
+mod mover_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Un agente orquestado se mueve de proyecto si no tiene tareas abiertas; con una abierta (propia o recibida), se
+    /// rechaza y el error dice por qué. Ningún cambio se aplica si uno de la lista no se puede mover.
+    #[test]
+    fn mover_un_orquestado_se_rechaza_solo_con_tareas_abiertas() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        let _jefe = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w = vivo(&mut st, 2, "w", true, Status::Idle);
+        let _x = vivo(&mut st, 3, "x", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().orquestador = true;
+        st.panes.get_mut(&3).unwrap().orquestador = true;
+        let d = daemon_con(st);
+        // x (3) no tiene tareas: se mueve.
+        r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["3".into()], workspace: "otro".into() })).expect("sin tareas: se mueve");
+        assert_eq!(d.state.lock().unwrap().panes[&3].workspace.as_deref(), Some("otro"));
+        // w (2) recibe una tarea abierta: no se mueve, y el error dice por qué.
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "t".into(), context: None })).unwrap();
+        let err = r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["2".into()], workspace: "otro".into() })).unwrap_err().to_string();
+        assert!(err.contains("tarea(s) abierta(s)") && err.contains("w"), "{err}");
+        assert_ne!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("otro"), "no cambió nada");
     }
 }
