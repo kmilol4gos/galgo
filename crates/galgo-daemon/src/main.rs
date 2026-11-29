@@ -5293,3 +5293,57 @@ mod huella_tests {
         assert_eq!(id >> 32, 9, "la época va en la parte alta del id");
     }
 }
+
+#[cfg(test)]
+mod tope_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+    use galgo_proto::AgentePropuesto;
+
+    fn agentes(prefijo: &str, n: usize) -> Vec<AgentePropuesto> {
+        (0..n).map(|i| AgentePropuesto { nombre: format!("{prefijo}{i}"), papel: "x".into(), instrucciones: None, modelo: None }).collect()
+    }
+
+    /// El tope cuenta las propuestas pendientes: dos proponentes de 4 en el mismo proyecto no pasan de 6.
+    #[test]
+    fn el_tope_cuenta_las_propuestas_pendientes() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        for (id, nombre) in [(1u32, "a"), (2u32, "b")] {
+            let _x = vivo(&mut st, id, nombre, true, Status::Idle);
+            st.panes.get_mut(&id).unwrap().cmd = vec!["/bin/claude".into()];
+            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
+            st.panes.get_mut(&id).unwrap().cwd = Some("/proyecto".into());
+        }
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: agentes("a-", 4) })).unwrap();
+        let err = r.block_on(d.handle(Some(2), Request::Proponer { proyecto: None, agentes: agentes("b-", 4) })).unwrap_err().to_string();
+        assert!(err.contains("pasaría de 6"), "{err}");
+    }
+
+    /// Al aprobar se vuelve a contar: si mientras tanto aparecen agentes en el proyecto, la aprobación no pasa.
+    #[test]
+    fn aprobar_revalida_el_tope() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _x = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: agentes("a-", 4) })).unwrap();
+        let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
+        // Tres agentes nuevos llegan al proyecto por otra vía (aún sin hook): 1 + 3 + 4 = 8.
+        for id in [10u32, 11, 12] {
+            let _y = vivo(&mut d.state.lock().unwrap(), id, &format!("otro{id}"), false, Status::Idle);
+            let mut st = d.state.lock().unwrap();
+            // Lanzado como claude, aún sin hook: cuenta igual.
+            st.panes.get_mut(&id).unwrap().cmd = vec!["/bin/claude".into()];
+            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
+        }
+        let id = d.state.lock().unwrap().pendientes()[0].id;
+        let err = r.block_on(d.handle(None, Request::DecidirPropuesta { id, aprobar: true, resumen: mostrado })).unwrap_err().to_string();
+        assert!(err.contains("no se aprueba"), "{err}");
+    }
+}

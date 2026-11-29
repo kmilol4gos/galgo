@@ -242,8 +242,7 @@ impl State {
             "el proyecto no es el tuyo: no podrás delegarles tareas, porque la delegación es dentro de tu propio proyecto".to_string()
         });
         let nombre_proponente = p.name.clone();
-        let en_proyecto: Vec<u32> = self.panes.values().filter(|q| q.workspace.as_deref() == Some(proyecto.as_str())).map(|q| q.id).collect();
-        let ya_en_proyecto = en_proyecto.into_iter().filter(|id| self.es_agente(*id)).count();
+        let ya_en_proyecto = self.agentes_del_proyecto(&proyecto);
         let nombres: Vec<String> = self.panes.values().map(|q| q.name.clone()).collect();
         let agentes = validar_agentes(&agentes, &nombres, ya_en_proyecto)?;
         // El id lleva la época del daemon: tras un reinicio no vuelve a salir uno ya visto (ver `State::epoch`).
@@ -258,17 +257,38 @@ impl State {
         self.propuestas.iter().filter(|q| q.estado == Estado::Pendiente).map(info).collect()
     }
 
-    /// La persona decide. Al aprobar, `resumen` tiene que ser la huella de lo que mostró; si no lo es, no se crea nada.
-    /// Devuelve lo que hay que crear; al rechazar, avisa al proponente.
+    /// Agentes que cuenta el tope de un proyecto: los vivos (los que ya son agentes, aunque aún no hayan mandado su hook) y
+    /// los reservados por propuestas pendientes o aprobadas sin resolver.
+    pub fn agentes_del_proyecto(&self, proyecto: &str) -> usize {
+        let vivos = self.panes.values().filter(|q| q.workspace.as_deref() == Some(proyecto) && (self.es_agente(q.id) || q.es_claude())).count();
+        let reservados: usize = self
+            .propuestas
+            .iter()
+            .filter(|q| q.proyecto == proyecto && matches!(q.estado, Estado::Pendiente | Estado::Aprobada))
+            .map(|q| q.agentes.len())
+            .sum();
+        vivos + reservados
+    }
+
+    /// La persona decide. Al aprobar, `resumen` tiene que ser la huella de lo que mostró, y el tope se vuelve a
+    /// comprobar (pudo cambiar desde la propuesta). Si algo no cuadra, no se crea nada. Al rechazar, avisa al proponente.
     pub fn decidir(&mut self, id: u64, aprobar: bool, resumen: &str) -> Result<Option<PropuestaInfo>> {
-        let q = self.propuestas.iter_mut().find(|q| q.id == id && q.estado == Estado::Pendiente).ok_or_else(|| anyhow!("no hay una propuesta pendiente #{id}"))?;
+        let idx = self.propuestas.iter().position(|q| q.id == id && q.estado == Estado::Pendiente).ok_or_else(|| anyhow!("no hay una propuesta pendiente #{id}"))?;
         if aprobar {
-            if huella(q) != resumen {
+            if huella(&self.propuestas[idx]) != resumen {
                 bail!("la propuesta #{id} cambió desde que la viste: vuelve a abrirla antes de aprobar");
             }
+            let proyecto = self.propuestas[idx].proyecto.clone();
+            // Lo suyo ya está contado como pendiente: todo (vivos y reservas) no puede pasar de 6.
+            let total = self.agentes_del_proyecto(&proyecto);
+            if total > MAX_AGENTES_PROYECTO {
+                bail!("el proyecto «{proyecto}» tendría {total} agentes (máximo {MAX_AGENTES_PROYECTO}): no se aprueba");
+            }
+            let q = &mut self.propuestas[idx];
             q.estado = Estado::Aprobada;
             return Ok(Some(info(q)));
         }
+        let q = &mut self.propuestas[idx];
         q.estado = Estado::Rechazada;
         let from = q.from;
         self.push(from, from, "failed", format!("propuesta #{id} rechazada por la persona: no se creó nada"));
