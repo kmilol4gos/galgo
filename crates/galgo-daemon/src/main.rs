@@ -122,6 +122,12 @@ struct Pane {
     hooked: bool,
     /// Último motivo de bloqueo avisado al manager; un motivo nuevo se avisa aunque ya estuviera blocked.
     last_blocked: Option<String>,
+    /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
+    estado_desde: Option<u64>,
+    /// Estado que vio el último `tick` (para detectar el cambio).
+    estado_visto: Option<Status>,
+    /// Último resumen de un hook, con el estado en que llegó: solo se muestra mientras el panel siga en ese estado.
+    texto_hook: Option<(Status, String)>,
     /// La línea del cursor es un prompt libre. Lo mantiene el hilo lector (y el redimensionado), que ya tiene la
     /// pantalla. El estado lo lee sin tomar el candado de la pantalla: así no hay interbloqueo (ver `ORDEN DE CANDADOS`).
     prompt_libre: Arc<AtomicBool>,
@@ -294,6 +300,9 @@ impl Pane {
             last_summary: None,
             title: None,
             last_blocked: None,
+            estado_desde: None,
+            estado_visto: None,
+            texto_hook: None,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -484,6 +493,16 @@ fn archivos_cambiados(cwd: &str) -> Vec<String> {
 }
 
 impl State {
+    /// Sella desde cuándo está cada panel en su estado: un cambio de estado desde el último `tick` cuenta desde ahora.
+    fn sellar_estados(&mut self, ahora: u64) {
+        for p in self.panes.values_mut() {
+            if p.estado_visto != Some(p.status) {
+                p.estado_visto = Some(p.status);
+                p.estado_desde = Some(ahora);
+            }
+        }
+    }
+
     /// M3: caduca las tareas abiertas viejas (avisando al remitente) y poda las cerradas antiguas o sobrantes.
     fn podar_tareas(&mut self, ahora: u64) {
         let caducadas: Vec<usize> = self
@@ -844,6 +863,8 @@ impl State {
             hooked: p.hooked,
             frenado: p.turnos_automaticos >= FRENO_TURNOS,
             resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
+            estado_desde: p.estado_desde,
+            texto: p.texto_hook.as_ref().filter(|(s, _)| *s == p.status).map(|(_, t)| t.clone()),
         }
     }
 }
@@ -1474,6 +1495,9 @@ impl Daemon {
             last_summary: None,
             title: None,
             last_blocked: None,
+            estado_desde: None,
+            estado_visto: None,
+            texto_hook: None,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -2101,6 +2125,8 @@ impl Daemon {
             }
             Request::Hook { pane, event, summary, source } => {
                 let urgent = matches!(event, HookEvent::TurnEnded | HookEvent::Failed | HookEvent::Blocked);
+                // El resumen del hook: `summary` se mueve en alguna rama de abajo, así que se copia antes.
+                let texto_hook = summary.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
                 let target = {
                     let mut st = self.state.lock().unwrap();
                     let id = st.resolve(&pane)?;
@@ -2207,6 +2233,10 @@ impl Daemon {
                                 }
                             }
                         }
+                    }
+                    if let Some(t) = texto_hook {
+                        let p = st.panes.get_mut(&id).unwrap();
+                        p.texto_hook = Some((p.status, t));
                     }
                     // Modo orquestador: la tarea del destinatario sigue su estado y, si ya está libre, se le entrega la siguiente.
                     st.sync_tasks(id);
@@ -2642,6 +2672,7 @@ impl Daemon {
         // queda libre por otra vía, sin hook, también recibe su tarea).
         let mut st = self.state.lock().unwrap();
         let antes = st.version;
+        st.sellar_estados(unix_ahora());
         let ids: Vec<u32> = st.panes.keys().copied().collect();
         for id in ids {
             st.entregar(id);
@@ -4454,5 +4485,50 @@ mod orquestador_tests {
         assert!(nuevo.panes[&1].inbox.iter().any(|m| m.kind == "failed"), "el jefe recibe el aviso");
         assert_eq!(nuevo.tasks[0].context.as_deref(), Some("en la raíz"));
         assert_eq!(nuevo.next_task, 1);
+    }
+}
+
+#[cfg(test)]
+mod quien_tests {
+    use super::tests_fantasmas::fantasma;
+    use super::*;
+
+    fn panel(st: &mut State, id: u32, status: Status) {
+        let mut p = fantasma(id, "p", None);
+        p.ghost = false;
+        p.exited = false;
+        p.status = status;
+        st.panes.insert(id, p);
+    }
+
+    #[test]
+    fn el_estado_se_sella_al_cambiar_y_no_antes() {
+        let mut st = State { epoch: 1, ..State::default() };
+        panel(&mut st, 1, Status::Working);
+        st.sellar_estados(100);
+        assert_eq!(st.info(&st.panes[&1], 30).estado_desde, Some(100), "primera vez: desde ahora");
+        st.sellar_estados(200);
+        assert_eq!(st.info(&st.panes[&1], 30).estado_desde, Some(100), "sin cambio, la hora se conserva");
+        st.panes.get_mut(&1).unwrap().status = Status::Blocked;
+        st.sellar_estados(300);
+        assert_eq!(st.info(&st.panes[&1], 30).estado_desde, Some(300), "al cambiar, desde el tick que lo vio");
+    }
+
+    #[test]
+    fn el_texto_del_hook_solo_sale_mientras_dure_su_estado() {
+        let mut st = State { epoch: 1, ..State::default() };
+        panel(&mut st, 1, Status::Blocked);
+        st.panes.get_mut(&1).unwrap().texto_hook = Some((Status::Blocked, "¿borro la columna?".into()));
+        assert_eq!(st.info(&st.panes[&1], 30).texto.as_deref(), Some("¿borro la columna?"));
+        st.panes.get_mut(&1).unwrap().status = Status::Working;
+        assert_eq!(st.info(&st.panes[&1], 30).texto, None, "otro estado: el texto del anterior no se enseña");
+    }
+
+    #[test]
+    fn un_panel_sin_hooks_no_tiene_hora_ni_texto() {
+        let mut st = State { epoch: 1, ..State::default() };
+        panel(&mut st, 1, Status::Idle);
+        let info = st.info(&st.panes[&1], 30);
+        assert_eq!((info.estado_desde, info.texto), (None, None));
     }
 }

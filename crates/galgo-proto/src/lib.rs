@@ -516,6 +516,12 @@ pub struct PaneInfo {
     /// Resultado sin confirmar que espera en el panel (el primero): «<de> <verbo>: <resumen>». Lo ve la GUI en un fantasma.
     #[serde(default)]
     pub resultado_pendiente: Option<String>,
+    /// Desde cuándo (segundos Unix) el panel está en su estado actual. Ausente en daemons anteriores o si no se sabe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estado_desde: Option<u64>,
+    /// Lo último que dijo el agente con su estado actual (resumen del turno o motivo del bloqueo). Ausente si no lo dijo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texto: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -607,6 +613,8 @@ mod tests_grupos {
             usage: None,
             title: None,
             agent: false, hooked: false, frenado: false, resultado_pendiente: None,
+            estado_desde: None,
+            texto: None,
         }
     }
 

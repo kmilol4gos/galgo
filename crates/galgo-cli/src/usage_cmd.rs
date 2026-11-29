@@ -285,6 +285,8 @@ mod tests {
             usage,
             title: None,
             agent: false, hooked: false, frenado: false, resultado_pendiente: None,
+            estado_desde: None,
+            texto: None,
         }
     }
 
