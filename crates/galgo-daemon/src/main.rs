@@ -705,6 +705,31 @@ impl State {
         self.entregar_resultados(pane);
     }
 
+    /// Cierra las tareas que PI recibió en este turno (`Entregada`), con el resumen del turno. Avisa al manager como un
+    /// task_done. Devuelve los managers a los que hay que intentar entregar después.
+    fn cerrar_tareas_pi(&mut self, id: u32, texto: &str, ok: bool) -> Vec<u32> {
+        let idxs: Vec<usize> = (0..self.tasks.len())
+            .filter(|&i| self.tasks[i].to == id && self.tasks[i].status == TaskStatus::Entregada)
+            .collect();
+        let mut managers = Vec::new();
+        for i in idxs {
+            let tid = self.tasks[i].id;
+            let manager = self.tasks[i].from;
+            let quien = self.tasks[i].to_name.clone();
+            self.tasks[i].status = if ok { TaskStatus::Lista } else { TaskStatus::Fallida };
+            self.tasks[i].summary = Some(texto.to_string());
+            let linea = format!("tarea #{tid} {} por {quien}: {texto}", if ok { "lista" } else { "fallida" });
+            if self.panes.contains_key(&manager) {
+                self.push(manager, id, if ok { "done" } else { "failed" }, linea);
+            }
+            managers.push(manager);
+        }
+        if !managers.is_empty() {
+            self.touch();
+        }
+        managers
+    }
+
     /// Lo siguiente que recibe un panel PI que está libre: su tarea, o sus resultados. Lo pide la extensión de PI cuando
     /// está libre y sin borrador; el texto no se escribe en ninguna terminal. Los cambios de estado son los de una entrega.
     fn siguiente_para_pi(&mut self, id: u32) -> Option<String> {
@@ -2378,6 +2403,7 @@ impl Daemon {
                 let urgent = matches!(event, HookEvent::TurnEnded | HookEvent::Failed | HookEvent::Blocked);
                 // El resumen del hook: `summary` se mueve en alguna rama de abajo, así que se copia antes.
                 let texto_hook = summary.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+                let mut cierres_pi: Vec<u32> = Vec::new();
                 let target = {
                     let mut st = self.state.lock().unwrap();
                     let id = st.resolve(&pane)?;
@@ -2388,10 +2414,25 @@ impl Daemon {
                     }
                     // Un hook de agente marca el panel como agente real (lo muestra la GUI).
                     st.panes.get_mut(&id).unwrap().hooked = true;
-                    let (manager, reported) = {
+                    let es_pi = source.as_ref().is_some_and(|s| s.agent == "pi");
+                    if es_pi {
+                        st.panes.get_mut(&id).unwrap().es_pi = true;
+                    }
+                    let (manager, mut reported) = {
                         let p = &st.panes[&id];
                         (p.manager, p.reported)
                     };
+                    // PI no llama a galgo_task_done: el turno que recibió la tarea la cierra. Así el manager recibe el
+                    // resultado una vez, con el mismo texto que un task_done, y no llega además el aviso «sin cerrar».
+                    if es_pi && matches!(event, HookEvent::TurnEnded | HookEvent::Failed) {
+                        let ok = event == HookEvent::TurnEnded;
+                        let texto = texto_hook.clone().unwrap_or_else(|| if ok { "terminó su turno".into() } else { "terminó con un error".into() });
+                        cierres_pi = st.cerrar_tareas_pi(id, &texto, ok);
+                        if !cierres_pi.is_empty() {
+                            reported = true;
+                        }
+                        st.panes.get_mut(&id).unwrap().tarea_en_turno = false;
+                    }
                     match event {
                         HookEvent::PromptSubmitted => {
                             let p = st.panes.get_mut(&id).unwrap();
@@ -2492,11 +2533,6 @@ impl Daemon {
                             }
                         }
                     }
-                    if source.as_ref().is_some_and(|s| s.agent == "pi") {
-                        if let Some(p) = st.panes.get_mut(&id) {
-                            p.es_pi = true;
-                        }
-                    }
                     // El id de sesión de Claude llega con su hook: se guarda para poder retomarla.
                     if let Some(s) = source.as_ref().filter(|s| s.agent == "claude").and_then(|s| s.session_id.clone()) {
                         if let Some(p) = st.panes.get_mut(&id) {
@@ -2511,6 +2547,9 @@ impl Daemon {
                     st.sync_tasks(id);
                     manager
                 };
+                for m in cierres_pi {
+                    self.try_inject(m);
+                }
                 // M2: un resultado o un bloqueo entregado se guarda antes de responder.
                 if urgent && target.is_some() {
                     let d = Arc::clone(self);
@@ -5653,5 +5692,34 @@ mod pi_entrega_tests {
         }
         let texto = d.state.lock().unwrap().siguiente_para_pi(1).expect("el resultado");
         assert!(texto.contains("tarea #7 lista") && texto.contains("viene de otro agente"), "{texto}");
+    }
+
+    /// PI recibe una tarea, termina su turno con un resumen: la tarea queda cerrada, el manager recibe el resultado una
+    /// vez, y no llega además el aviso «sin cerrar la tarea».
+    #[test]
+    fn el_turno_de_pi_cierra_su_tarea_y_el_manager_recibe_el_resultado_una_vez() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _pi_rx = vivo(&mut st, 1, "pi", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_pi = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "revisa el README".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
+        let hook = Request::Hook {
+            pane: "1".into(),
+            event: HookEvent::TurnEnded,
+            summary: Some("README revisado: sin errores".into()),
+            source: Some(galgo_proto::HookSource { agent: "pi".into(), session_id: None, transcript: None }),
+        };
+        r.block_on(d.handle(Some(1), hook)).unwrap();
+        let st = d.state.lock().unwrap();
+        let t = st.tasks.iter().find(|t| t.to == 1).unwrap();
+        assert_eq!(t.status, TaskStatus::Lista, "la tarea queda cerrada por el turno");
+        let bandeja = &st.panes[&2].inbox;
+        assert_eq!(bandeja.iter().filter(|m| m.summary.contains("tarea #1 lista")).count(), 1, "el resultado llega una vez");
+        assert!(!bandeja.iter().any(|m| m.summary.contains("sin cerrar")), "sin aviso de «sin cerrar»");
     }
 }

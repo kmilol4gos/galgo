@@ -7,6 +7,10 @@ const executable = __GALGO_EXECUTABLE__;
 const SEND_TIMEOUT_MS = 300;
 /** Longitud máxima del resumen, contada en puntos de código (no corta pares suplentes). */
 const SUMMARY_CHARS = 2400;
+/** Tiempo máximo para pedir lo siguiente al daemon. La petición no bloquea a PI: va en segundo plano. */
+const PULL_TIMEOUT_MS = 2000;
+/** Cada cuánto se mira si hay algo que entregar cuando PI está libre (tareas o resultados nuevos). */
+const PULL_EVERY_MS = 3000;
 
 /** Corta un texto por puntos de código, para no dejar medio emoji (un suplente suelto no es JSON válido). */
 const cut = (text: string, max: number) => Array.from(text).slice(0, max).join("");
@@ -20,6 +24,10 @@ export default function (pi: ExtensionAPI) {
   let last: any = undefined;
   let queue: any[] = [];
   let draining = false;
+  // Diálogo de PI abierto (un ui_prompt): no se entrega nada mientras la persona responde.
+  let dialogo = false;
+  let pulling = false;
+  let lastCtx: any = undefined;
 
   const send = (payload: object) => new Promise<void>((resolve) => {
     try {
@@ -33,6 +41,45 @@ export default function (pi: ExtensionAPI) {
       child.stdin.end(JSON.stringify(payload));
     } catch { resolve(); }
   });
+
+  // Pide al daemon lo siguiente para este panel (su tarea o los resultados). Devuelve el texto, o "" si no hay nada.
+  // El daemon no escribe en ninguna terminal: el texto solo sale por la API de PI (ver `pullIfFree`).
+  const pull = () => new Promise<string>((resolve) => {
+    try {
+      const child = spawn(executable, ["hook", "pi"], { stdio: ["pipe", "pipe", "ignore"] });
+      let out = "";
+      let finished = false;
+      const finish = (text: string) => { if (!finished) { finished = true; clearTimeout(timer); resolve(text); } };
+      const timer = setTimeout(() => { child.kill("SIGKILL"); finish(""); }, PULL_TIMEOUT_MS);
+      child.stdout.on("data", (chunk) => { out += String(chunk); });
+      child.on("error", () => finish(""));
+      child.on("close", () => finish(out.trim()));
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ type: "pull" }));
+    } catch { resolve(""); }
+  });
+
+  // Entrega solo con PI libre y sin diálogo, y sin tocar lo que la persona escribe: no se entrega si ya hay texto en el
+  // editor (podría estar escribiendo), y sendUserMessage no escribe en el editor. Si el turno empezó mientras se pedía,
+  // el mensaje se encola como follow-up en vez de interrumpir.
+  const pullIfFree = async (ctx: any) => {
+    if (!enabled || pulling || dialogo) return;
+    try {
+      if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText().trim() !== "") return;
+    } catch { return; }
+    pulling = true;
+    try {
+      const text = await pull();
+      if (text) {
+        let idle = true;
+        try { idle = ctx.isIdle(); } catch { idle = false; }
+        pi.sendUserMessage(text, idle ? undefined : { deliverAs: "followUp" });
+      }
+    } catch {
+      // Límite conocido: si PI rechaza el mensaje aquí, el daemon ya lo dio por entregado y no se reintenta.
+    }
+    finally { pulling = false; }
+  };
 
   const drain = async () => {
     if (draining) return;
@@ -61,11 +108,17 @@ export default function (pi: ExtensionAPI) {
     void drain();
   };
 
+  // Un temporizador de fondo (sin mantener vivo el proceso) mira si hay algo que entregar cuando PI está libre.
+  const timer: any = setInterval(() => { if (lastCtx) void pullIfFree(lastCtx); }, PULL_EVERY_MS);
+  timer.unref?.();
+
   pi.on("session_start", (_event, ctx) => {
     enabled = Boolean(ctx.hasUI) && (ctx.mode === "tui" || ctx.mode === "rpc");
     if (!enabled) return;
+    lastCtx = ctx;
     active = !ctx.isIdle();
     report({ type: "session_start", idle: !active }, ctx);
+    void pullIfFree(ctx);
   });
   pi.on("before_agent_start", (event, ctx) => {
     if (event.messageType === "user") {
@@ -82,14 +135,18 @@ export default function (pi: ExtensionAPI) {
     last = [...event.messages].reverse().find((m: any) => m.role === "assistant");
   });
   pi.on("ui_prompt_start", (event: any, ctx) => {
+    dialogo = true;
     report({ type: "ui_prompt_start", title: event.title ?? event.reason }, ctx);
   });
   // Siempre con el estado real: si el diálogo se abrió fuera de un turno, vuelve a idle.
   pi.on("ui_prompt_end", (_event, ctx) => {
+    dialogo = false;
     report({ type: "ui_prompt_end", active }, ctx);
+    void pullIfFree(ctx);
   });
   pi.on("agent_settled", (event, ctx) => {
     active = false;
+    lastCtx = ctx;
     const reason: string | undefined = last?.stopReason;
     const text = Array.isArray(last?.content)
       ? last.content.filter((x: any) => x.type === "text").map((x: any) => x.text).join("\n")
@@ -109,5 +166,6 @@ export default function (pi: ExtensionAPI) {
       error = `se detuvo con stopReason=${reason ?? "desconocido"}`;
     }
     report({ type: "agent_settled", outcome, summary, error: error ? cut(error, SUMMARY_CHARS) : undefined }, ctx);
+    void pullIfFree(ctx);
   });
 }

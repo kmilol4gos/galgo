@@ -166,6 +166,10 @@ pub fn run_hook(agent: Agent) -> i32 {
         let _ = std::io::stdin().read_to_string(&mut input);
     }
     let payload = serde_json::from_str::<Value>(&input).unwrap_or(Value::Null);
+    // PI pide lo suyo cuando está libre: el daemon responde con el texto y no se escribe en ninguna terminal.
+    if matches!(agent, Agent::Pi) && payload.get("type").and_then(Value::as_str) == Some("pull") {
+        return pull_pi();
+    }
     let mapped = match agent {
         Agent::Claude => map_event(&payload),
         Agent::Pi => crate::pi::map_event(&payload),
@@ -643,4 +647,17 @@ mod tests {
             r"'/Users/a b/it'\''s/galgo' hook claude 2>/dev/null || true # galgo-hook"
         );
     }
+}
+
+/// `galgo hook pi` con `{"type":"pull"}`: el siguiente mensaje para este panel (su tarea o los resultados), por stdout.
+/// Sin nada que entregar, no imprime nada. Siempre sale con 0.
+fn pull_pi() -> i32 {
+    let Ok(resp) = galgo_proto::client::request(&galgo_proto::Request::Recoger) else { return 0 };
+    if !resp.ok {
+        return 0;
+    }
+    if let Some(texto) = resp.data.get("texto").and_then(Value::as_str) {
+        print!("{texto}");
+    }
+    0
 }
