@@ -4,6 +4,7 @@ mod cwd;
 mod peer;
 mod persist;
 mod propuestas;
+mod retomar;
 mod usage;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -1968,7 +1969,7 @@ impl Daemon {
         // Aprobar, rechazar y resolver propuestas es de la persona: ningún panel lo hace, ni crea agentes de una propuesta.
         if sender.is_some() {
             match req {
-                Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } => {
+                Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Retomar { .. } => {
                     bail!("solo la persona aprueba o rechaza las propuestas: esta llamada viene de un panel")
                 }
                 Request::Spawn { propuesta: Some(_), .. } => bail!("un panel no crea agentes de una propuesta aprobada"),
@@ -2476,6 +2477,51 @@ impl Daemon {
                 let (id, aviso) = self.state.lock().unwrap().proponer(from, proyecto, agentes)?;
                 self.notify.notify_waiters();
                 Ok(json!({ "id": id, "estado": "pendiente de aprobación", "aviso": aviso }))
+            }
+            Request::Retomar { pane, nueva } => {
+                let (id, sesion) = {
+                    let mut st = self.state.lock().unwrap();
+                    let id = st.resolve(&pane)?;
+                    let p = &st.panes[&id];
+                    if p.ghost || p.exited {
+                        bail!("el panel {} no tiene una terminal viva", p.name);
+                    }
+                    // Con la terminal ocupada no se escribe nada: algo corre, o la persona está escribiendo.
+                    if !retomar::terminal_libre(p.fg_pid(), p.pid, p.linea_de_prompt_libre()) {
+                        bail!("la terminal de {} está ocupada: hay algo corriendo o escribiendo; no se escribe nada", p.name);
+                    }
+                    let (argv, orquestado, sesion) = match (&p.retomable, nueva) {
+                        (Some(r), false) => {
+                            if !retomar::sesion_valida(&r.session_id) {
+                                bail!("el id de sesión guardado no es válido: abre una nueva");
+                            }
+                            let config = retomar::carpeta_de_claude().ok_or_else(|| anyhow!("no encuentro la carpeta de Claude"))?;
+                            if !retomar::sesion_existe(&config, &r.session_id) {
+                                bail!("la sesión {} ya no está en Claude (su archivo no existe): ofrece abrir una nueva", r.session_id);
+                            }
+                            let argv = retomar::argv_retomar(&r.argv, &r.session_id).map_err(|e| anyhow!(e))?;
+                            (argv, r.orquestado, Some(r.session_id.clone()))
+                        }
+                        (None, false) => bail!("{} no tiene una sesión de Claude conocida: puedes abrir una nueva", p.name),
+                        (r, true) => {
+                            let base = match r {
+                                Some(r) => r.argv.clone(),
+                                None => p.claude_argv.clone().ok_or_else(|| anyhow!("no hay argumentos de Claude guardados para {}", p.name))?,
+                            };
+                            (base, true, None)
+                        }
+                    };
+                    let orden = retomar::orden_de_shell(&argv);
+                    let p = st.panes.get_mut(&id).unwrap();
+                    let input = p.input.clone();
+                    input.try_send(orden.into_bytes()).map_err(|_| anyhow!("no pude escribir en la terminal"))?;
+                    // Escrita la orden: la sesión queda consumida y el panel vuelve a ser el agente (orquestado si lo era).
+                    p.retomable = None;
+                    p.orquestador = orquestado;
+                    (id, sesion)
+                };
+                self.notify.notify_waiters();
+                Ok(json!({ "id": id, "sesion": sesion }))
             }
             Request::Propuestas => {
                 let st = self.state.lock().unwrap();
@@ -2987,7 +3033,7 @@ impl Daemon {
 
 /// Peticiones que solo hace la persona (la GUI): las propuestas, y crear agentes de una propuesta aprobada.
 fn es_solo_persona(req: &Request) -> bool {
-    matches!(req, Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Spawn { propuesta: Some(_), .. })
+    matches!(req, Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Retomar { .. } | Request::Spawn { propuesta: Some(_), .. })
 }
 
 async fn serve(d: Arc<Daemon>, stream: UnixStream) {
@@ -5422,6 +5468,42 @@ mod decision_texto_tests {
         }
         assert!(escrito.contains("[galgo] la persona rechazó tu propuesta de revisor: no se creó nada"), "{escrito:?}");
         assert!(!escrito.contains("viene de otro agente") && !escrito.contains("falló") && !escrito.contains("#1"), "{escrito:?}");
+    }
+}
+
+#[cfg(test)]
+mod retomar_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Con la terminal ocupada no se escribe nada: el error lo dice y la sesión sigue guardada para otra vez.
+    #[test]
+    fn retomar_con_la_terminal_ocupada_no_escribe_nada() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _x = vivo(&mut st, 1, "revisor", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().prompt_libre.store(false, Ordering::SeqCst);
+        st.panes.get_mut(&1).unwrap().retomable = Some(Retomable {
+            session_id: "0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into(),
+            argv: vec!["claude".into(), "--settings".into(), "{}".into()],
+            orquestado: true,
+        });
+        let d = daemon_con(st);
+        let err = r.block_on(d.handle(None, Request::Retomar { pane: "1".into(), nueva: false })).unwrap_err().to_string();
+        assert!(err.contains("ocupada"), "{err}");
+        assert!(d.state.lock().unwrap().panes[&1].retomable.is_some(), "la sesión sigue guardada");
+    }
+
+    /// Retomar solo lo pide la persona: un panel no puede.
+    #[test]
+    fn un_panel_no_puede_retomar() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _x = vivo(&mut st, 1, "revisor", true, Status::Idle);
+        let d = daemon_con(st);
+        let err = r.block_on(d.handle(Some(1), Request::Retomar { pane: "1".into(), nueva: true })).unwrap_err().to_string();
+        assert!(err.contains("solo la persona"), "{err}");
     }
 }
 

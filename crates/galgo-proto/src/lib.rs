@@ -229,6 +229,9 @@ pub enum Request {
     },
     /// Propuestas pendientes de decisión (para la GUI).
     Propuestas,
+    /// Retoma la sesión de Claude de un panel (tras un reinicio). Solo la persona (GUI); con `nueva`, abre una nueva con
+    /// los mismos argumentos. Escribe la orden en la shell solo si la terminal está libre.
+    Retomar { pane: String, nueva: bool },
     /// La persona aprueba o rechaza una propuesta. Al aprobar, `resumen` es la huella de lo que mostró (ver `PropuestaInfo`):
     /// si no coincide con lo que el daemon tiene, no se crea nada.
     DecidirPropuesta {
