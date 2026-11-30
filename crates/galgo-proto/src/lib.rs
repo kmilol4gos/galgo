@@ -229,6 +229,9 @@ pub enum Request {
     },
     /// Propuestas pendientes de decisión (para la GUI).
     Propuestas,
+    /// Lo siguiente que recibe el panel que lo pide (solo PI, cuando está libre): su tarea o sus resultados. El daemon
+    /// no escribe nada en su terminal: la extensión lo envía con su propia API.
+    Recoger,
     /// Retoma la sesión de Claude de un panel (tras un reinicio). Solo la persona (GUI); con `nueva`, abre una nueva con
     /// los mismos argumentos. Escribe la orden en la shell solo si la terminal está libre.
     Retomar { pane: String, nueva: bool },

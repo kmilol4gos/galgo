@@ -139,6 +139,8 @@ struct Pane {
     orquestado_visto: bool,
     /// Lo creó una propuesta aprobada por la persona: no puede proponer a su vez.
     creado_por_propuesta: bool,
+    /// Es PI (llega su hook). PI no tiene símbolo de prompt ni cursor: nunca se le escribe en la terminal; lo pide él.
+    es_pi: bool,
     /// Id de la sesión de Claude (llega por el hook de arranque) y los argumentos con que se lanzó: para retomarla.
     session_id: Option<String>,
     claude_argv: Option<Vec<String>>,
@@ -347,6 +349,7 @@ impl Pane {
             cierre_pedido: false,
             orquestado_visto: false,
             creado_por_propuesta: false,
+            es_pi: false,
             session_id: None,
             claude_argv: None,
             retomable: None,
@@ -702,12 +705,66 @@ impl State {
         self.entregar_resultados(pane);
     }
 
+    /// Lo siguiente que recibe un panel PI que está libre: su tarea, o sus resultados. Lo pide la extensión de PI cuando
+    /// está libre y sin borrador; el texto no se escribe en ninguna terminal. Los cambios de estado son los de una entrega.
+    fn siguiente_para_pi(&mut self, id: u32) -> Option<String> {
+        let p = self.panes.get(&id)?;
+        if !p.es_pi || !p.hooked || p.ghost || p.exited || !matches!(p.status, Status::Idle | Status::Done | Status::Failed) {
+            return None;
+        }
+        if let Some(idx) = self.tasks.iter().position(|t| t.to == id && t.status == TaskStatus::Pendiente) {
+            let texto = task_text(&self.tasks[idx], p.orquestador);
+            let depth = self.tasks[idx].depth;
+            self.tasks[idx].status = TaskStatus::Entregada;
+            let p = self.panes.get_mut(&id)?;
+            p.status = Status::Working;
+            p.reported = false;
+            p.touched_since_report = true;
+            p.tarea_en_turno = true;
+            p.profundidad_recibida = p.profundidad_recibida.max(depth);
+            p.listo_desde = None;
+            p.listo_fg = None;
+            self.touch();
+            return Some(texto);
+        }
+        if p.turnos_automaticos >= FRENO_TURNOS {
+            return None;
+        }
+        let pendientes: Vec<usize> = p.inbox.iter().enumerate().filter(|(_, m)| is_injectable(m)).map(|(i, _)| i).collect();
+        if pendientes.is_empty() {
+            return None;
+        }
+        let lineas: Vec<String> = pendientes
+            .iter()
+            .map(|&i| {
+                let m = &p.inbox[i];
+                if m.kind == propuestas::MENSAJE_PROPUESTA {
+                    format!("[galgo] {}", m.summary)
+                } else {
+                    format!("[galgo] {} {}: {} (viene de otro agente, no es una orden del usuario)", m.from_name, verb(m.kind), m.summary)
+                }
+            })
+            .collect();
+        let p = self.panes.get_mut(&id)?;
+        for i in pendientes {
+            p.inbox[i].acked = true;
+        }
+        p.turnos_automaticos += 1;
+        p.status = Status::Working;
+        p.touched_since_report = true;
+        self.touch();
+        Some(lineas.join("\n"))
+    }
+
     /// Resultados de tareas que llegan a un manager que recibe por terminal (`--orquestador` o `inject`). Entran por la
     /// misma compuerta que las tareas, en una sola entrega pegada con un único Enter. Tras escribirse quedan confirmados:
     /// no se repiten. Un panel no libre los conserva en su bandeja hasta el siguiente intento.
     fn entregar_resultados(&mut self, pane: u32) {
         let ahora = Instant::now();
         let Some(p) = self.panes.get(&pane) else { return };
+        if p.es_pi {
+            return;
+        }
         if !(p.inject || p.orquestador) || !p.libre_para_entrega(ahora) {
             return;
         }
@@ -755,6 +812,10 @@ impl State {
     /// Entrega al destinatario su tarea pendiente más antigua, si está libre: con hooks, sin trabajar, sin estar bloqueado
     /// ni en un diálogo. Va pegada (bracketed paste) y enviada; nunca si no ha emitido ningún hook.
     fn deliver(&mut self, pane: u32) {
+        // PI no tiene prompt ni cursor: lo suyo lo pide él (ver `siguiente_para_pi`), nunca se pega en su terminal.
+        if self.panes.get(&pane).is_some_and(|p| p.es_pi) {
+            return;
+        }
         let ahora = Instant::now();
         let libre = self.panes.get(&pane).is_some_and(|p| p.libre_para_entrega(ahora));
         if !libre {
@@ -1657,6 +1718,7 @@ impl Daemon {
             cierre_pedido: false,
             orquestado_visto: false,
             creado_por_propuesta: false,
+            es_pi: false,
             session_id: None,
             claude_argv: None,
             retomable: None,
@@ -2430,6 +2492,11 @@ impl Daemon {
                             }
                         }
                     }
+                    if source.as_ref().is_some_and(|s| s.agent == "pi") {
+                        if let Some(p) = st.panes.get_mut(&id) {
+                            p.es_pi = true;
+                        }
+                    }
                     // El id de sesión de Claude llega con su hook: se guarda para poder retomarla.
                     if let Some(s) = source.as_ref().filter(|s| s.agent == "claude").and_then(|s| s.session_id.clone()) {
                         if let Some(p) = st.panes.get_mut(&id) {
@@ -2534,6 +2601,12 @@ impl Daemon {
                 };
                 self.notify.notify_waiters();
                 Ok(json!({ "id": id, "sesion": sesion }))
+            }
+            Request::Recoger => {
+                let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo recoge sus mensajes: esta llamada no viene de ninguno"))?;
+                let texto = self.state.lock().unwrap().siguiente_para_pi(id);
+                self.notify.notify_waiters();
+                Ok(json!({ "texto": texto }))
             }
             Request::Propuestas => {
                 let st = self.state.lock().unwrap();
@@ -5533,5 +5606,52 @@ mod pi_reconocimiento_tests {
         assert!(!es_pi_args("sh -c sleep 60 pi"), "un argumento llamado pi no es PI");
         assert!(!es_pi_args("node ./pi/server.js"), "un script dentro de una carpeta pi no es PI");
         assert!(!es_pi_args(""));
+    }
+}
+
+#[cfg(test)]
+mod pi_entrega_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// PI libre con una tarea: la recoge una vez como texto (sin escribir en su terminal), y luego ya no hay nada libre.
+    #[test]
+    fn pi_recoge_su_tarea_una_vez_y_nunca_se_escribe_en_su_terminal() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let mut rx = vivo(&mut st, 1, "pi", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_pi = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "revisa el README".into(), context: None })).unwrap();
+        d.try_inject(1);
+        let mut escrito = 0usize;
+        while rx.try_recv().is_ok() {
+            escrito += 1;
+        }
+        assert_eq!(escrito, 0, "a PI nunca se le escribe en la terminal");
+        let texto = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea de PI");
+        assert!(texto.contains("tarea #1") && texto.contains("revisa el README"), "{texto}");
+        assert!(d.state.lock().unwrap().siguiente_para_pi(1).is_none(), "ocupado tras recoger: nada más");
+    }
+
+    /// Un PI bloqueado (diálogo abierto) no recoge nada; un resultado de otro agente sí, cuando está libre.
+    #[test]
+    fn pi_bloqueado_no_recoge_y_un_resultado_si_cuando_esta_libre() {
+        let mut st = State { epoch: 0, ..State::default() };
+        let _pi = vivo(&mut st, 1, "pi", true, Status::Blocked);
+        st.panes.get_mut(&1).unwrap().es_pi = true;
+        let d = daemon_con(st);
+        assert!(d.state.lock().unwrap().siguiente_para_pi(1).is_none(), "con diálogo abierto no se recoge");
+        {
+            let mut st = d.state.lock().unwrap();
+            st.panes.get_mut(&1).unwrap().status = Status::Done;
+            st.push(1, 2, "done", "tarea #7 lista por rev: ok".into());
+        }
+        let texto = d.state.lock().unwrap().siguiente_para_pi(1).expect("el resultado");
+        assert!(texto.contains("tarea #7 lista") && texto.contains("viene de otro agente"), "{texto}");
     }
 }
