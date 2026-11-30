@@ -753,6 +753,11 @@ fn recortar(texto: &str, max: usize) -> String {
     }
 }
 
+/// Un panel que murió con el daemon pero tiene una sesión de Claude que retomar: vuelve con una shell en su sitio.
+fn fantasma_retomable(p: &PaneInfo) -> bool {
+    p.status == Status::Exited && p.retomable
+}
+
 /// Panel que enfoca la GUI cuando no hay otro: uno vivo antes que uno terminado.
 fn foco_inicial(panes: &[PaneInfo]) -> Option<u32> {
     panes.iter().find(|p| p.status != Status::Exited).or(panes.first()).map(|p| p.id)
@@ -2336,7 +2341,8 @@ fn intentar_restaurar(app: &mut App) -> Task<Message> {
         app.ws_pendiente = Some(v);
     }
     let v = app.ws_pendiente.clone().unwrap_or(serde_json::Value::Null);
-    let presentes: std::collections::HashSet<&str> = app.panes.iter().map(|p| p.name.as_str()).collect();
+    // Un fantasma retomable (su shell murió con el daemon) no cuenta como presente: su shell se relanza en su sitio.
+    let presentes: std::collections::HashSet<&str> = app.panes.iter().filter(|p| !fantasma_retomable(p)).map(|p| p.name.as_str()).collect();
     let faltan: Vec<String> = workspace::nombres(&v).into_iter().filter(|n| !presentes.contains(n.as_str())).collect();
     let mut tareas = Vec::new();
     if app.ws_intentos == 0 {
@@ -6989,3 +6995,24 @@ mod equipo_en_proyecto_tests {
         assert_eq!(sin.key, "equipo", "sin proyecto, como hasta ahora");
     }
 }
+
+#[cfg(test)]
+mod fantasma_retomable_tests {
+    use super::*;
+
+    fn panel(estado: Status, retomable: bool) -> PaneInfo {
+        let mut p: PaneInfo = serde_json::from_value(serde_json::json!({ "id": 1, "name": "jefe8", "status": "idle", "cmd": [], "unacked": 0, "orphan": false })).unwrap();
+        p.status = estado;
+        p.retomable = retomable;
+        p
+    }
+
+    /// Solo un fantasma con sesión cuenta como ausente (se relanza su shell); un panel vivo o un fantasma sin sesión no.
+    #[test]
+    fn solo_el_fantasma_con_sesion_se_relanza() {
+        assert!(fantasma_retomable(&panel(Status::Exited, true)));
+        assert!(!fantasma_retomable(&panel(Status::Idle, true)), "vivo: no");
+        assert!(!fantasma_retomable(&panel(Status::Exited, false)), "fantasma sin sesión: no");
+    }
+}
+
