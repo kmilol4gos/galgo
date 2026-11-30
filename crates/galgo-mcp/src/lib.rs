@@ -204,7 +204,7 @@ fn build_request(name: &str, args: &Value, env: &Env) -> Result<Request, String>
             workspace: opt_str(args, "workspace"),
             worktree: opt_str(args, "worktree"),
             // Un agente no lanza paneles orquestados: esa marca solo la pone la CLI del usuario.
-            orquestador: false, propuesta: None,
+            orquestador: false, propuesta: None, claude_argv: None,
         }),
         "galgo_send" => Ok(Request::Send {
             pane: str_arg(args, "pane")?,
