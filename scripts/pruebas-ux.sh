@@ -165,4 +165,26 @@ foto 25-propuesta-rechazada 10; cerrar_ventana
 propone jefe '{"agentes":[{"nombre":"docs-4","papel":"documenta el modo orquestador","instrucciones":"Primer párrafo con contexto largo para que se vea el desplazamiento.\n\nSegundo párrafo con más detalles sobre lo que hay que documentar y cómo.\n\nTercer párrafo: no toques el código, solo la documentación del modo orquestador en docs/."}]}'
 abrir "esperar 24" "ventana 700 480" "propuesta" "esperar 16"
 foto 26-recuadro-estrecho 8; cerrar
+echo "8. retomar: «+ Agregar → Claude» en un proyecto creado en la ventana; reinicio; aviso y ⌘⇧R en la misma píldora"
+# Claude de mentira: un shell que ejecuta lo que le llega y, al arrancar, imprime sus argumentos. Su sesión está en una
+# carpeta de configuración de prueba (CLAUDE_CONFIG_DIR): retomar escribe «claude --resume <id>» en su terminal.
+nuevo; mkdir -p "$T/bin" "$T/cfg/projects/prueba"
+SESION=0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab
+touch "$T/cfg/projects/prueba/$SESION.jsonl"
+printf '#!/bin/sh\necho "claude-de-mentira $*"\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
+export PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/cfg"
+"$G" spawn shell8 --cwd "$CARPETA" -- /bin/zsh >/dev/null
+# En la ventana: proyecto nuevo, y «+ Agregar → Claude» (el segundo elemento del menú).
+abrir "esperar 24" "tecla cmd+shift+n" "texto retomar8" "tecla enter" "esperar 30" "agregar" "elegir 1" "esperar 24" "esperar 8"
+foto 26-agregar-claude-proyecto 10; cerrar_ventana
+# La sesión llega por el hook de arranque, desde el propio panel de Claude.
+NOMBRE_CLAUDE=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="retomar8" and p.get("agent")), ""))')
+"$G" send "$NOMBRE_CLAUDE" "printf '%s\n' '{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"session_id\":\"$SESION\"}' | nocorrect \"$G\" hook claude" >/dev/null
+/bin/sleep 2
+# Reinicio del daemon (con los scripts): la sesión queda guardada; la GUI guardó el sitio del panel al cerrar.
+"$G" stop >/dev/null 2>&1; /bin/sleep 1; "$G" ls >/dev/null 2>&1
+abrir "esperar 24" "esperar 16"
+foto 27-aviso-retomar 8; cerrar_ventana
+abrir "esperar 24" "esperar 16" "tecla cmd+shift+r" "esperar 60"
+foto 28-retomado 12; cerrar
 echo "capturas en $SALIDA: hay que mirarlas una a una"
