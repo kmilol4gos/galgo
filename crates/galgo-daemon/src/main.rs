@@ -72,6 +72,15 @@ impl InboxMsg {
     }
 }
 
+/// Una sesión de Claude que se puede retomar en un panel: su id, los argumentos con que se lanzó y si era orquestada.
+/// Solo en la memoria y en el estado guardado; retomar la lanza la persona.
+#[derive(Debug, Clone)]
+struct Retomable {
+    session_id: String,
+    argv: Vec<String>,
+    orquestado: bool,
+}
+
 struct Pane {
     id: u32,
     name: String,
@@ -129,6 +138,11 @@ struct Pane {
     orquestado_visto: bool,
     /// Lo creó una propuesta aprobada por la persona: no puede proponer a su vez.
     creado_por_propuesta: bool,
+    /// Id de la sesión de Claude (llega por el hook de arranque) y los argumentos con que se lanzó: para retomarla.
+    session_id: Option<String>,
+    claude_argv: Option<Vec<String>>,
+    /// Sesión que se puede retomar tras un reinicio (ver `Retomable`). Nada se lanza solo.
+    retomable: Option<Retomable>,
     /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
     estado_desde: Option<u64>,
     /// Estado que vio el último `tick` (para detectar el cambio).
@@ -332,6 +346,9 @@ impl Pane {
             cierre_pedido: false,
             orquestado_visto: false,
             creado_por_propuesta: false,
+            session_id: None,
+            claude_argv: None,
+            retomable: None,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -874,6 +891,11 @@ impl State {
     /// su antiguo manager. Todo lo que apuntaba a `gid` pasa a apuntar a `new_id`. Devuelve cuántos heredó.
     fn absorb_ghost(&mut self, gid: u32, new_id: u32, inherit: bool, pane: &mut Pane) -> usize {
         let Some(g) = self.panes.remove(&gid) else { return 0 };
+        // La sesión retomable y la marca de propuesta sobreviven a que la shell nueva ocupe el panel.
+        pane.retomable = g.retomable.clone();
+        pane.session_id = g.session_id.clone();
+        pane.claude_argv = g.claude_argv.clone();
+        pane.creado_por_propuesta |= g.creado_por_propuesta;
         let mut inherited = 0;
         if inherit {
             let mut inbox = g.inbox;
@@ -948,6 +970,7 @@ impl State {
             hooked: p.hooked,
             frenado: p.turnos_automaticos >= FRENO_TURNOS,
             resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
+            retomable: p.retomable.is_some(),
             resuelto_para_agente: p.orquestador
                 && p.status == Status::Done
                 && self
@@ -1621,6 +1644,9 @@ impl Daemon {
             cierre_pedido: false,
             orquestado_visto: false,
             creado_por_propuesta: false,
+            session_id: None,
+            claude_argv: None,
+            retomable: None,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -2001,7 +2027,7 @@ impl Daemon {
     async fn handle(self: &Arc<Self>, sender: Option<u32>, req: Request) -> Result<Value> {
         self.autorizar(sender, &req)?;
         match req {
-            Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador, propuesta } => {
+            Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador, propuesta, claude_argv } => {
                 let rama = worktree.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
                 let (cwd, workspace) = match rama {
                     // Worktree propio: el panel arranca dentro, y el workspace sale del repo original, no del worktree.
@@ -2034,6 +2060,7 @@ impl Daemon {
                 if let Some(p) = st.panes.get_mut(&id) {
                     p.orquestador = orquestador;
                     p.creado_por_propuesta = propuesta.is_some();
+                    p.claude_argv = claude_argv;
                 }
                 st.touch();
                 let mut v = serde_json::to_value(st.info(&st.panes[&id], self.orphan_secs))?;
@@ -2388,6 +2415,12 @@ impl Daemon {
                                     }
                                 }
                             }
+                        }
+                    }
+                    // El id de sesión de Claude llega con su hook: se guarda para poder retomarla.
+                    if let Some(s) = source.as_ref().filter(|s| s.agent == "claude").and_then(|s| s.session_id.clone()) {
+                        if let Some(p) = st.panes.get_mut(&id) {
+                            p.session_id = Some(s);
                         }
                     }
                     if let Some(t) = texto_hook {
@@ -4357,7 +4390,7 @@ mod orquestador_tests {
         assert!(r.block_on(d.handle(Some(4), envia("4"))).is_ok(), "ni a sí mismo está prohibido");
         let lanza = Request::Spawn {
             name: "nuevo".into(), cmd: vec!["bash".into()], cwd: None, manager: None, inject: false, rows: 24, cols: 80,
-            workspace: None, worktree: None, orquestador: true, propuesta: None,
+            workspace: None, worktree: None, orquestador: true, propuesta: None, claude_argv: None,
         };
         assert!(r.block_on(d.handle(Some(4), lanza)).is_err(), "un agente orquestado no lanza paneles");
         assert!(r.block_on(d.handle(Some(1), Request::Shutdown)).is_err(), "un panel no detiene el daemon");
@@ -5217,7 +5250,7 @@ mod propuestas_flujo_tests {
         }
         let spawn = Request::Spawn {
             name: "x".into(), cmd: vec!["claude".into()], cwd: None, manager: None, inject: false, rows: 24, cols: 80,
-            workspace: None, worktree: None, orquestador: false, propuesta: Some(1),
+            workspace: None, worktree: None, orquestador: false, propuesta: Some(1), claude_argv: None,
         };
         let err = r.block_on(d.handle(Some(1), spawn)).unwrap_err().to_string();
         assert!(err.contains("no crea agentes de una propuesta"), "{err}");

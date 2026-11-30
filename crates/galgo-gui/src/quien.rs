@@ -291,6 +291,7 @@ mod tests {
             estado_desde: desde,
             texto: None,
             resuelto_para_agente: false,
+            retomable: false,
         }
     }
 

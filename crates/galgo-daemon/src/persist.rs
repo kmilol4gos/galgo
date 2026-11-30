@@ -77,6 +77,11 @@ pub struct SavedPane {
     /// Lo creó una propuesta aprobada: no puede proponer, ni tras reiniciar el daemon. Un estado anterior no lo tiene.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub creado_por_propuesta: bool,
+    /// Id de la sesión de Claude del panel y los argumentos con que se lanzó (para retomarla). Estados anteriores: ausentes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_argv: Option<Vec<String>>,
     /// El panel tenía proceso al guardar. Al restaurar, su manager recibe el aviso de que ya no existe.
     pub alive: bool,
     pub inbox: Vec<SavedMsg>,
@@ -303,6 +308,8 @@ pub fn snapshot(st: &State) -> Saved {
                 cwd: p.cwd_vivo(),
                 orquestador: p.orquestador,
                 creado_por_propuesta: p.creado_por_propuesta,
+                session_id: p.session_id.clone(),
+                claude_argv: p.claude_argv.clone(),
                 alive: !p.ghost && !p.exited,
                 inbox: p
                     .inbox
@@ -394,6 +401,14 @@ pub fn restore(st: &mut State, saved: Saved) {
         let mut pane = Pane::ghost(sp.id, sp.name, sp.cmd, sp.manager, inbox, sp.workspace, sp.cwd);
         pane.orquestador = sp.orquestador;
         pane.creado_por_propuesta = sp.creado_por_propuesta;
+        pane.session_id = sp.session_id.clone();
+        pane.claude_argv = sp.claude_argv.clone();
+        // Tras un reinicio la shell no es el agente: no queda orquestada. Si había una sesión de Claude, queda para retomar.
+        pane.retomable = match (sp.session_id.clone(), sp.claude_argv.clone()) {
+            (Some(session_id), Some(argv)) => Some(crate::Retomable { session_id, argv, orquestado: sp.orquestador }),
+            _ => None,
+        };
+        pane.orquestador = false;
         st.panes.insert(sp.id, pane);
     }
     // El aviso va después de cargar todos los paneles, para que el nombre del que se fue esté disponible.
@@ -471,6 +486,8 @@ mod tests {
                     alive: true,
                     orquestador: false,
                     creado_por_propuesta: false,
+                    session_id: None,
+                    claude_argv: None,
                     inbox: vec![SavedMsg { id: (1 << 32) | 1, from: 1, from_name: "mgr".into(), kind: "done".into(), summary: "previo".into(), created_unix: unix_now() }],
                 },
                 SavedPane {
@@ -483,6 +500,8 @@ mod tests {
                     alive: true,
                     orquestador: false,
                     creado_por_propuesta: false,
+                    session_id: None,
+                    claude_argv: None,
                     inbox: vec![SavedMsg { id: (2 << 32) | 4, from: 2, from_name: "w".into(), kind: "done".into(), summary: "hecho".into(), created_unix: unix_now() }],
                 },
             ],
@@ -685,11 +704,13 @@ mod marca_persistente_tests {
     /// «Creado por propuesta» sobrevive al guardado; un estado anterior (sin el campo) se carga como no creado.
     #[test]
     fn la_marca_de_creado_por_propuesta_se_guarda() {
-        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, alive: true, inbox: vec![] };
+        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![] };
         let json = serde_json::to_string(&con).unwrap();
         assert!(json.contains("creado_por_propuesta"));
         let vuelta: SavedPane = serde_json::from_str(&json).unwrap();
         assert!(vuelta.creado_por_propuesta);
+        assert_eq!(vuelta.session_id.as_deref(), Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab"), "la sesión sobrevive al guardado");
+        assert_eq!(vuelta.claude_argv.as_ref().map(Vec::len), Some(3), "y los argumentos con que se lanzó");
         let anterior: SavedPane = serde_json::from_str(r#"{"id":2,"name":"x","cmd":[],"manager":null,"alive":false,"inbox":[]}"#).unwrap();
         assert!(!anterior.creado_por_propuesta, "un estado anterior no marca nada");
     }

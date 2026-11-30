@@ -216,6 +216,9 @@ pub enum Request {
         /// Id de la propuesta aprobada que crea este agente. Un agente así no puede proponer (ver `Proponer`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         propuesta: Option<u64>,
+        /// Argumentos de arranque de Claude (sin el shell que lo envuelve): para retomar la sesión con los mismos.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude_argv: Option<Vec<String>>,
     },
     /// Un agente propone crear otros (y, si hace falta, un proyecto). Solo lo aprueba la persona: queda pendiente hasta
     /// `DecidirPropuesta` (desde fuera de galgo) y el resultado vuelve al proponente como un mensaje.
@@ -566,6 +569,9 @@ pub struct PaneInfo {
     /// Resultado sin confirmar que espera en el panel (el primero): «<de> <verbo>: <resumen>». Lo ve la GUI en un fantasma.
     #[serde(default)]
     pub resultado_pendiente: Option<String>,
+    /// Hay una sesión de Claude que se puede retomar en este panel (tras un reinicio del daemon). Nada se lanza solo.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retomable: bool,
     /// Orquestado, terminó tras cerrar una tarea que le delegó otro agente: su resultado ya va a ese agente, no pide a la
     /// persona. Ausente en daemons anteriores (false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -670,6 +676,7 @@ mod tests_grupos {
             estado_desde: None,
             texto: None,
             resuelto_para_agente: false,
+            retomable: false,
         }
     }
 

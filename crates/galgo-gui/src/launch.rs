@@ -83,7 +83,7 @@ pub fn spawn_request(name: &str, cmd: Vec<String>, cwd: &str, workspace: Option<
         cols,
         workspace,
         worktree: None,
-        orquestador: false, propuesta: None,
+        orquestador: false, propuesta: None, claude_argv: None,
     }
 }
 
@@ -107,8 +107,10 @@ pub fn orquestado_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option
     let orden: Vec<String> = argv.iter().map(|a| citar_sh(a)).collect();
     let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{}; exec {shell} -i", orden.join(" "))];
     let mut req = spawn_request(name, cmd, cwd, workspace, rows, cols);
-    if let Request::Spawn { orquestador, .. } = &mut req {
+    if let Request::Spawn { orquestador, claude_argv, .. } = &mut req {
         *orquestador = true;
+        // Los argumentos de Claude (sin el shell): para retomar la sesión con los mismos tras un reinicio.
+        *claude_argv = Some(argv.to_vec());
     }
     req
 }
@@ -288,7 +290,7 @@ pub fn agent_request(
         cols,
         workspace,
         worktree,
-        orquestador: false, propuesta: None,
+        orquestador: false, propuesta: None, claude_argv: None,
     }
 }
 
@@ -309,6 +311,7 @@ pub fn duo_request(
     galgo: &str,
 ) -> Result<Request, String> {
     let cmd = galgo_proto::orquestacion::argv(&["claude".to_string()], name, rol, mcp, sock, galgo)?;
+    let argv_copia = cmd.clone();
     Ok(Request::Spawn {
         name: name.to_string(),
         cmd,
@@ -319,7 +322,7 @@ pub fn duo_request(
         cols,
         workspace: Some(workspace.to_string()),
         worktree: None,
-        orquestador: true, propuesta: None,
+        orquestador: true, propuesta: None, claude_argv: Some(argv_copia),
     })
 }
 
