@@ -141,7 +141,9 @@ fn hook_source(agent: Agent, payload: &Value) -> Option<HookSource> {
     let text = |key: &str| payload.get(key).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 4096).map(str::to_owned);
     let session_id = text(session_key);
     let transcript = text(path_key);
-    if session_id.is_none() && transcript.is_none() { return None; }
+    // Un evento de PI (lleva su `type`) dice quién es aunque no traiga id de sesión: así el daemon sabe que el panel es PI.
+    let evento_pi = matches!(agent, Agent::Pi) && payload.get("type").is_some();
+    if session_id.is_none() && transcript.is_none() && !evento_pi { return None; }
     Some(HookSource { agent: name.into(), session_id, transcript })
 }
 fn notify_daemon(pane: String, event: HookEvent, summary: Option<String>, source: Option<HookSource>, timeout: Duration) -> Result<()> {
@@ -660,4 +662,18 @@ fn pull_pi() -> i32 {
         print!("{texto}");
     }
     0
+}
+
+#[cfg(test)]
+mod pi_identidad_tests {
+    use super::*;
+
+    /// Un evento de PI sin id de sesión sigue diciendo que el panel es PI (el daemon lo necesita para entregarle).
+    #[test]
+    fn un_evento_de_pi_sin_sesion_se_identifica_como_pi() {
+        let s = hook_source(Agent::Pi, &serde_json::json!({"type": "agent_settled"})).expect("PI siempre se identifica");
+        assert_eq!(s.agent, "pi");
+        assert!(s.session_id.is_none());
+        assert!(hook_source(Agent::Claude, &serde_json::json!({"hook_event_name": "Stop"})).is_none(), "Claude sin sesión no se identifica");
+    }
 }

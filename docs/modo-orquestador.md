@@ -23,6 +23,16 @@ Un agente orquestado ve: `galgo_delegate`, `galgo_tasks`, `galgo_task_done`, `ga
 - `galgo_delegate`: solo dentro del propio proyecto. Si el destino no envía avisos de estado (sin hooks), la respuesta
   lo dice: la tarea no se le entregará sola.
 
+## PI
+
+Con la extensión de galgo instalada (`galgo hooks install pi`), un PI reconoce su panel como agente y recibe tareas y
+resultados por petición: cuando está libre, sin diálogo y con el editor vacío, la extensión pide lo siguiente al daemon y lo
+envía con su propia API (`sendUserMessage`). El daemon no escribe en la terminal de PI, que no tiene prompt ni cursor.
+
+- El turno que recibió una tarea la cierra con su resumen; el manager recibe el resultado una vez.
+- Límite: si PI rechaza el mensaje después de pedirlo, el daemon ya lo dio por entregado y no se reintenta.
+- Mientras PI está libre, la extensión revisa cada 3 s si hay algo nuevo.
+
 ## Propuestas de agentes
 
 Un agente puede **proponer** crear agentes (y, si hace falta, un proyecto). Solo la persona lo aprueba o rechaza.

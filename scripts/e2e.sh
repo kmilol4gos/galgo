@@ -1987,6 +1987,27 @@ galgo ls --json | grep -q '"retomable": *true'; check "tras reiniciar, el panel 
 galgo ls --json | grep -q '"retomable": *true' && galgo ls --json | grep -q '"ret163"'; check "el panel retomable es el de la sesión" $?
 
 # El comprobador se niega si el directorio contiene HOME, así que se le da el real.
+echo "164. PI: recoge su tarea por petición; el turno cierra la tarea y una segunda petición no devuelve nada"
+galgo spawn jefe164 -- bash --norc >/dev/null
+mkdir -p "$TMP/bin164"
+printf '%s\n' '#!/bin/sh' 'while IFS= read -r l; do eval "$l"; done' > "$TMP/bin164/pi"; chmod +x "$TMP/bin164/pi"
+galgo spawn pi164 -- "$TMP/bin164/pi" >/dev/null
+sleep 1
+salida_hook=$(hook_en pi164 pi <<<'{"type":"session_start","idle":true}' 2>&1)
+galgo ls --json | tr -d '\n' | grep -o '"name": *"pi164"[^}]*' | grep -q '"hooked": *true'; check "el hook de PI marca el panel como agente" $?
+[ -n "$salida_hook" ] && echo "  (salida del hook: $salida_hook)"
+en_panel jefe164 "galgo delegate pi164 'revisa el README' >/dev/null 2>&1" >/dev/null
+for i in $(seq 1 40); do galgo tasks --all 2>/dev/null | grep "pi164" | grep -q "pendiente" && break; sleep 0.2; done
+galgo tasks --all | grep "pi164" | grep -q "pendiente"; check "la tarea a PI queda pendiente hasta que PI la pida" $?
+pedido=$(en_panel pi164 "printf '%s' '{\"type\":\"pull\"}' | galgo hook pi; echo rc=\$?")
+echo "$pedido" | grep -q "revisa el README"; check "PI recoge su tarea por petición" $?
+[ -z "$pedido" ] || echo "  (petición: $pedido)"
+echo "  (ls pi164: $(galgo ls --json | tr -d '\n' | grep -o '"name": *"pi164"[^}]*' | grep -o '"status": *"[a-z]*"\|"hooked": *[a-z]*' | tr '\n' ' '))"
+hook_en pi164 pi <<<'{"type":"agent_settled","outcome":"completed","summary":"README revisado: sin errores"}' >/dev/null
+galgo tasks --all | grep "pi164" | grep -q "lista"; check "el turno de PI cierra su tarea con su resumen" $?
+vacio=$(en_panel pi164 "printf '%s' '{\"type\":\"pull\"}' | galgo hook pi")
+[ -z "$vacio" ]; check "tras cerrar, PI no vuelve a recibir la misma tarea" $?
+
 HOME="$HOME_REAL" "$ROOT/scripts/comprobar-huerfanos.sh" "$TMP" >"$TMP/huerfanos" 2>&1
 rc=$?
 check "no queda ningún galgod de esta corrida ($(tail -1 "$TMP/huerfanos"))" "$rc"
