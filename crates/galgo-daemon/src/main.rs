@@ -1337,7 +1337,19 @@ fn es_agente_ruta(ruta: &str) -> bool {
 
 /// La línea de órdenes de un proceso tiene un componente claude o codex (B1: `node …/@openai/codex/bin/codex.js`).
 fn es_agente_args(args: &str) -> bool {
-    args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude" || c == "codex"))
+    args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude" || c == "codex")) || es_pi_args(args)
+}
+
+/// PI corre con el título de proceso «pi» (sin `node` en la línea de órdenes), o como `node …/pi`. Solo cuenta el programa
+/// que se ejecuta: una ruta que tenga una carpeta llamada `pi` (o un argumento que se llame `pi`) no es PI.
+pub fn es_pi_args(args: &str) -> bool {
+    let mut tokens = args.split_whitespace();
+    let Some(primero) = tokens.next() else { return false };
+    let base = |t: &str| t.rsplit('/').next().unwrap_or("").to_string();
+    if base(primero) == "pi" {
+        return true;
+    }
+    matches!(base(primero).as_str(), "node" | "bun") && tokens.next().is_some_and(|t| base(t) == "pi")
 }
 
 /// Hay un agente entre los descendientes de `raiz`, según la salida de `ps -A -o pid=,ppid=,args=`. La raíz (el shell del
@@ -5507,3 +5519,19 @@ mod retomar_tests {
     }
 }
 
+#[cfg(test)]
+mod pi_reconocimiento_tests {
+    use super::es_pi_args;
+
+    /// PI real corre con el título «pi»; también como `node …/pi`. Lo demás no cuenta.
+    #[test]
+    fn pi_se_reconoce_por_el_programa_y_no_por_una_carpeta() {
+        assert!(es_pi_args("pi"), "el título de proceso de PI");
+        assert!(es_pi_args("/Users/x/.local/bin/pi --model haiku"));
+        assert!(es_pi_args("node /usr/local/bin/pi --model haiku"), "node con el binario pi");
+        assert!(!es_pi_args("less /Users/x/proyectos/pi/notas.md"), "una carpeta llamada pi no es PI");
+        assert!(!es_pi_args("sh -c sleep 60 pi"), "un argumento llamado pi no es PI");
+        assert!(!es_pi_args("node ./pi/server.js"), "un script dentro de una carpeta pi no es PI");
+        assert!(!es_pi_args(""));
+    }
+}
