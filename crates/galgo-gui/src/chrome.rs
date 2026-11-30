@@ -496,6 +496,7 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     bar = bar
         .push_maybe(crate::quien::indicador(app))
         .push_maybe(crate::propuestas_ui::aviso(app))
+        .push_maybe(crate::retomar_ui::aviso(app))
         .push(proyecto_control(app))
         // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
         .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })

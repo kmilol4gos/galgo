@@ -16,6 +16,7 @@ mod layout;
 mod palette;
 mod proyecto;
 mod propuestas_ui;
+mod retomar_ui;
 mod quien;
 mod prefs;
 #[cfg(feature = "pruebas")]
@@ -553,6 +554,12 @@ enum Message {
     QuienPick(usize),
     QuienScroll(f32, f32),
     OpenPropuesta(u64),
+    /// Retomar la sesión de Claude de un panel (nueva = abrir una sesión nueva con los mismos argumentos).
+    Retomar(String, bool),
+    /// Retoma el panel enfocado (⌘⇧R) o todos los retomables del proyecto enfocado (paleta).
+    RetomarFocused,
+    RetomarProyecto,
+    Retomado(String, Result<serde_json::Value, String>),
     /// Guion de pruebas: abre la primera propuesta pendiente; decide la abierta (lo mismo que el botón).
     AbrirPrimeraPropuesta,
     DecidirAbierta(bool),
@@ -624,6 +631,9 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         let detail = format!("{} · {}", p.status.as_str(), p.workspace.as_deref().unwrap_or("sin proyecto"));
         items.push(PaletteItem { label: format!("Panel · {}", p.name), detail, message: Message::Select(p.id) });
     }
+    if proyecto::activa(app).is_some_and(|k| proyecto::paneles_de(app, &k).iter().any(|p| p.retomable)) {
+        items.push(PaletteItem { label: "Retomar todos los agentes de este proyecto".into(), detail: "sesiones de Claude tras un reinicio".into(), message: Message::RetomarProyecto });
+    }
     for p in &app.propuestas {
         let n = p.agentes.len();
         items.push(PaletteItem { label: format!("Propuesta · «{}» propone {n} agente{}", p.proponente, if n == 1 { "" } else { "s" }), detail: "propuesta".into(), message: Message::OpenPropuesta(p.id) });
@@ -679,6 +689,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
     match (lower.as_str(), modifiers.shift()) {
         ("p", true) => Some(Message::OpenPalette),
         ("j", true) => Some(Message::OpenQuien),
+        ("r", true) => Some(Message::RetomarFocused),
         ("k", false) => Some(Message::ClearScreen),
         (",", false) => Some(Message::OpenSettings),
         ("n", true) => Some(Message::OpenNewNamedWorkspace),
@@ -2810,6 +2821,23 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Propuestas(Err(_)) => Task::none(),
         Message::OpenPropuesta(id) => {
             app.propuesta_abierta = Some(id);
+            Task::none()
+        }
+        Message::Retomar(nombre, nueva) => retomar_ui::pedir(nombre, nueva),
+        Message::RetomarFocused => {
+            match app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).filter(|p| p.retomable) {
+                Some(p) => retomar_ui::pedir(p.name.clone(), false),
+                None => Task::none(),
+            }
+        }
+        Message::RetomarProyecto => {
+            let Some(key) = proyecto::activa(app) else { return Task::none() };
+            let nombres: Vec<String> = proyecto::paneles_de(app, &key).into_iter().filter(|p| p.retomable).map(|p| p.name.clone()).collect();
+            Task::batch(nombres.into_iter().map(|n| retomar_ui::pedir(n, false)))
+        }
+        Message::Retomado(_, Ok(_)) => load_panes(),
+        Message::Retomado(nombre, Err(e)) => {
+            app.error = Some(format!("no se retomó {nombre}: {e}"));
             Task::none()
         }
         Message::AbrirPrimeraPropuesta => {
