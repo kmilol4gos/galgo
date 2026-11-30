@@ -1976,6 +1976,16 @@ sleep 4
 grep -q "solo Claude" "$TMP/c162/shell.out"; check "un shell no propone: el daemon lo dice" $?
 grep -q "pendiente de aprobaci" "$TMP/c162/claude.out"; check "Claude propone y queda pendiente de aprobación" $?
 
+echo "163. retomar: la sesión de Claude sobrevive a reiniciar el daemon; el panel queda retomable y nada se lanza solo"
+mkdir -p "$TMP/c163/bin"; printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' > "$TMP/c163/bin/claude"; chmod +x "$TMP/c163/bin/claude"
+galgo spawn ret163 --orquestador --workspace ret163 -- "$TMP/c163/bin/claude" >/dev/null
+sleep 2
+echo '{"hook_event_name":"SessionStart","source":"startup","session_id":"0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab"}' | hook ret163
+sleep 1
+galgo stop >/dev/null 2>&1; sleep 1
+galgo ls --json | grep -q '"retomable": *true'; check "tras reiniciar, el panel con sesión de Claude queda retomable" $?
+galgo ls --json | grep -q '"retomable": *true' && galgo ls --json | grep -q '"ret163"'; check "el panel retomable es el de la sesión" $?
+
 # El comprobador se niega si el directorio contiene HOME, así que se le da el real.
 HOME="$HOME_REAL" "$ROOT/scripts/comprobar-huerfanos.sh" "$TMP" >"$TMP/huerfanos" 2>&1
 rc=$?
