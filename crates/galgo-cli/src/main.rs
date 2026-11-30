@@ -246,11 +246,14 @@ fn run() -> Result<()> {
         _ => {}
     }
     let req = match &cli.cmd {
-        Cmd::Spawn { name, manager, inject, cwd, workspace, worktree, orquestador, rol, cmd } => Request::Spawn {
+        Cmd::Spawn { name, manager, inject, cwd, workspace, worktree, orquestador, rol, cmd } => {
+            // Con --orquestador, el comando lleva los argumentos de galgo: también se guardan para retomar la sesión.
+            let cmd_final = if *orquestador { orquestacion_argv(cmd, name, rol)? } else { cmd.clone() };
+            Request::Spawn {
             workspace: workspace.clone(),
             worktree: worktree.clone(),
             name: name.clone(),
-            cmd: if *orquestador { orquestacion_argv(cmd, name, rol)? } else { cmd.clone() },
+            cmd: cmd_final.clone(),
             cwd: {
                 let base = std::env::current_dir()?;
                 let path = cwd.as_ref().map_or(base.clone(), |p| base.join(p));
@@ -262,8 +265,9 @@ fn run() -> Result<()> {
             cols: 140,
             orquestador: *orquestador,
             propuesta: None,
-            claude_argv: None,
-        },
+            claude_argv: (*orquestador).then(|| cmd_final.clone()),
+        }
+        }
         Cmd::Ls { .. } => Request::List,
         Cmd::Send { pane, text, no_enter } => {
             Request::Send { pane: pane.clone(), text: text.clone(), enter: !no_enter }

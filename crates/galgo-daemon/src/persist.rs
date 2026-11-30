@@ -254,7 +254,8 @@ pub fn snapshot(st: &State) -> Saved {
     let mut guardar: std::collections::HashSet<u32> = st
         .panes
         .values()
-        .filter(|p| !p.ghost || p.inbox.iter().any(|m| !m.acked))
+        // Un panel con sesión de Claude se guarda aunque su proceso haya muerto: es lo que se retoma tras reiniciar.
+        .filter(|p| !p.ghost || p.inbox.iter().any(|m| !m.acked) || (p.session_id.is_some() && p.claude_argv.is_some()))
         .map(|p| p.id)
         .collect();
     loop {
@@ -377,7 +378,9 @@ pub fn restore(st: &mut State, saved: Saved) {
     let mut lost = Vec::new();
     for sp in saved.panes {
         // B5: un panel que vuelve como fantasma no se anuncia como perdido; solo se avisa de los que se descartan.
-        if sp.alive && !necesario.contains(&sp.id) {
+        // Un panel con sesión de Claude vuelve igual: su sesión se puede retomar (no es un panel perdido).
+        let con_sesion = sp.session_id.is_some() && sp.claude_argv.is_some();
+        if sp.alive && !necesario.contains(&sp.id) && !con_sesion {
             lost.push((sp.id, sp.name.clone(), sp.manager));
             continue;
         }
