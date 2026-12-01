@@ -2714,7 +2714,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
-        Message::TickList if !app.listing => { app.listing = true; Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas()]) }
+        Message::TickList if !app.listing => {
+            app.listing = true;
+            // Los programas instalados se piden al arrancar (el selector de un proyecto vacío los necesita), no solo al abrir un menú.
+            let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
+            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), programas])
+        }
         Message::TareasLeidas(Ok(v)) => {
             if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
                 app.tareas = lista;
@@ -3420,6 +3425,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.explicit.insert(key.clone(), cwd.clone());
             app.proyecto_nuevo = Some(key.clone());
             app.primer_sel = 0;
+            // El foco pasa al proyecto nuevo (sin panel): su pregunta queda a la vista, no la terminal de antes.
+            app.selected = None;
             // Sin terminal sola: el proyecto vacío pregunta quién va a trabajar en él (ver `primer_agente_ui`).
             Task::none()
         }
@@ -3648,7 +3655,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                             app.selected = Some(id);
                         }
                     }
-                    if app.selected.is_none() {
+                    // Un proyecto nuevo que espera su primer agente conserva el foco (sin panel): no se elige una terminal ajena.
+                    if app.selected.is_none() && app.proyecto_nuevo.is_none() {
                         if let Some(id) = foco_inicial(&app.panes) {
                             app.selected = Some(id);
                         }
@@ -7257,5 +7265,41 @@ mod nuevo_proyecto_flujo_tests {
         let _ = update(&mut app, Message::Event(key_press(Key::Character("9".into()), Some("9"))));
         assert_eq!(app.primer_sel, antes);
         assert!(app.panes.is_empty(), "nada se lanza sin elegir");
+    }
+
+    /// Con tres tarjetas, la tecla 3 lanza la Terminal del proyecto (en su carpeta, con su clave).
+    #[test]
+    fn la_tecla_3_lanza_la_terminal_del_proyecto_recien_creado() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.programas = vec!["claude".into(), "pi".into()];
+        app.explicit.insert("plataforma".into(), "/tmp".into());
+        app.proyecto_nuevo = Some("plataforma".into());
+        assert_eq!(primer_agente_ui::opciones(&app).len(), 3);
+        assert!(primer_agente_ui::clave(&app).is_some(), "el selector está a la vista");
+        let _ = update(&mut app, Message::Event(key_press(Key::Character("3".into()), Some("3"))));
+        assert!(app.spawn_size.is_some(), "la tecla 3 lanza la Terminal");
+    }
+
+    /// La secuencia de la maqueta: Tab a la carpeta, borrar, escribir una ruta que no existe y Enter: error en su campo.
+    #[test]
+    fn ruta_escrita_a_mano_y_enter_dan_error_en_el_campo() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        for c in ["m", "a"] {
+            let _ = update(&mut app, Message::Event(key_press(Key::Character(c.into()), Some(c))));
+        }
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Tab), None)));
+        for _ in 0..200 {
+            let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Backspace), None)));
+        }
+        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.as_str()), Some(""), "la carpeta quedó vacía");
+        for c in "/no/existe/jamas".chars() {
+            let t = c.to_string();
+            let _ = update(&mut app, Message::Event(key_press(Key::Character(t.clone().into()), Some(&t))));
+        }
+        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.as_str()), Some("/no/existe/jamas"), "lo escrito entra en la carpeta");
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
+        let err = app.nuevo_proyecto.as_ref().and_then(|b| b.error.clone());
+        assert!(err.as_deref().is_some_and(|e| e.contains("no existe")), "error en el campo: {err:?}");
     }
 }

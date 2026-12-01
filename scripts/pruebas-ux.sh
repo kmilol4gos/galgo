@@ -89,12 +89,18 @@ echo "6. quién me necesita: dos proyectos (píldoras), agentes en cada estado, 
 # Los proyectos con nombre se crean en la GUI (⌘⇧N) y sus paneles se crean dentro con «+ Agregar»: así la GUI los pone en
 # su proyecto. Luego cada terminal se convierte en un agente simulado (exec de una copia de zsh llamada claude; sus hooks
 # salen de su propia shell). Las preferencias (gui-prefs.json) están junto al socket aislado.
-nuevo; "$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
+nuevo
+# Claude y PI «instalados» (stubs en el PATH antes de arrancar el daemon): el selector de un proyecto vacío ofrece tres
+# tarjetas y la tecla 3 es Terminal, sin depender de lo que tenga instalado la máquina.
+mkdir -p "$T/ofrece" && printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' | tee "$T/ofrece/claude" "$T/ofrece/pi" >/dev/null && chmod +x "$T/ofrece/claude" "$T/ofrece/pi"
+export PATH="$T/ofrece:$PATH"
+"$G" spawn shell --cwd "$CARPETA" -- /bin/zsh >/dev/null
 mkdir -p "$T/bin" "$T/sin"; cp /bin/zsh "$T/bin/claude" && codesign -f -s - "$T/bin/claude" 2>/dev/null
 printf '#!/bin/sh\nexec sleep 3600\n' > "$T/sin/claude"; chmod +x "$T/sin/claude"
-abrir "esperar 24" "tecla cmd+shift+n" "texto plataforma" "tecla enter" "esperar 30" \
+# Un proyecto vacío pregunta quién trabaja: el primer panel es la tarjeta Terminal (3, con Claude y PI instalados).
+abrir "esperar 24" "tecla cmd+shift+n" "texto plataforma" "tecla enter" "esperar 8" "tecla 3" "esperar 22" \
   "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" \
-  "tecla cmd+shift+n" "texto optica" "tecla enter" "esperar 30" \
+  "tecla cmd+shift+n" "texto optica" "tecla enter" "esperar 8" "tecla 3" "esperar 22" \
   "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "esperar 8"
 # La ventana avanza a su ritmo: se espera a que existan los 4 paneles de cada proyecto (hasta 150 s), no un tiempo fijo.
 for _ in $(seq 150); do
@@ -184,7 +190,7 @@ mkdir -p "$T/zdot"; printf 'export PATH="%s:$PATH"\nPROMPT="❯ "\n' "$T/bin" > 
 # Un prompt de una sola marca (❯): así el daemon sabe que la línea está libre, como con un prompt de verdad.
 "$G" spawn shell8 --cwd "$CARPETA" -- /bin/zsh >/dev/null
 # En la ventana: proyecto nuevo, y «+ Agregar → Claude» (el segundo elemento del menú).
-abrir "esperar 24" "tecla cmd+shift+n" "texto retomar8" "tecla enter" "esperar 30" "agregar" "esperar 25" "elegir 1" "esperar 24" "esperar 8"
+abrir "esperar 24" "tecla cmd+shift+n" "texto retomar8" "tecla enter" "esperar 8" "tecla 1" "esperar 24" "esperar 8"
 foto 25-menu-agregar 58; foto 26-agregar-claude-proyecto 30; cerrar_ventana
 # La sesión llega por el hook de arranque, desde el propio panel de Claude. Se busca por nombre: el hook aún no lo marca agente.
 NOMBRE_CLAUDE=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="retomar8" and p["name"].startswith("claude")), ""))')
@@ -196,4 +202,36 @@ abrir "esperar 24" "esperar 16"
 foto 27-aviso-retomar 8; "$G" ls --json > "$SALIDA/ls-27.json" 2>&1; cerrar_ventana
 abrir "esperar 24" "esperar 16" "tecla cmd+shift+r" "esperar 60"
 foto 28-retomado 12; cerrar
+echo "9. maqueta «de cero a un equipo»: nuevo proyecto con carpeta; ruta inexistente; quién trabaja; equipo con estados; aviso; encargo"
+# Un «claude» y un «pi» de mentira en el PATH (shells que ejecutan lo que les llega): el selector ofrece los instalados.
+nuevo; mkdir -p "$T/bin" "$T/zdot"
+printf '#!/bin/sh\necho "claude-de-mentira $*"\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
+printf '#!/bin/sh\necho "pi-de-mentira $*"\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/pi"; chmod +x "$T/bin/pi"
+printf 'export PATH="%s:$PATH"\nPROMPT="❯ "\n' "$T/bin" > "$T/zdot/.zshrc"
+export PATH="$T/bin:$PATH" ZDOTDIR="$T/zdot"
+"$G" spawn sitio9 --cwd "$CARPETA" -- /bin/zsh >/dev/null
+# 9a. El diálogo: nombre escrito; la carpeta se prellena con la de la terminal enfocada (sin crear nada).
+abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "esperar 2"
+foto 29-nuevo-proyecto 26; cerrar_ventana
+# 9b. Una ruta que no existe es un error en su campo; no se crea nada.
+abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "carpeta /no/existe/jamas" "tecla enter" "esperar 2"
+foto 30-ruta-inexistente 30; cerrar_ventana
+# 9c. Una sola sesión: «maqueta9» con su carpeta; el proyecto vacío pregunta; «1» lanza Claude; luego el equipo, el aviso y el encargo.
+abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "tecla enter" "esperar 8" "tecla 1" "esperar 30"
+foto 31-quien-trabaja 29
+foto 32-claude-en-el-proyecto 40
+"$G" ls --json > "$SALIDA/ls-32.json" 2>&1
+NOMBRE_C9=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="maqueta9" and p["name"].startswith("claude")), ""))')
+"$G" send "$NOMBRE_C9" "printf '%s\n' '{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"session_id\":\"0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab\"}' | \"$G\" hook claude" >/dev/null
+"$G" spawn pi9 --workspace maqueta9 --cwd "$CARPETA" -- "$T/bin/pi" >/dev/null
+/bin/sleep 2
+"$G" send pi9 "printf '%s\n' '{\"type\":\"session_start\",\"idle\":true}' | \"$G\" hook pi" >/dev/null
+/bin/sleep 1
+"$G" send "$NOMBRE_C9" "\"$G\" delegate pi9 'revisa suma.py' >/dev/null 2>&1" >/dev/null
+/bin/sleep 2
+"$G" send "$NOMBRE_C9" "printf '%s\n' '{\"hook_event_name\":\"Notification\",\"notification_type\":\"permission_prompt\",\"message\":\"¿Prefieres que actualice también las pruebas?\"}' | \"$G\" hook claude" >/dev/null
+/bin/sleep 2
+foto 33-equipo-y-encargo 15
+cerrar_ventana
 echo "capturas en $SALIDA: hay que mirarlas una a una"
+

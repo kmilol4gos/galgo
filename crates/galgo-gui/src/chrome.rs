@@ -290,7 +290,8 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     };
     fila = fila.push(Space::with_width(Length::Fixed(10.0))).push(container(cruz).width(Length::Fixed(12.0)).center_x(Length::Fixed(12.0)));
     // Foco: la pastilla del proyecto del panel enfocado lleva un borde de acento (el foco de teclado sigue al panel).
-    let enfocado = focus_key(app).as_deref() == Some(key.as_str());
+    // Mientras su pregunta «¿Quién va a trabajar?» es lo que se ve, la píldora del proyecto vacío también lleva el acento.
+    let enfocado = focus_key(app).as_deref() == Some(key.as_str()) || primer_agente_ui::clave(app).as_deref() == Some(key.as_str());
     let pastilla = container(fila)
         .padding([0, 10])
         .height(Length::Fixed(TABS_H - 14.0))
@@ -426,6 +427,18 @@ fn items_de_pestanas(app: &App) -> Vec<Item<'_>> {
             let el = mouse_area(boton_pestana(app, key, i, tab, active)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(tab.focus))).into();
             items.push(Item { el, ancho: ancho_pestana(app, tab), activa: active });
         }
+    }
+    // Un proyecto sin paneles (recién creado) también tiene su píldora: la barra lo muestra aunque no tenga pestañas.
+    for key in app.explicit.keys() {
+        if agrupados.contains(&key.as_str()) || app.layouts.by_key.get(key).is_some_and(|w| !w.tabs.is_empty()) {
+            continue;
+        }
+        agrupados.push(key.as_str());
+        let visible = app.alias.get(key).cloned().unwrap_or_else(|| key.clone());
+        let ancho = 90.0 + ANCHO_CHAR * visible.chars().count().min(18) as f32;
+        // Activa mientras su pregunta de «¿Quién va a trabajar?» es lo que se ve.
+        let activa = primer_agente_ui::clave(app).as_deref() == Some(key.as_str());
+        items.push(Item { el: group_pill(app, key.clone(), Vec::new()), ancho, activa });
     }
     items
 }

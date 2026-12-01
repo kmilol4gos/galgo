@@ -144,16 +144,16 @@ pub fn marca_proyecto(app: &App, key: &str) -> Option<Marca> {
 pub fn etiqueta_agente(app: &App, p: &PaneInfo) -> String {
     let papel = app.roles.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
     let agente = sidebar::provider(p);
-    if papel == agente {
+    // Un shell no se nombra: el panel lleva el nombre del papel, sin «· shell».
+    if papel == agente || agente == "shell" {
         papel
     } else {
         format!("{papel} · {agente}")
     }
 }
 
-/// Un panel en la fila del equipo: marca, «papel · agente» y la palabra de su estado. Su texto empieza en el borde de la
-/// columna (sin margen propio), como el de la terminal. Clic lo enfoca. El enfocado lleva una línea de acento debajo:
-/// el foco de teclado sigue al panel enfocado.
+/// Un panel en la fila del equipo, como tarjeta (maqueta): su nombre y, debajo, su estado en palabras con la marca.
+/// Clic lo enfoca; clic derecho abre su menú. El enfocado lleva el borde de acento.
 fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     let m = marca(p, app.attention.is_unread(p.id));
     let seleccionado = app.selected == Some(p.id);
@@ -166,19 +166,15 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     } else {
         texto.into()
     };
-    let mut fila = row![forma(m), nombre_el].spacing(7).align_y(Alignment::Center);
-    // Cada estado se lee en palabras, sin pasar el puntero (también «sin datos»).
-    if !palabra(m).is_empty() {
-        fila = fila.push(text(palabra(m)).size(theme::SMALL_SIZE).color(color(m)));
-    }
-    let linea_foco: Element<'static, Message> = if seleccionado {
-        container(Space::new(Length::Fill, Length::Fixed(2.0))).style(theme::surface(theme::ACCENT)).into()
-    } else {
-        Space::new(Length::Fill, Length::Fixed(2.0)).into()
-    };
-    // Ancho del contenido: sin esto la línea de foco (Fill) reparte la fila entre todas las entradas.
-    let caja = column![fila, linea_foco].spacing(4).width(Length::Shrink);
-    mouse_area(container(caja).width(Length::Shrink).padding([5, 0])).on_press(Message::Select(p.id)).on_right_press(Message::AbrirMenu(Menu::Contexto(p.id))).into()
+    // El estado se lee en palabras, sin color como única señal («sin datos» incluido).
+    let estado = row![forma(m), text(palabra(m)).size(theme::SMALL_SIZE).color(color(m))].spacing(6).align_y(Alignment::Center);
+    let caja = column![nombre_el, estado].spacing(3).width(Length::Shrink);
+    let tarjeta = container(caja).padding([7, 14]).style(move |_| container::Style {
+        background: Some(iced::Background::Color(if seleccionado { theme::SELECTED } else { iced::Color::TRANSPARENT })),
+        border: iced::Border { color: if seleccionado { theme::ACCENT } else { theme::BORDER }, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    mouse_area(tarjeta).on_press(Message::Select(p.id)).on_right_press(Message::AbrirMenu(Menu::Contexto(p.id))).into()
 }
 
 /// Fila del equipo: una entrada por panel. Con más de `MAX_EQUIPO`, «+N» despliega la lista completa en vertical.
@@ -217,12 +213,14 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
 /// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
 fn agregar_boton(app: &App) -> Element<'static, Message> {
     let abierto = app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
-    let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::SMALL_SIZE + 1.0).color(if abierto { theme::TEXT } else { theme::TEXT_SOFT });
+    let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::BODY_SIZE).color(if abierto { theme::TEXT } else { theme::TEXT_SOFT });
     let atajo = text("⌘⇧A").size(theme::SMALL_SIZE).color(theme::MUTED);
-    theme::btn(row![etiqueta, atajo].spacing(8).align_y(Alignment::Center))
-        .padding([5, 10])
-        .on_press(Message::AbrirMenu(Menu::Agregar))
-        .into()
+    // Tarjeta como las de los agentes: la etiqueta y, debajo, el atajo.
+    let tarjeta = container(column![etiqueta, atajo].spacing(3)).padding([7, 14]).style(move |_| container::Style {
+        border: iced::Border { color: if abierto { theme::ACCENT } else { theme::BORDER }, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    iced::widget::button(tarjeta).on_press(Message::AbrirMenu(Menu::Agregar)).padding(0).style(theme::flat).into()
 }
 
 /// La lista de un menú, debajo de la fila: el ítem elegido con el teclado va marcado.
@@ -294,7 +292,7 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
-    let equipo = 34.0 + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
+    let equipo = 52.0 + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
     // Solo el «+ Agregar» ocupa filas; el contextual flota sobre la barra y no mueve nada.
     let menu = match app.menu {
         Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
@@ -352,10 +350,6 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
 }
 
 /// Pista de un proyecto recién creado, sobre su primer shell: hasta la primera orden que se escribe en él.
-pub fn pista_nuevo(app: &App, key: &str) -> bool {
-    app.proyecto_nuevo.as_deref() == Some(key) && paneles_de(app, key).len() == 1
-}
-
 /// El pie del encargo en curso entre agentes del proyecto: la línea de la izquierda y «cuando termine» a la derecha.
 fn encargo_pie(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let nombres: Vec<String> = paneles_de(app, key).iter().map(|p| p.name.clone()).collect();
@@ -370,8 +364,6 @@ fn encargo_pie(app: &App, key: &str) -> Option<Element<'static, Message>> {
     )
 }
 
-/// Gris de la pista: legible sobre el fondo (ver el test de contraste del tema).
-const GRIS_PISTA: iced::Color = theme::MUTED;
 
 /// Ancho máximo de la columna en píxeles: 96 columnas de celda más el margen interior.
 pub fn ancho_columna() -> f32 {
@@ -406,9 +398,6 @@ fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
 /// Cuerpo de la vista de proyecto: fila del equipo, aviso y terminal en la columna centrada.
 pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let mut pila = column![].spacing(0).height(Length::Fill);
-    if pista_nuevo(app, key) {
-        pila = pila.push(container(text("Escribe claude, opencode o pi para sumar un agente").size(theme::SMALL_SIZE + 1.0).color(GRIS_PISTA)).padding([6, 0]));
-    }
     if let Some(f) = fila_equipo(app, key) {
         pila = pila.push(f);
     }
@@ -546,20 +535,6 @@ mod tests {
         assert!(matches!(atajo(&app, &Key::Named(Named::Tab), iced::keyboard::Modifiers::CTRL), Some(Message::PanelAnterior)));
     }
 
-    /// La pista de un proyecto recién creado desaparece con la primera orden que se escribe en él.
-    #[test]
-    fn la_pista_de_proyecto_nuevo_se_va_con_la_primera_orden() {
-        let mut app = App::default();
-        app.explicit.insert("nuevo".into(), "/tmp/n".into());
-        con_proyecto(&mut app, 1, Status::Idle);
-        app.panes[0].workspace = Some("nuevo".into());
-        app.proyecto_nuevo = Some("nuevo".into());
-        app.selected = Some(1);
-        assert!(pista_nuevo(&app, "nuevo"));
-        crate::send_text(&mut app, "l".into());
-        assert!(!pista_nuevo(&app, "nuevo"), "la primera orden la quita");
-    }
-
     /// Cerrar un proyecto con un resultado sin leer no lo cierra: el aviso dice que se lea o se cierre antes.
     #[test]
     fn cerrar_con_resultado_sin_leer_no_oculta_nada() {
@@ -612,7 +587,7 @@ mod tests {
         app.papel_en_edicion = Some((1, "jefe".into()));
         let _ = crate::update(&mut app, Message::PapelConfirmado);
         assert_eq!(app.roles.get("agente").map(String::as_str), Some("jefe"));
-        assert_eq!(etiqueta_agente(&app, &app.panes[0]), "jefe · shell", "el papel nuevo se muestra");
+        assert_eq!(etiqueta_agente(&app, &app.panes[0]), "jefe", "el papel nuevo se muestra, sin «· shell»");
         let suelto = App::default();
         assert!(crate::items_menu(&suelto, Menu::Contexto(9)).iter().any(|(e, _)| e == "Cerrar panel"));
     }

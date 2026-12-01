@@ -8,6 +8,9 @@ use std::collections::BTreeSet;
 /// Hasta cuántas carpetas recientes se ofrecen como botones.
 const RECIENTES: usize = 4;
 
+/// Texto oscuro sobre el azul del botón «Crear» (como la maqueta): el contraste pasa de 4,5:1.
+const CREAR_TEXTO: iced::Color = iced::Color::from_rgb(0.110, 0.141, 0.188);
+
 fn campo<'a>(valor: &str, enfocado: bool, placeholder: &str) -> Element<'a, Message> {
     let vacio = valor.is_empty();
     let mut fila = row![].spacing(1).align_y(iced::Alignment::Center);
@@ -32,7 +35,14 @@ fn campo<'a>(valor: &str, enfocado: bool, placeholder: &str) -> Element<'a, Mess
 
 /// Carpetas recientes: las de los proyectos que ya existen, sin repetir, con `~` cuando cae en la carpeta personal.
 fn recientes(app: &App, home: &std::path::Path) -> Vec<(String, String)> {
-    let rutas: BTreeSet<String> = app.explicit.values().cloned().collect();
+    // Los proyectos que ya hay, y si no hay ninguno, la carpeta de la terminal enfocada y la personal.
+    let mut rutas: BTreeSet<String> = app.explicit.values().cloned().collect();
+    if rutas.is_empty() {
+        if let Some(c) = focus_context(app).1 {
+            rutas.insert(c);
+        }
+        rutas.insert(home.display().to_string());
+    }
     rutas.into_iter().take(RECIENTES).map(|r| (proyecto_nuevo::mostrar(std::path::Path::new(&r), home), r)).collect()
 }
 
@@ -52,15 +62,31 @@ pub fn panel<'a>(app: &'a App, b: &proyecto_nuevo::Borrador) -> Element<'a, Mess
             carpeta = carpeta.push(text("⚠ Es tu carpeta personal: los agentes podrán tocar todos tus archivos.").size(theme::SMALL_SIZE).color(theme::BLOCKED));
         }
     }
-    let chips = recientes(app, &home).into_iter().fold(row![text("Recientes").size(theme::SMALL_SIZE).color(theme::MUTED)].spacing(8).align_y(iced::Alignment::Center), |fila, (etiqueta, ruta)| {
-        fila.push(button(text(etiqueta).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).on_press(Message::NuevoProyectoCarpeta(ruta)).padding([4, 8]).style(theme::row(false)))
+    let lista = recientes(app, &home);
+    let chips = lista.into_iter().fold(row![text("Recientes").size(theme::SMALL_SIZE).color(theme::MUTED)].spacing(8).align_y(iced::Alignment::Center), |fila, (etiqueta, ruta)| {
+        fila.push(
+            button(text(etiqueta).size(theme::SMALL_SIZE + 1.0).font(theme::MONO).color(theme::TEXT_SOFT))
+                .on_press(Message::NuevoProyectoCarpeta(ruta))
+                .padding([4, 10])
+                .style(|_, status| button::Style {
+                    background: Some(iced::Background::Color(if matches!(status, button::Status::Hovered | button::Status::Pressed) { theme::HOVER } else { iced::Color::TRANSPARENT })),
+                    text_color: theme::TEXT_SOFT,
+                    border: iced::Border { color: theme::BORDER, width: 1.0, radius: theme::RADIUS.into() },
+                    ..Default::default()
+                }),
+        )
     });
     let ayuda = if b.en_carpeta { "Tab completa la ruta · Shift+Tab vuelve al nombre" } else { "Tab pasa a la carpeta" };
     let pie = row![
         text(ayuda).size(theme::SMALL_SIZE).color(theme::MUTED),
         Space::with_width(Length::Fill),
         text("Esc cancela").size(theme::SMALL_SIZE).color(theme::MUTED),
-        theme::btn_primary(text("Crear · Enter").size(theme::BODY_SIZE)).on_press(Message::CrearProyecto).padding([6, 12]),
+        button(text("Crear · Enter").size(theme::BODY_SIZE).color(CREAR_TEXTO)).on_press(Message::CrearProyecto).padding([6, 12]).style(|_, _| button::Style {
+            background: Some(iced::Background::Color(theme::ACCENT)),
+            text_color: CREAR_TEXTO,
+            border: iced::Border { radius: theme::RADIUS.into(), ..Default::default() },
+            ..Default::default()
+        }),
     ]
     .spacing(10)
     .align_y(iced::Alignment::Center);
@@ -74,4 +100,22 @@ pub fn panel<'a>(app: &'a App, b: &proyecto_nuevo::Borrador) -> Element<'a, Mess
     .spacing(12)
     .padding(18)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminancia(c: iced::Color) -> f32 {
+        let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    /// El texto del botón «Crear» llega a 4,5:1 sobre su azul (WCAG).
+    #[test]
+    fn el_texto_de_crear_cumple_4_5_sobre_el_azul() {
+        let (a, b) = (luminancia(theme::ACCENT), luminancia(CREAR_TEXTO));
+        let r = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(r >= 4.5, "Crear: {r:.2}:1");
+    }
 }
