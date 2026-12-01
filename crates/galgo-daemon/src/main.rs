@@ -3,6 +3,7 @@
 mod cwd;
 mod peer;
 mod persist;
+mod plazos;
 mod propuestas;
 mod retomar;
 mod usage;
@@ -443,6 +444,9 @@ struct Pregunta {
     to: u32,
     texto: String,
     respuesta: Option<String>,
+    /// Cuándo se preguntó (segundos Unix) y el id del mensaje que llegó al destinatario (para saber si ya lo recogió).
+    creada_unix: u64,
+    msg: u64,
 }
 
 /// Cuánto espera el agente a dar señal tras recibir algo; pasado el plazo, lo recibido vuelve a estar disponible.
@@ -466,6 +470,15 @@ struct State {
     /// Preguntas entre agentes (id → quién pregunta, a quién, el texto y la respuesta cuando llega). Solo en memoria.
     preguntas: std::collections::BTreeMap<u64, Pregunta>,
     next_pregunta: u64,
+    /// Plazos en segundos (por defecto `plazos::PLAZO_ENTREGA_SECS` y `plazos::PLAZO_SENAL_SECS`; el entorno los cambia).
+    plazo_entrega_override: Option<u64>,
+    plazo_senal_override: Option<u64>,
+    /// Desde cuándo se ve en curso cada tarea (segundos Unix). Solo en memoria.
+    entrega_desde: std::collections::HashMap<u64, u64>,
+    /// Plazos ya avisados a quien pidió («tarea:7», «pregunta:3»): un aviso por plazo. Solo en memoria.
+    avisados: std::collections::BTreeSet<String>,
+    /// Última señal de cada panel (segundos Unix): cualquier hook suyo. Solo en memoria.
+    senal: std::collections::HashMap<u32, u64>,
     /// Mensajes entre agentes enviados por par (remitente, destinatario): para el tope por hora.
     envios_par: std::collections::HashMap<(u32, u32), std::collections::VecDeque<Instant>>,
     /// Intercambios automáticos seguidos por proyecto desde la última acción de la persona (el freno de ida y vuelta).
@@ -1022,8 +1035,8 @@ impl State {
                 self.puede_recibir(from, t, &ws)?;
                 self.next_pregunta += 1;
                 let id = self.next_pregunta;
-                self.preguntas.insert(id, Pregunta { from, to: t, texto: texto.clone(), respuesta: None });
-                self.push(t, from, "pregunta", format!("#{id}: {texto} · responde con galgo_reply {id}"));
+                let msg = self.push(t, from, "pregunta", format!("#{id}: {texto} · responde con galgo_reply {id}"));
+                self.preguntas.insert(id, Pregunta { from, to: t, texto: texto.clone(), respuesta: None, creada_unix: unix_ahora(), msg });
                 self.contar(from, t, &ws);
                 Ok((json!({ "id": id, "estado": "pendiente" }), vec![t]))
             }
@@ -1216,7 +1229,7 @@ impl State {
         inherited
     }
 
-    fn push(&mut self, to: u32, from: u32, kind: &'static str, summary: String) {
+    fn push(&mut self, to: u32, from: u32, kind: &'static str, summary: String) -> u64 {
         let id = self.next_msg_id();
         self.touch();
         let from_name = self.panes.get(&from).map(|p| p.name.clone()).unwrap_or_default();
@@ -1234,6 +1247,7 @@ impl State {
                 inherited: false,
             });
         }
+        id
     }
 
     fn info(&self, p: &Pane, orphan_secs: u64) -> PaneInfo {
@@ -1333,6 +1347,7 @@ fn verb(kind: &str) -> &'static str {
         "pregunta" => "te pregunta",
         "respuesta" => "respondió a tu pregunta",
         "mensaje" => "te escribe",
+        "plazo" => "tiene un plazo vencido",
         _ => "salió sin reportar resultado",
     }
 }
@@ -2301,6 +2316,7 @@ impl Daemon {
             Request::Spawn { .. } | Request::Done { .. } | Request::Hook { .. }
                 | Request::Ack { .. } | Request::Kill { .. } | Request::Wait { .. }
                 | Request::Delegate { .. } | Request::Comunicar { .. } | Request::TaskDone { .. } | Request::SetWorkspace { .. }
+                | Request::Plazo { .. }
         );
         let out = match req {
             Request::Wait { waiter, target, timeout_secs, .. } => {
@@ -2735,6 +2751,7 @@ impl Daemon {
                     }
                     // Un hook de agente marca el panel como agente real (lo muestra la GUI).
                     st.panes.get_mut(&id).unwrap().hooked = true;
+                    st.senal.insert(id, unix_ahora());
                     // Cualquier evento del agente es la señal de que recibió lo que se le dio.
                     st.confirmar_entregas(id);
                     let fuente = source.as_ref().map(|s| s.agent.as_str());
@@ -3110,6 +3127,12 @@ impl Daemon {
                 self.notify.notify_waiters();
                 Ok(serde_json::to_value(info)?)
             }
+            Request::Plazo { kind, id, accion } => {
+                let sender = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede reintentar o cancelar: esta llamada no viene de ninguno"))?;
+                let v = self.state.lock().unwrap().accion_plazo(sender, &kind, id, &accion)?;
+                self.notify.notify_waiters();
+                Ok(v)
+            }
             Request::TaskDone { id, summary, ok } => {
                 check_texto_de_tarea("el resumen", &summary, MAX_TASK_TEXT)?;
                 // Solo el destinatario de la tarea la cierra. El remitente sale de su panel, nunca de los argumentos.
@@ -3430,6 +3453,7 @@ impl Daemon {
         let antes = st.version;
         st.sellar_estados(unix_ahora());
         st.revisar_orquestadores();
+        st.vencer_plazos(unix_ahora());
         let ids: Vec<u32> = st.panes.keys().copied().collect();
         for id in ids {
             st.entregar(id);
@@ -3719,7 +3743,12 @@ async fn main() -> Result<()> {
     let state_path = persist::state_path(&socket);
     let legacy = persist::legacy_path(&socket);
     let (saved, migrated) = persist::load_with_migration(&state_path, legacy.as_deref());
-    let mut state = State { epoch: persist::epoch_for(saved.as_ref()), ..State::default() };
+    let mut state = State {
+        epoch: persist::epoch_for(saved.as_ref()),
+        plazo_entrega_override: std::env::var("GALGO_PLAZO_ENTREGA_SECS").ok().and_then(|v| v.parse().ok()),
+        plazo_senal_override: std::env::var("GALGO_PLAZO_SENAL_SECS").ok().and_then(|v| v.parse().ok()),
+        ..State::default()
+    };
     if let Some(s) = saved {
         persist::restore(&mut state, s);
     }

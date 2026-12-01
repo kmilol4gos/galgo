@@ -40,7 +40,8 @@ impl Env {
 
 /// Herramientas de la delegación: lo único que un agente orquestado necesita (A4). El resto de galgo (`spawn`,
 /// `send`, `read`…) saltaría los frenos del modo orquestador, así que no se sirve a esos agentes.
-pub const HERRAMIENTAS_ORQUESTADOR: [&str; 9] = [
+pub const HERRAMIENTAS_ORQUESTADOR: [&str; 10] = [
+    "galgo_plazo",
     "galgo_delegate",
     "galgo_tasks",
     "galgo_task_done",
@@ -299,6 +300,10 @@ fn build_request(name: &str, args: &Value, env: &Env) -> Result<Request, String>
                 ok: opt_bool(args, "ok").unwrap_or(true),
             })
         }
+        "galgo_plazo" => {
+            own_pane(env)?;
+            Ok(Request::Plazo { kind: str_arg(args, "tipo")?, id: u64_arg(args, "id")?, accion: str_arg(args, "accion")? })
+        }
         "galgo_tasks" => Ok(Request::Tasks { pane: opt_str(args, "pane").or_else(|| env.pane.clone()) }),
         other => Err(format!("herramienta desconocida: {other}")),
     }
@@ -476,6 +481,16 @@ pub fn tool_definitions() -> Vec<Value> {
                 "ok": { "type": "boolean", "default": true, "description": "true si salió bien; false si no se pudo hacer (no «encontré problemas»)." },
             }),
             &["id", "summary"],
+        ),
+        tool(
+            "galgo_plazo",
+            "Tu tarea o pregunta con un plazo vencido (sin entregar, o sin señal de su agente): reinténtala (vuelve a entregarse) o cancélala. Solo quien la pidió puede hacerlo.",
+            json!({
+                "tipo": { "type": "string", "enum": ["tarea", "pregunta"], "description": "Qué es." },
+                "id": { "type": "integer", "description": "Id de la tarea o de la pregunta." },
+                "accion": { "type": "string", "enum": ["reintentar", "cancelar"] },
+            }),
+            &["tipo", "id", "accion"],
         ),
         tool(
             "galgo_tasks",
@@ -664,6 +679,7 @@ mod tests {
                 "galgo_send_message",
                 "galgo_delegate",
                 "galgo_task_done",
+                "galgo_plazo",
                 "galgo_tasks",
                 "galgo_done",
                 "galgo_inbox",

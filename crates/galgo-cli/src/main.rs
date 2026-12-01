@@ -187,6 +187,14 @@ enum Cmd {
         #[arg(long, env = "GALGO_PANE")]
         pane: Option<String>,
     },
+    /// Plazo vencido de una tarea o pregunta que pediste: reintentarla (vuelve a entregarse) o cancelarla.
+    Plazo {
+        /// `tarea` o `pregunta`.
+        kind: String,
+        id: u64,
+        /// `reintentar` o `cancelar`.
+        accion: String,
+    },
     /// Cierra una tarea que te delegaron: el resultado vuelve a quien te la pidió.
     Task {
         #[command(subcommand)]
@@ -348,6 +356,7 @@ fn run() -> Result<()> {
         Cmd::Reply { id, texto } => Request::Comunicar { to: String::new(), kind: "respuesta".into(), texto: texto.join(" "), responde_a: Some(*id) },
         Cmd::Message { to, texto } => Request::Comunicar { to: to.clone(), kind: "mensaje".into(), texto: texto.join(" "), responde_a: None },
         Cmd::Tasks { all, pane } => Request::Tasks { pane: if *all { None } else { pane.clone() } },
+        Cmd::Plazo { kind, id, accion } => Request::Plazo { kind: kind.clone(), id: *id, accion: accion.clone() },
         Cmd::Task { action: TaskCmd::Done { id, summary, fail } } => {
             Request::TaskDone { id: *id, summary: summary.join(" "), ok: !fail }
         }

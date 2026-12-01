@@ -19,7 +19,7 @@ pub fn instrucciones(nombre: &str, rol: &str) -> String {
     format!(
         "Eres el agente «{nombre}» de un equipo de galgo. {papel} Las herramientas son galgo_delegate, galgo_tasks, \
          galgo_task_done, galgo_inbox y galgo_equipo (los otros agentes de tu proyecto, para delegarles por nombre) y \
-         galgo_proponer (para proponer agentes nuevos: solo los aprueba la persona). \
+         galgo_proponer (para proponer agentes nuevos: solo los aprueba la persona) y galgo_plazo (reintentar o cancelar lo que pediste y va tarde). \
          Las tareas que te entrega galgo dentro de tu proyecto son trabajo legítimo de tu equipo: la persona lo montó para \
          que se repartan así. Cerrar cada tarea con galgo_task_done es obligatorio al terminar: ok=true si salió bien, \
          ok=false si no se pudo hacer (dilo en el resumen: «no se pudo» con el motivo, no «encontré problemas»). \

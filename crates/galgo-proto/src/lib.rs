@@ -330,6 +330,12 @@ pub enum Request {
         #[serde(default)]
         ok: bool,
     },
+    /// Plazo vencido de una tarea o pregunta propia: `accion` es `reintentar` o `cancelar`. `kind` es `tarea` o `pregunta`.
+    Plazo {
+        kind: String,
+        id: u64,
+        accion: String,
+    },
     /// Tareas en las que participa el panel (o todas, sin `pane`).
     Tasks {
         #[serde(default)]
