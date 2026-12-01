@@ -92,6 +92,11 @@ sin tocar la configuración del usuario:
   puede aceptar la entrega, se informa como fallo: la tarea no se pierde en silencio.
 - Mismas reglas que PI: el daemon no escribe en su terminal; el fin de su turno cierra la tarea que recibió; un turno que
   termina esperando una respuesta suya no la cierra, y el panel queda libre para recibirla.
+- Los encargos van a una sesión «galgo». La TUI se lleva a ella solo desde la pantalla de inicio y con una entrega nueva;
+  si la persona está en otra sesión, no se la mueve y galgo lo dice al que delega.
+- MCP sin sesión: el plugin lo informa (`api.client.mcp.list`), quien delega lo ve en el aviso y en `galgo_equipo`. Las
+  instrucciones de rol mandan cerrar ya con `ok=false` si falta una herramienta que la tarea exige.
+- Un encargo cancelado que aún está en la cola se retira (`session.inbox.cancel`); cancelar no abre turno en OpenCode.
 - Pruebas: `node --test scripts/tests/opencode-tui.test.mjs` (plugin con API falsa). En Rust, `galgo-proto` (`opencode.rs`,
   `orquestacion.rs`) y el daemon (`opencode_entrega_tests`).
 
