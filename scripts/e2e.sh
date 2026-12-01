@@ -72,7 +72,7 @@ galgo spawn mgr5 --inject -- "$TMP/fake5/claude" >/dev/null
 galgo spawn w5 --manager mgr5 -- bash --norc >/dev/null
 sleep 4
 galgo send w5 'galgo done --summary "hecho5"'
-ok=0; for i in $(seq 1 60); do galgo read mgr5 | grep -q "\[galgo\] w5 terminó: hecho5" && { ok=1; break; }; sleep 0.25; done
+ok=0; for i in $(seq 1 60); do galgo read mgr5 | tr '\n' ' ' | grep -q "\[galgo\] w5 terminó (viene.*hecho5" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "mensaje inyectado" $?
 
 echo "6. inject espera si el manager está trabajando y entrega al quedar idle"
@@ -82,7 +82,7 @@ galgo send w6 'galgo done --summary "hecho6"'
 sleep 4
 galgo read mgr5 | grep -q "hecho6"; [ $? -ne 0 ]; check "no interrumpe mientras trabaja" $?
 galgo status idle --pane mgr5
-ok=0; for i in $(seq 1 60); do galgo read mgr5 | grep -q "\[galgo\] w6 terminó: hecho6" && { ok=1; break; }; sleep 0.25; done
+ok=0; for i in $(seq 1 60); do galgo read mgr5 | tr '\n' ' ' | grep -q "\[galgo\] w6 terminó (viene.*hecho6" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "se entrega al quedar idle" $?
 
 echo "7. un worker que muere sin reportar avisa al manager"
@@ -1731,18 +1731,18 @@ galgo spawn w154 --manager m154 -- bash --norc >/dev/null
 sleep 4
 for i in 1 2 3 4 5; do
   galgo send w154 "galgo done --summary \"r$i\"" >/dev/null
-  ok=0; for k in $(seq 1 100); do galgo read m154 | grep -q "terminó: r$i (viene" && { ok=1; break; }; sleep 0.25; done
+  ok=0; for k in $(seq 1 100); do galgo read m154 | tr '\n' ' ' | grep -q "terminó (viene.*r$i </dato-de-agente>" && { ok=1; break; }; sleep 0.25; done
   [ $ok = 1 ] || break
 done
 [ $ok = 1 ]; check "cinco resultados automáticos seguidos llegan al manager" $?
 galgo send w154 'galgo done --summary "r6"' >/dev/null; sleep 8
-galgo read m154 | grep -q "r6 (viene"; [ $? -ne 0 ]; check "el sexto espera en la bandeja (freno de turnos)" $?
+galgo read m154 | tr '\n' ' ' | grep -q "r6 </dato-de-agente>"; [ $? -ne 0 ]; check "el sexto espera en la bandeja (freno de turnos)" $?
 galgo inbox --pane m154 | grep -q "r6"; check "el sexto sigue visible en galgo inbox" $?
 galgo tasks --pane m154 2>&1 | grep -q "freno de turnos"; check "galgo tasks avisa del freno" $?
 galgo send m154 "LEER" --no-enter >/dev/null; sleep 0.5
 galgo send m154 "" >/dev/null; sleep 8
 grep -q "r6" "$TMP/fake154/leido" 2>/dev/null; check "el manager lee su inbox por sí mismo (galgo inbox dentro del panel)" $?
-galgo read m154 | grep -q "r6 (viene"; [ $? -ne 0 ]; check "lo que el manager leyó no se vuelve a pegar (confirmado al leerlo él)" $?
+galgo read m154 | tr '\n' ' ' | grep -q "r6 </dato-de-agente>"; [ $? -ne 0 ]; check "lo que el manager leyó no se vuelve a pegar (confirmado al leerlo él)" $?
 galgo inbox --pane m154 | grep -q "r6"; [ $? -ne 0 ]; check "después de leerlo ya no aparece en el inbox" $?
 galgo spawn rec154 -- "$TMP/fake154/rec/claude" >/dev/null; sleep 1
 galgo status blocked --pane rec154 >/dev/null

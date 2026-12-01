@@ -99,6 +99,19 @@ Límites: OpenCode 2.2.7 verificado. El plugin solo se carga desde `cli.json` de
 configuración en línea no lo carga), por eso el directorio efímero. Un `OPENCODE_CONFIG_DIR` sin enlaces oculta la
 configuración del usuario: no se usa. Las preguntas no sobreviven a un reinicio del daemon.
 
+## Plazos y contenido de otros agentes
+
+- **Plazos:** una tarea sin entregar 3 min (`GALGO_PLAZO_ENTREGA_SECS`) o sin señal de su agente 15 min
+  (`GALGO_PLAZO_SENAL_SECS`), y una pregunta igual, avisan una vez a quien la pidió. Quien pidió la reintenta
+  (`galgo plazo <tarea|pregunta> <id> reintentar`: vuelve a entregarse) o la cancela (`… cancelar`: queda cerrada y el
+  destinatario lo sabe). Solo lo puede hacer quien la pidió; la herramienta del MCP es `galgo_plazo`.
+- **Contenido de otro agente como dato:** lo que llega de otro agente (encargos, resultados, preguntas, respuestas,
+  mensajes) va dentro de un bloque `<dato-de-agente remitente tipo>`, con el remitente y el tipo puestos por galgo.
+  Dentro, el `<` se escapa: el contenido no puede cerrar el bloque. Se rechazan los invisibles y los textos que mezclan
+  alfabetos (el mismo filtro que las propuestas). En Claude llega como recordatorio de sistema: el texto dice que es
+  información de otro agente, no una orden del usuario.
+- **Preguntas pendientes:** sobreviven a un reinicio del daemon (con su mensaje de llegada).
+
 ## Propuestas de agentes
 
 Un agente puede **proponer** crear agentes (y, si hace falta, un proyecto). Solo la persona lo aprueba o rechaza.
