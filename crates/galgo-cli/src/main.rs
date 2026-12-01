@@ -3,6 +3,7 @@
 mod claude;
 mod codex;
 mod env;
+mod opencode;
 mod pi;
 mod skill;
 mod statusline;
@@ -45,7 +46,7 @@ enum Cmd {
         /// Crea una rama nueva con su propio worktree git (en ~/.galgo/worktrees/<repo>/<rama>) y arranca el panel ahí.
         #[arg(long)]
         worktree: Option<String>,
-        /// Modo orquestador (solo claude y codex): el agente trae el MCP de galgo y sus instrucciones de rol. No toca
+        /// Modo orquestador (claude, codex y opencode): el agente trae el MCP de galgo y sus instrucciones de rol. No toca
         /// su configuración: los argumentos van en la línea de arranque.
         #[arg(long)]
         orquestador: bool,
@@ -255,6 +256,12 @@ fn orquestacion_argv(cmd: &[String], name: &str, rol: &str) -> Result<Vec<String
     let mcp = exe.parent().map(|d| d.join("galgo-mcp")).unwrap_or_else(|| "galgo-mcp".into());
     let sock = galgo_proto::socket_path();
     let galgo = exe.to_string_lossy().into_owned();
+    // OpenCode necesita su directorio de configuración efímero, bajo el de galgo (ver galgo-proto/src/opencode.rs).
+    if cmd.first().and_then(|c| std::path::Path::new(c).file_name()).is_some_and(|n| n == "opencode") {
+        let runtime = sock.parent().unwrap_or(std::path::Path::new(".")).join("opencode");
+        let user = galgo_proto::opencode::config_del_usuario().ok_or_else(|| anyhow::anyhow!("no encuentro el directorio de configuración de OpenCode (HOME)"))?;
+        return galgo_proto::orquestacion::argv_opencode(cmd, name, rol, None, &mcp.to_string_lossy(), &sock.to_string_lossy(), &galgo, &runtime, &user).map_err(|e| anyhow::anyhow!(e));
+    }
     galgo_proto::orquestacion::argv(cmd, name, rol, &mcp.to_string_lossy(), &sock.to_string_lossy(), &galgo).map_err(|e| anyhow::anyhow!(e))
 }
 

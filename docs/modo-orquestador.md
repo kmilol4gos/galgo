@@ -77,6 +77,28 @@ envía con su propia API (`sendUserMessage`). El daemon no escribe en la termina
 - Límite: si PI rechaza el mensaje después de pedirlo, el daemon ya lo dio por entregado y no se reintenta.
 - Mientras PI está libre, la extensión revisa cada 3 s si hay algo nuevo.
 
+## OpenCode
+
+`+ Agregar → OpenCode` (y `galgo spawn … --orquestador -- opencode`) arranca `opencode --standalone` en modo orquestador,
+sin tocar la configuración del usuario:
+
+- Un directorio de configuración efímero bajo el de galgo (`<socket>/opencode/<panel>/config`) con **enlaces simbólicos** a
+  cada entrada de `~/.config/opencode` (sus MCP, modelo, comandos y plugins siguen cargando), salvo `service.json`. No se
+  copia nada, así que no se copian credenciales. Su `cli.json` suma los plugins del usuario y el de galgo.
+- En `OPENCODE_CONFIG_CONTENT` (se suma a la del usuario): el MCP de galgo con `codemode: false` (sin él, OpenCode no
+  muestra sus herramientas al modelo) y las instrucciones de rol.
+- El plugin de TUI de galgo pide a galgo lo siguiente cuando la sesión está libre (sin permisos abiertos) y lo entrega con
+  `delivery: "queue"`: la cola no toca el borrador de la persona. Sin sesión visible, usa una sesión «galgo». Si la TUI no
+  puede aceptar la entrega, se informa como fallo: la tarea no se pierde en silencio.
+- Mismas reglas que PI: el daemon no escribe en su terminal; el fin de su turno cierra la tarea que recibió; un turno que
+  termina esperando una respuesta suya no la cierra, y el panel queda libre para recibirla.
+- Pruebas: `node --test scripts/tests/opencode-tui.test.mjs` (plugin con API falsa). En Rust, `galgo-proto` (`opencode.rs`,
+  `orquestacion.rs`) y el daemon (`opencode_entrega_tests`).
+
+Límites: OpenCode 2.2.7 verificado. El plugin solo se carga desde `cli.json` del directorio de configuración (la
+configuración en línea no lo carga), por eso el directorio efímero. Un `OPENCODE_CONFIG_DIR` sin enlaces oculta la
+configuración del usuario: no se usa. Las preguntas no sobreviven a un reinicio del daemon.
+
 ## Propuestas de agentes
 
 Un agente puede **proponer** crear agentes (y, si hace falta, un proyecto). Solo la persona lo aprueba o rechaza.

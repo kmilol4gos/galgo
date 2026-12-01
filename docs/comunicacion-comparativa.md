@@ -55,4 +55,8 @@ Mismo proyecto; topes por hora y por par; límite de idas y vueltas sin interven
   preguntas/respuestas/mensajes con frenos, cierre obligatorio y aviso una vez a quien pidió.
 - Probado con Claude real (2.1.333) en daemon aislado, carpeta de demostración: pregunta de ida y vuelta, despertar por hook.
 - Sin probar con Claude real: mitad de turno, caducidad, reinicio con esperas armadas, dos mensajes seguidos, ausencia de procesos
-  huérfanos tras parar el daemon. OpenCode no está conectado a esta vía.
+  huérfanos tras parar el daemon.
+- OpenCode (2.2.7) conectado a la misma vía que PI: entrega por la cola de la sesión desde su plugin de TUI, mismos frenos y
+  cierre. Probado con Claude real como jefe (haiku) y OpenCode con un modelo de prueba local (sin credenciales): encargo,
+  pregunta de OpenCode a Claude, respuesta de Claude por `galgo_reply`, entrega de la respuesta y cierre con `galgo_task_done`.
+  **No probado con un modelo de OpenCode real** (no se usó la credencial del usuario). Ver `docs/modo-orquestador.md`, OpenCode.

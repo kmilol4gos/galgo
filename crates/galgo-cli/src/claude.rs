@@ -37,6 +37,8 @@ pub enum Agent {
     Claude,
     Pi,
     Codex,
+    #[value(name = "opencode")]
+    OpenCode,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -137,13 +139,15 @@ fn hook_source(agent: Agent, payload: &Value) -> Option<HookSource> {
         Agent::Claude => ("claude", "session_id", "transcript_path"),
         Agent::Codex => ("codex", "session_id", "transcript_path"),
         Agent::Pi => ("pi", "sessionId", "sessionFile"),
+        Agent::OpenCode => ("opencode", "sessionID", "sessionFile"),
     };
     let text = |key: &str| payload.get(key).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 4096).map(str::to_owned);
     let session_id = text(session_key);
     let transcript = text(path_key);
     // Un evento de PI (lleva su `type`) dice quién es aunque no traiga id de sesión: así el daemon sabe que el panel es PI.
-    let evento_pi = matches!(agent, Agent::Pi) && payload.get("type").is_some();
-    if session_id.is_none() && transcript.is_none() && !evento_pi { return None; }
+    // Un evento de PI u OpenCode (lleva su `type`) dice quién es aunque no traiga id de sesión: el daemon sabe que es ese agente.
+    let evento_pull = matches!(agent, Agent::Pi | Agent::OpenCode) && payload.get("type").is_some();
+    if session_id.is_none() && transcript.is_none() && !evento_pull { return None; }
     Some(HookSource { agent: name.into(), session_id, transcript })
 }
 fn notify_daemon(pane: String, event: HookEvent, summary: Option<String>, source: Option<HookSource>, timeout: Duration) -> Result<()> {
@@ -168,14 +172,15 @@ pub fn run_hook(agent: Agent) -> i32 {
         let _ = std::io::stdin().read_to_string(&mut input);
     }
     let payload = serde_json::from_str::<Value>(&input).unwrap_or(Value::Null);
-    // PI pide lo suyo cuando está libre: el daemon responde con el texto y no se escribe en ninguna terminal.
-    if matches!(agent, Agent::Pi) && payload.get("type").and_then(Value::as_str) == Some("pull") {
+    // PI y OpenCode piden lo suyo cuando están libres: el daemon responde con el texto y no se escribe en ninguna terminal.
+    if matches!(agent, Agent::Pi | Agent::OpenCode) && payload.get("type").and_then(Value::as_str) == Some("pull") {
         return pull_pi();
     }
     let mapped = match agent {
         Agent::Claude => map_event(&payload),
         Agent::Pi => crate::pi::map_event(&payload),
         Agent::Codex => crate::codex::map_event(&payload),
+        Agent::OpenCode => crate::opencode::map_event(&payload),
     };
     let Some((event, summary)) = mapped else { return 0 };
     let source = hook_source(agent, &payload);
@@ -392,6 +397,10 @@ pub fn hooks_command(cmd: &HooksCmd) -> Result<()> {
         HooksCmd::Install { agent: Agent::Pi, scope, yes, dry_run, statusline } => { if *statusline { bail!("--statusline solo se admite para Claude"); } crate::pi::install_command(*scope, *yes, *dry_run)? },
         HooksCmd::Uninstall { agent: Agent::Pi, scope, yes } => crate::pi::uninstall_command(*scope, *yes)?,
         HooksCmd::Status { agent: Agent::Pi, scope } => crate::pi::status_command(*scope)?,
+        // OpenCode no tiene instalador: galgo lo arranca con su plugin y su MCP (ver `orquestacion::argv_opencode`).
+        HooksCmd::Install { agent: Agent::OpenCode, .. } | HooksCmd::Uninstall { agent: Agent::OpenCode, .. } | HooksCmd::Status { agent: Agent::OpenCode, .. } => {
+            bail!("OpenCode no se instala en su configuración: galgo lo arranca con su plugin y su MCP en un directorio efímero")
+        }
         HooksCmd::Install { agent: Agent::Claude, scope, yes, dry_run, statusline } => {
             let path = settings_path(*scope)?;
             let mut settings = read_settings(&path)?;
