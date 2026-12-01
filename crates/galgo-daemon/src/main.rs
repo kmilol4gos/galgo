@@ -141,6 +141,9 @@ struct Pane {
     creado_por_propuesta: bool,
     /// Es PI (llega su hook). PI no tiene símbolo de prompt ni cursor: nunca se le escribe en la terminal; lo pide él.
     es_pi: bool,
+    /// Es OpenCode (llega su plugin de TUI). Como PI, lo que recibe lo pide él: nunca se pega en su terminal (su prompt
+    /// se escribe por la API de la sesión, no por la terminal).
+    es_opencode: bool,
     /// Desde cuándo hay una espera armada para este panel (el hook `asyncRewake` de Claude). Mientras la hay, lo que llega
     /// se entrega por ella y no se pega en la terminal; sin espera armada, se pega como antes (fallback).
     espera_desde: Option<Instant>,
@@ -202,6 +205,11 @@ impl ChildKiller for GhostKiller {
 }
 
 impl Pane {
+    /// Recibe lo suyo por pull (PI y OpenCode): tareas y resultados se le dan cuando está libre, y no se escriben en su terminal.
+    fn pull_agent(&self) -> bool {
+        self.es_pi || self.es_opencode
+    }
+
     /// El agente de este panel tiene el terminal: el proceso en primer plano es un agente (por su ruta), o es el propio
     /// proceso del panel y el panel se lanzó como agente. Un shell libre, o un programa ajeno, no lo es (A1). Un panel
     /// sin pty (solo en pruebas) no tiene nada que comprobar.
@@ -355,6 +363,7 @@ impl Pane {
             orquestado_visto: false,
             creado_por_propuesta: false,
             es_pi: false,
+            es_opencode: false,
             espera_desde: None,
             espera_gen: 0,
             session_id: None,
@@ -741,8 +750,10 @@ impl State {
     /// Cierra las tareas que PI recibió en este turno (`Entregada`), con el resumen del turno. Avisa al manager como un
     /// task_done. Devuelve los managers a los que hay que intentar entregar después.
     fn cerrar_tareas_pi(&mut self, id: u32, texto: &str, ok: bool) -> Vec<u32> {
+        // Un turno cierra lo que el agente recibió en él: entregada, o ya en curso (su primer aviso de trabajo la pasa a
+        // «en curso», y sin esto el fin del turno no la cerraría nunca).
         let idxs: Vec<usize> = (0..self.tasks.len())
-            .filter(|&i| self.tasks[i].to == id && self.tasks[i].status == TaskStatus::Entregada)
+            .filter(|&i| self.tasks[i].to == id && matches!(self.tasks[i].status, TaskStatus::Entregada | TaskStatus::EnCurso | TaskStatus::Bloqueada))
             .collect();
         let mut managers = Vec::new();
         for i in idxs {
@@ -811,7 +822,7 @@ impl State {
 
     fn siguiente_para_pi(&mut self, id: u32) -> Option<String> {
         let p = self.panes.get(&id)?;
-        if !p.es_pi || !p.hooked || p.ghost || p.exited || !matches!(p.status, Status::Idle | Status::Done | Status::Failed) {
+        if !p.pull_agent() || !p.hooked || p.ghost || p.exited || !matches!(p.status, Status::Idle | Status::Done | Status::Failed) {
             return None;
         }
         if let Some(idx) = self.tasks.iter().position(|t| t.to == id && t.status == TaskStatus::Pendiente) {
@@ -864,7 +875,7 @@ impl State {
     fn entregar_resultados(&mut self, pane: u32) {
         let ahora = Instant::now();
         let Some(p) = self.panes.get(&pane) else { return };
-        if p.es_pi || p.espera_desde.is_some() {
+        if p.pull_agent() || p.espera_desde.is_some() {
             return;
         }
         if !(p.inject || p.orquestador) || !p.libre_para_entrega(ahora) {
@@ -915,7 +926,7 @@ impl State {
     /// ni en un diálogo. Va pegada (bracketed paste) y enviada; nunca si no ha emitido ningún hook.
     fn deliver(&mut self, pane: u32) {
         // PI no tiene prompt ni cursor: lo suyo lo pide él (ver `siguiente_para_pi`), nunca se pega en su terminal.
-        if self.panes.get(&pane).is_some_and(|p| p.es_pi) {
+        if self.panes.get(&pane).is_some_and(|p| p.pull_agent()) {
             return;
         }
         // Con su espera armada (asyncRewake), lo que llega le llega por ella: no se pega en la terminal.
@@ -1622,19 +1633,29 @@ fn es_agente_ruta(ruta: &str) -> bool {
 
 /// La línea de órdenes de un proceso tiene un componente claude o codex (B1: `node …/@openai/codex/bin/codex.js`).
 fn es_agente_args(args: &str) -> bool {
-    args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude" || c == "codex")) || es_pi_args(args)
+    args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude" || c == "codex")) || es_pi_args(args) || es_opencode_args(args)
+}
+
+/// OpenCode corre con el título de proceso «opencode» (su lanzador `env` ya se ha reemplazado por el programa).
+pub fn es_opencode_args(args: &str) -> bool {
+    es_programa_args(args, "opencode")
 }
 
 /// PI corre con el título de proceso «pi» (sin `node` en la línea de órdenes), o como `node …/pi`. Solo cuenta el programa
 /// que se ejecuta: una ruta que tenga una carpeta llamada `pi` (o un argumento que se llame `pi`) no es PI.
 pub fn es_pi_args(args: &str) -> bool {
+    es_programa_args(args, "pi")
+}
+
+/// El programa `nombre` es el que se ejecuta (directo, o como `node …/nombre`), no un argumento ni una carpeta.
+fn es_programa_args(args: &str, nombre: &str) -> bool {
     let mut tokens = args.split_whitespace();
     let Some(primero) = tokens.next() else { return false };
     let base = |t: &str| t.rsplit('/').next().unwrap_or("").to_string();
-    if base(primero) == "pi" {
+    if base(primero) == nombre {
         return true;
     }
-    matches!(base(primero).as_str(), "node" | "bun") && tokens.next().is_some_and(|t| base(t) == "pi")
+    matches!(base(primero).as_str(), "node" | "bun") && tokens.next().is_some_and(|t| base(t) == nombre)
 }
 
 /// Hay un agente entre los descendientes de `raiz`, según la salida de `ps -A -o pid=,ppid=,args=`. La raíz (el shell del
@@ -1670,8 +1691,19 @@ fn args_de_pid(pid: i32) -> Option<String> {
     (!texto.is_empty()).then_some(texto)
 }
 
+/// El programa que ejecuta un comando: el primero, o, con el prefijo `env VAR=valor …` (como lo arranca galgo para
+/// OpenCode), el primero que no es una asignación.
+fn programa_de(cmd: &[String]) -> Option<&str> {
+    let mut it = cmd.iter().map(String::as_str);
+    let primero = it.next()?;
+    if std::path::Path::new(primero).file_name().is_some_and(|n| n == "env") {
+        return it.find(|a| !a.contains('='));
+    }
+    Some(primero)
+}
+
 fn is_agent_cmd(cmd: &[String]) -> bool {
-    cmd.first()
+    programa_de(cmd)
         .and_then(|c| std::path::Path::new(c).file_name())
         .map(|n| matches!(n.to_string_lossy().as_ref(), "claude" | "codex" | "pi" | "opencode"))
         .unwrap_or(false)
@@ -1943,6 +1975,7 @@ impl Daemon {
             orquestado_visto: false,
             creado_por_propuesta: false,
             es_pi: false,
+            es_opencode: false,
             espera_desde: None,
             espera_gen: 0,
             session_id: None,
@@ -2704,24 +2737,45 @@ impl Daemon {
                     st.panes.get_mut(&id).unwrap().hooked = true;
                     // Cualquier evento del agente es la señal de que recibió lo que se le dio.
                     st.confirmar_entregas(id);
-                    let es_pi = source.as_ref().is_some_and(|s| s.agent == "pi");
-                    if es_pi {
-                        st.panes.get_mut(&id).unwrap().es_pi = true;
+                    let fuente = source.as_ref().map(|s| s.agent.as_str());
+                    let pull = matches!(fuente, Some("pi" | "opencode"));
+                    match fuente {
+                        Some("pi") => st.panes.get_mut(&id).unwrap().es_pi = true,
+                        Some("opencode") => st.panes.get_mut(&id).unwrap().es_opencode = true,
+                        _ => {}
                     }
                     let (manager, mut reported) = {
                         let p = &st.panes[&id];
                         (p.manager, p.reported)
                     };
+                    let mut en_espera_pull = false;
                     // PI no llama a galgo_task_done: el turno que recibió la tarea la cierra. Así el manager recibe el
                     // resultado una vez, con el mismo texto que un task_done, y no llega además el aviso «sin cerrar».
-                    if es_pi && matches!(event, HookEvent::TurnEnded | HookEvent::Failed) {
-                        let ok = event == HookEvent::TurnEnded;
-                        let texto = texto_hook.clone().unwrap_or_else(|| if ok { "terminó su turno".into() } else { "terminó con un error".into() });
-                        cierres_pi = st.cerrar_tareas_pi(id, &texto, ok);
-                        if !cierres_pi.is_empty() {
-                            reported = true;
+                    if pull && matches!(event, HookEvent::TurnEnded | HookEvent::Failed) {
+                        // Preguntar no cierra la tarea. Si el agente terminó su turno esperando una respuesta (una pregunta suya
+                        // sin contestar, o una respuesta que aún no le ha llegado), la tarea sigue abierta, y el panel queda libre
+                        // para recibir la respuesta; su turno siguiente, ya con ella, la cierra.
+                        en_espera_pull = event == HookEvent::TurnEnded && {
+                            let p = &st.panes[&id];
+                            st.preguntas.values().any(|q| q.from == id && q.respuesta.is_none()) || p.inbox.iter().any(|m| !m.acked && m.kind == "respuesta")
+                        };
+                        if !en_espera_pull {
+                            let ok = event == HookEvent::TurnEnded;
+                            let texto = texto_hook.clone().unwrap_or_else(|| if ok { "terminó su turno".into() } else { "terminó con un error".into() });
+                            cierres_pi = st.cerrar_tareas_pi(id, &texto, ok);
+                            if !cierres_pi.is_empty() {
+                                reported = true;
+                            }
                         }
-                        st.panes.get_mut(&id).unwrap().tarea_en_turno = false;
+                        // El turno terminó: el panel vuelve a estar libre (o fallido). Sin esto, se quedaba «trabajando» y ya no
+                        // recibía nada más.
+                        let p = st.panes.get_mut(&id).unwrap();
+                        p.tarea_en_turno = false;
+                        p.status = match (event, en_espera_pull) {
+                            (_, true) => Status::Idle,
+                            (HookEvent::Failed, _) => Status::Failed,
+                            _ => Status::Done,
+                        };
                     }
                     match event {
                         HookEvent::PromptSubmitted => {
@@ -2811,7 +2865,7 @@ impl Daemon {
                                 }
                             }
                             // Si ya hubo un `galgo done` explícito en este turno, no se duplica.
-                            if !reported && !sin_nota && !esperando {
+                            if !reported && !sin_nota && !esperando && !en_espera_pull {
                                 let failed = event == HookEvent::Failed;
                                 match manager {
                                     Some(m) => {
@@ -6319,5 +6373,177 @@ mod espera_tests {
         let plazo = tokio::time::Instant::now() + Duration::from_secs(30);
         let vieja = rt().block_on(d.esperar_hasta(1, 4, plazo)).unwrap();
         assert!(vieja["texto"].is_null(), "la sustituida sale sin nada: {vieja}");
+    }
+}
+
+#[cfg(test)]
+mod pi_cierre_en_curso_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// PI recibe la tarea, su turno avisa que trabaja (la tarea pasa a «en curso») y al terminar la tarea queda cerrada.
+    /// Antes, el fin del turno solo cerraba las «entregadas», y la tarea se quedaba en curso para siempre.
+    #[test]
+    fn el_turno_de_pi_cierra_la_tarea_aunque_ya_este_en_curso() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _pi_rx = vivo(&mut st, 1, "pi", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_pi = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "revisa".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
+        let source = || Some(galgo_proto::HookSource { agent: "pi".into(), session_id: None, transcript: None });
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::PromptSubmitted, summary: None, source: source() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source() })).unwrap();
+        assert_eq!(d.state.lock().unwrap().tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::EnCurso);
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: Some("listo".into()), source: source() })).unwrap();
+        let st = d.state.lock().unwrap();
+        assert_eq!(st.tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::Lista, "el fin del turno cierra la tarea en curso");
+    }
+}
+
+#[cfg(test)]
+mod opencode_entrega_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Un panel OpenCode se identifica por el `source` de su plugin, y como PI recoge su tarea una vez, como texto, sin
+    /// escribir en su terminal.
+    #[test]
+    fn opencode_recoge_su_tarea_una_vez_y_nunca_se_escribe_en_su_terminal() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let mut rx = vivo(&mut st, 1, "oc", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "revisa el README".into(), context: None })).unwrap();
+        d.try_inject(1);
+        let mut escrito = 0usize;
+        while rx.try_recv().is_ok() {
+            escrito += 1;
+        }
+        assert_eq!(escrito, 0, "a OpenCode nunca se le escribe en la terminal");
+        let texto = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea de OpenCode");
+        assert!(texto.contains("tarea #1") && texto.contains("revisa el README"), "{texto}");
+        assert!(d.state.lock().unwrap().siguiente_para_pi(1).is_none(), "ocupado tras recoger: nada más");
+    }
+
+    /// Su plugin informa: el primer aviso (`ready`) marca el panel como agente con hooks y lo deja libre; después, el fin
+    /// de su ejecución cierra la tarea que recibió en el turno, y el manager recibe el resultado una vez.
+    #[test]
+    fn el_fin_de_la_ejecucion_de_opencode_cierra_su_tarea() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc_rx = vivo(&mut st, 1, "oc", false, Status::Working);
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        let source = Some(galgo_proto::HookSource { agent: "opencode".into(), session_id: None, transcript: None });
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Idle, summary: None, source: source.clone() })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "escribe el informe".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source.clone() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source })).unwrap();
+        let st = d.state.lock().unwrap();
+        assert!(st.panes[&1].es_opencode, "el plugin se identifica como OpenCode");
+        assert_eq!(st.tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::Lista, "el fin del turno cierra la tarea");
+        assert_eq!(st.panes[&2].inbox.iter().filter(|m| m.summary.contains("tarea #1 lista")).count(), 1, "el resultado llega una vez");
+    }
+
+    /// Un agente de pull que pregunta y termina su turno esperando la respuesta no cierra su tarea: la respuesta le llega,
+    /// y su siguiente turno (ya con la respuesta) sí la cierra.
+    #[test]
+    fn preguntar_y_esperar_no_cierra_la_tarea() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc_rx = vivo(&mut st, 1, "oc", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "escribe nota".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
+        let source = || Some(galgo_proto::HookSource { agent: "opencode".into(), session_id: None, transcript: None });
+        r.block_on(d.handle(Some(1), Request::Comunicar { to: "jefe".into(), kind: "pregunta".into(), texto: "¿qué palabra?".into(), responde_a: None })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source: source() })).unwrap();
+        assert_eq!(d.state.lock().unwrap().tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::EnCurso, "con una pregunta sin respuesta, la tarea sigue abierta");
+        // Llega la respuesta: el panel libre la recoge (pull), y su siguiente turno, ya con ella, cierra la tarea.
+        r.block_on(d.handle(Some(2), Request::Comunicar { to: "".into(), kind: "respuesta".into(), texto: "hola".into(), responde_a: Some(1) })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Idle, summary: None, source: source() })).unwrap();
+        let entregada = d.state.lock().unwrap().siguiente_para_pi(1).expect("la respuesta llega por la pull");
+        assert!(entregada.contains("hola"), "{entregada}");
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source: source() })).unwrap();
+        assert_eq!(d.state.lock().unwrap().tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::Lista, "contestada la pregunta, el turno cierra la tarea");
+    }
+
+    /// Un fallo al entregar (la TUI no pudo enviar la tarea) cierra la tarea como fallida: el manager lo ve.
+    #[test]
+    fn un_fallo_de_entrega_cierra_la_tarea_como_fallida() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc_rx = vivo(&mut st, 1, "oc", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "tarea x".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
+        let source = Some(galgo_proto::HookSource { agent: "opencode".into(), session_id: None, transcript: None });
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Failed, summary: Some("no se pudo entregar la tarea: sin sesión".into()), source })).unwrap();
+        let st = d.state.lock().unwrap();
+        assert_eq!(st.tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::Fallida);
+    }
+
+    /// Con el prefijo `env` (como lo arranca galgo), el programa es OpenCode y el panel se reconoce como agente.
+    #[test]
+    fn el_prefijo_env_no_esconde_al_programa() {
+        let cmd: Vec<String> = ["env", "OPENCODE_CONFIG_DIR=/x", "OPENCODE_CONFIG_CONTENT={\"a\":1}", "GALGO_EXE=/g", "opencode", "--standalone"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(programa_de(&cmd), Some("opencode"));
+        assert!(is_agent_cmd(&cmd));
+        assert!(!is_agent_cmd(&["env".to_string(), "FOO=1".to_string(), "/bin/zsh".to_string()]), "un shell con variables no es agente");
+        assert!(es_opencode_args("opencode --standalone /proyecto"));
+        assert!(es_opencode_args("node /usr/local/bin/opencode"));
+        assert!(!es_opencode_args("less /x/opencode/notas.md"), "una carpeta llamada opencode no es OpenCode");
+        assert!(es_agente_args("opencode serve --stdio --port 0"), "el servidor de OpenCode también cuenta como agente");
+    }
+}
+
+#[cfg(test)]
+mod pull_estado_tras_turno_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Tras cerrar su tarea, un agente de pull vuelve a estar libre (no «trabajando'), para recibir lo siguiente.
+    #[test]
+    fn tras_el_turno_con_tarea_cerrada_el_agente_queda_libre() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc_rx = vivo(&mut st, 1, "oc", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "t".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
+        let source = || Some(galgo_proto::HookSource { agent: "opencode".into(), session_id: None, transcript: None });
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source: source() })).unwrap();
+        let st = d.state.lock().unwrap();
+        assert!(matches!(st.panes[&1].status, Status::Idle | Status::Done), "libre tras el turno: {:?}", st.panes[&1].status);
     }
 }
