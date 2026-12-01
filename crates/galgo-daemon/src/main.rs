@@ -1399,7 +1399,14 @@ fn check_texto_de_tarea(what: &str, text: &str, max: usize) -> Result<()> {
     if propuestas::escritura_mezclada(text) {
         bail!("{what} mezcla alfabetos (latino con cirílico o griego): escríbelo con un solo alfabeto");
     }
-    check_text(what, text, max)
+    // Texto de varias líneas: salto de línea, retorno y tabulador son normales; el resto de controles no.
+    if text.chars().any(|c| char::is_control(c) && !matches!(c, '\n' | '\r' | '\t')) {
+        bail!("{what} no puede tener caracteres de control");
+    }
+    if text.chars().count() > max {
+        bail!("{what} tiene más de {max} caracteres");
+    }
+    Ok(())
 }
 
 /// Contenido de otro agente, como dato: galgo pone el remitente y el tipo, y el texto va dentro de un bloque cuyo cierre
@@ -6654,6 +6661,13 @@ mod datos_de_agente_tests {
         assert!(check_texto_de_tarea("el mensaje", "pagоr (cirílica o)", 100).is_err(), "latino mezclado con cirílico");
         assert!(check_texto_de_tarea("el mensaje", "revisa nota.txt, por favor", 100).is_ok());
         assert!(check_texto_de_tarea("el mensaje", "añade ñandú y café", 100).is_ok(), "acentos latinos sí");
+        // Saltos de línea normales, retorno de carro y tabulador: pasan (el contexto de una tarea suele traerlos).
+        assert!(check_texto_de_tarea("el contexto", "línea uno\nlínea dos\r\n\tsangría", 200).is_ok(), "saltos normales");
+        assert!(check_texto_de_tarea("el contexto", "a\u{0007}b", 100).is_err(), "otros controles no");
+        assert!(check_texto_de_tarea("el contexto", "a\u{200B}b\nc", 100).is_err(), "invisibles siguen fuera aunque haya saltos");
+        assert!(check_texto_de_tarea("el contexto", "a\u{202E}b\nc", 100).is_err(), "bidi fuera");
+        assert!(check_texto_de_tarea("el contexto", "uno\nроль", 100).is_err(), "alfabeto mezclado fuera aunque haya saltos");
+        assert!(check_texto_de_tarea("el contexto", "a\u{FE0F}b\nc", 100).is_err(), "ignorable fuera");
     }
 }
 
