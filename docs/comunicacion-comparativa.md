@@ -48,3 +48,11 @@ Mismo proyecto; topes por hora y por par; límite de idas y vueltas sin interven
 ## Sin comprobar
 
 `asyncRewake` a mitad de turno y al caducar; la cola de OpenCode con un modelo real y con permisos o borradores; cómo se comportan los modelos con idas y vueltas largas.
+
+## Estado de implementación (2026-12-02)
+
+- Hecho: `asyncRewake` para Claude con reserva hasta la señal, espera única por panel (sustitución), vigilante del padre,
+  preguntas/respuestas/mensajes con frenos, cierre obligatorio y aviso una vez a quien pidió.
+- Probado con Claude real (2.1.333) en daemon aislado, carpeta de demostración: pregunta de ida y vuelta, despertar por hook.
+- Sin probar con Claude real: mitad de turno, caducidad, reinicio con esperas armadas, dos mensajes seguidos, ausencia de procesos
+  huérfanos tras parar el daemon. OpenCode no está conectado a esta vía.

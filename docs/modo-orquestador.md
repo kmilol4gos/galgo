@@ -23,6 +23,36 @@ Un agente orquestado ve: `galgo_delegate`, `galgo_tasks`, `galgo_task_done`, `ga
 - `galgo_delegate`: solo dentro del propio proyecto. Si el destino no envía avisos de estado (sin hooks), la respuesta
   lo dice: la tarea no se le entregará sola.
 
+## Cerrar tareas y comunicarse
+
+- **Cerrar es obligatorio.** Una tarea entregada dentro del proyecto es trabajo legítimo del equipo que la persona montó. Al
+  terminar, el agente la cierra con `galgo_task_done`: `ok=true` si salió bien, `ok=false` si no se pudo hacer (con el motivo).
+- **Quien la pidió se entera una vez** si el receptor termina su turno sin cerrarla, cae o se bloquea esperando a la persona.
+  Un agente que pregunta a quien le dio la tarea no cuenta como turno abandonado.
+- **Preguntar, responder y escribir** (sin tocar ninguna terminal): `galgo_ask` / `galgo_reply` / `galgo_send_message`
+  (CLI: `galgo ask`, `galgo reply`, `galgo message`). La pregunta devuelve «pendiente»; la respuesta llega como mensaje a quien
+  preguntó. Solo entre agentes del mismo proyecto, y solo a quien tiene hooks.
+- **Frenos**: 20 mensajes por hora de un agente a otro; 8 intercambios automáticos seguidos en un proyecto (la persona lo reinicia
+  al escribir); 2000 caracteres; sin caracteres de control ni invisibles.
+- **Equipo**: `galgo_equipo` dice, por cada compañero, su tarea abierta y su pregunta pendiente. El pie de la vista del proyecto
+  muestra el encargo en curso, o la pregunta pendiente si no hay encargo.
+
+### Entrega a Claude por espera (`asyncRewake`)
+
+Los argumentos de Claude llevan dos hooks `asyncRewake` (al arrancar y en cada turno): esperan en el daemon lo siguiente de su
+panel. Si llega algo, salen con código 2 y Claude despierta, aunque esté libre, sin tocar su borrador. Lo entregado queda
+reservado hasta que el agente dé señal (su siguiente evento); si no la da en 120 s, vuelve a estar disponible. Mientras la espera
+está armada, el daemon no pega en su terminal; sin espera (entre un turno y el siguiente), sí pega, como respaldo.
+
+## Límites de la comunicación
+
+- Preguntas y mensajes **no sobreviven un reinicio del daemon** (como las propuestas).
+- OpenCode no recibe por esta vía: sin su cola de sesión, no le llega nada y se dice al instante. PI recibe lo suyo por su extensión.
+- Probado con Claude real (2.1.333, en carpeta de demostración): pregunta de ida y vuelta, con la respuesta despertando al que
+  preguntó (aviso «Stop hook feedback»). **Sin probar** aún con Claude real: llegada a mitad de turno, caducidad del hook con
+  el plazo, reinicio del daemon con esperas armadas y dos mensajes seguidos.
+- El contenido de otro agente va tal cual, con su remitente y el aviso de que no es una orden; no hay todavía un delimitador de datos.
+
 ## Retomar tras reiniciar
 
 Si el daemon se reinicia, un panel de Claude vuelve como shell en su sitio (su carpeta y su proyecto) y, si tenía una
