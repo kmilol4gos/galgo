@@ -40,6 +40,23 @@ pub struct Saved {
     pub tasks: Vec<SavedTask>,
     #[serde(default)]
     pub next_task: u64,
+    /// Preguntas entre agentes (las pendientes sobreviven al reinicio). Un estado anterior no las tiene.
+    #[serde(default)]
+    pub preguntas: Vec<SavedPregunta>,
+    #[serde(default)]
+    pub next_pregunta: u64,
+}
+
+/// Una pregunta entre agentes tal como se guarda. Ver `Pregunta` en el daemon.
+#[derive(Serialize, Deserialize)]
+pub struct SavedPregunta {
+    pub id: u64,
+    pub from: u32,
+    pub to: u32,
+    pub texto: String,
+    pub respuesta: Option<String>,
+    pub creada_unix: u64,
+    pub msg: u64,
 }
 
 /// Una tarea delegada tal como se guarda. Ver `Task` en el daemon.
@@ -296,6 +313,20 @@ pub fn snapshot(st: &State) -> Saved {
             })
             .collect(),
         next_task: st.next_task,
+        preguntas: st
+            .preguntas
+            .iter()
+            .map(|(id, p)| SavedPregunta {
+                id: *id,
+                from: p.from,
+                to: p.to,
+                texto: p.texto.chars().take(MAX_SUMMARY).collect(),
+                respuesta: p.respuesta.as_ref().map(|r| r.chars().take(MAX_SUMMARY).collect()),
+                creada_unix: p.creada_unix,
+                msg: p.msg,
+            })
+            .collect(),
+        next_pregunta: st.next_pregunta,
         panes: st
             .panes
             .values()
@@ -335,6 +366,14 @@ pub fn restore(st: &mut State, saved: Saved) {
     st.next_pane = saved.next_pane;
     st.next_msg = saved.next_msg;
     st.next_task = saved.next_task;
+    st.next_pregunta = saved.next_pregunta;
+    st.preguntas = saved
+        .preguntas
+        .into_iter()
+        .map(|p| {
+            (p.id, super::Pregunta { from: p.from, to: p.to, texto: p.texto, respuesta: p.respuesta, creada_unix: p.creada_unix, msg: p.msg })
+        })
+        .collect();
     st.tasks = saved
         .tasks
         .into_iter()
@@ -478,6 +517,8 @@ mod tests {
             next_msg: 9,
             tasks: vec![],
             next_task: 0,
+            preguntas: vec![],
+            next_pregunta: 0,
             panes: vec![
                 SavedPane {
                     id: 1,
@@ -716,5 +757,34 @@ mod marca_persistente_tests {
         assert_eq!(vuelta.claude_argv.as_ref().map(Vec::len), Some(3), "y los argumentos con que se lanzó");
         let anterior: SavedPane = serde_json::from_str(r#"{"id":2,"name":"x","cmd":[],"manager":null,"alive":false,"inbox":[]}"#).unwrap();
         assert!(!anterior.creado_por_propuesta, "un estado anterior no marca nada");
+    }
+}
+
+#[cfg(test)]
+mod preguntas_persistidas_tests {
+    use super::super::*;
+
+    /// Una pregunta sin respuesta sobrevive a un reinicio: se guarda, se carga y sigue siendo la misma pregunta.
+    #[test]
+    fn la_pregunta_pendiente_sobrevive_al_reinicio() {
+        let mut st = State { epoch: 1, ..State::default() };
+        st.next_pregunta = 4;
+        st.preguntas.insert(
+            4,
+            super::super::Pregunta { from: 2, to: 3, texto: "¿qué palabra?".into(), respuesta: None, creada_unix: 1_700_000_000, msg: 9 },
+        );
+        st.preguntas.insert(
+            3,
+            super::super::Pregunta { from: 2, to: 3, texto: "ya contestada".into(), respuesta: Some("hola".into()), creada_unix: 1, msg: 8 },
+        );
+        let guardado = super::snapshot(&st);
+        let json = serde_json::to_string(&guardado).unwrap();
+        let cargado: super::Saved = serde_json::from_str(&json).unwrap();
+        let mut nuevo = State { epoch: 2, ..State::default() };
+        super::restore(&mut nuevo, cargado);
+        assert_eq!(nuevo.next_pregunta, 4);
+        let p = &nuevo.preguntas[&4];
+        assert!(p.respuesta.is_none() && p.from == 2 && p.to == 3 && p.msg == 9 && p.creada_unix == 1_700_000_000);
+        assert_eq!(nuevo.preguntas[&3].respuesta.as_deref(), Some("hola"));
     }
 }
