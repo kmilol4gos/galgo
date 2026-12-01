@@ -56,10 +56,10 @@ pub fn panel<'a>(app: &'a App, b: &proyecto_nuevo::Borrador) -> Element<'a, Mess
     let mut carpeta = column![text("Carpeta donde trabajarán los agentes").size(theme::SMALL_SIZE).color(theme::MUTED), carpeta_campo].spacing(4);
     // Lo que el campo de carpeta dice: el error de crear, o el aviso de la carpeta personal, siempre con texto.
     if let Some(e) = b.error.as_deref() {
-        carpeta = carpeta.push(text(format!("✕ {e}")).size(theme::SMALL_SIZE).color(theme::FAILED));
+        carpeta = carpeta.push(text(format!("Error · {e}")).size(theme::SMALL_SIZE).color(theme::FAILED));
     } else if let Ok(ruta) = proyecto_nuevo::validar(&b.carpeta, &home) {
         if proyecto_nuevo::es_personal(&ruta, &home) {
-            carpeta = carpeta.push(text("⚠ Es tu carpeta personal: los agentes podrán tocar todos tus archivos.").size(theme::SMALL_SIZE).color(theme::BLOCKED));
+            carpeta = carpeta.push(text("Aviso · Es tu carpeta personal: los agentes podrán tocar todos tus archivos.").size(theme::SMALL_SIZE).color(theme::BLOCKED));
         }
     }
     let lista = recientes(app, &home);

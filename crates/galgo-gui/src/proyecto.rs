@@ -252,7 +252,11 @@ fn aviso_visible(app: &App, key: &str) -> Option<Element<'static, Message>> {
     if marca(p, app.attention.is_unread(p.id)) != Marca::Espera {
         return None;
     }
-    let agente = crate::sidebar::provider(p);
+    // Si el panel no corre un agente reconocible (un shell), se nombra por su papel, nunca por «shell».
+    let agente = match crate::sidebar::provider(p) {
+        a if a == "shell" => app.roles.get(&p.name).cloned().unwrap_or_else(|| p.name.clone()),
+        a => a,
+    };
     let linea = row![
         text(format!("{agente} te está preguntando algo.")).size(theme::BODY_SIZE).color(theme::TEXT),
         text("Responde aquí abajo con ↑ ↓ y Enter.").size(theme::BODY_SIZE).color(theme::TEXT_SOFT),

@@ -217,9 +217,10 @@ foto 29-nuevo-proyecto 26; cerrar_ventana
 abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "carpeta /no/existe/jamas" "tecla enter" "esperar 2"
 foto 30-ruta-inexistente 30; cerrar_ventana
 # 9c. Una sola sesión: «maqueta9» con su carpeta; el proyecto vacío pregunta; «1» lanza Claude; luego el equipo, el aviso y el encargo.
-abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "tecla enter" "esperar 8" "tecla 1" "esperar 30"
-foto 31-quien-trabaja 29
-foto 32-claude-en-el-proyecto 40
+# (Una línea del guion = 250 ms: «esperar 240» son 60 s. La tecla 1 llega después de la captura del selector.)
+abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "tecla enter" "esperar 240" "tecla 1" "esperar 120"
+foto 31-quien-trabaja 30
+foto 32-claude-en-el-proyecto 42
 "$G" ls --json > "$SALIDA/ls-32.json" 2>&1
 NOMBRE_C9=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="maqueta9" and p["name"].startswith("claude")), ""))')
 "$G" send "$NOMBRE_C9" "printf '%s\n' '{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"session_id\":\"0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab\"}' | \"$G\" hook claude" >/dev/null

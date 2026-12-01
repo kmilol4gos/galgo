@@ -7302,4 +7302,26 @@ mod nuevo_proyecto_flujo_tests {
         let err = app.nuevo_proyecto.as_ref().and_then(|b| b.error.clone());
         assert!(err.as_deref().is_some_and(|e| e.contains("no existe")), "error en el campo: {err:?}");
     }
+
+    /// El clic en la tarjeta Terminal (el mismo mensaje que manda el ratón) lanza la terminal del proyecto.
+    #[test]
+    fn el_clic_en_la_tarjeta_terminal_lanza_la_terminal() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.programas = vec!["pi".into()];
+        app.explicit.insert("plataforma".into(), "/tmp".into());
+        app.proyecto_nuevo = Some("plataforma".into());
+        // Con PI instalado, las tarjetas son PI (0) y Terminal (1): el clic en Terminal es el índice 1.
+        let _ = update(&mut app, Message::PrimerAgenteElegir(1));
+        assert!(app.spawn_size.is_some(), "el clic en Terminal pide un panel del proyecto");
+    }
+
+    /// El clic en un agente que no está instalado no hace nada (no hay tarjeta con ese índice).
+    #[test]
+    fn el_clic_fuera_de_las_tarjetas_no_hace_nada() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("plataforma".into(), "/tmp".into());
+        app.proyecto_nuevo = Some("plataforma".into());
+        let _ = update(&mut app, Message::PrimerAgenteElegir(5));
+        assert!(app.spawn_size.is_none());
+    }
 }
