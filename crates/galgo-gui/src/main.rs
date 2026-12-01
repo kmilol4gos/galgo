@@ -19,6 +19,7 @@ mod palette;
 mod proyecto;
 mod proyecto_nuevo;
 mod nuevo_proyecto_ui;
+mod primer_agente_ui;
 mod propuestas_ui;
 mod retomar_ui;
 mod quien;
@@ -281,6 +282,8 @@ struct App {
     panel_anterior: Option<u32>,
     /// Nombre de un proyecto nuevo que se escribe en la barra (Enter crea, Esc cancela). `None` si no se escribe.
     nuevo_proyecto: Option<proyecto_nuevo::Borrador>,
+    /// Tarjeta elegida en «¿Quién va a trabajar?» (con las flechas).
+    primer_sel: usize,
     /// Menú abierto (y su elección con el teclado).
     menu: Option<(Menu, usize)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
@@ -492,6 +495,10 @@ enum Message {
     AbrirNuevoProyecto,
     CancelarNombreProyecto,
     CrearProyecto,
+    /// Una tarjeta de «¿Quién va a trabajar?» (de 0, en el orden que muestra `opciones`).
+    PrimerAgenteElegir(usize),
+    /// Flechas arriba y abajo en esa pantalla.
+    PrimerAgenteMover(isize),
     /// Tab en el diálogo de proyecto nuevo: completa la carpeta, o pasa del nombre a la carpeta.
     NuevoProyectoTab,
     /// Shift+Tab: vuelve del campo de carpeta al nombre.
@@ -1306,6 +1313,31 @@ fn lanzar(app: &mut App, path: String, req: Request, tamano: (u16, u16)) -> Task
 }
 
 /// Carpeta en la que nace una terminal nueva: la del panel enfocado (vivo, con `cd`), o `~`.
+/// Lanza un agente instalado (`claude`, `pi`) como panel nuevo del proyecto `key`, dentro de un shell en su carpeta.
+fn lanzar_agente_en(app: &mut App, key: String, programa: &str) -> Task<Message> {
+    if !["claude", "opencode", "pi"].contains(&programa) || !app.programas.iter().any(|p| p == programa) {
+        return Task::none();
+    }
+    app.menu = None;
+    let cwd = carpeta_nueva(app, &Some(key.clone()), None);
+    let (rows, cols) = tamano_nuevo(app, Some(&key));
+    let name = launch::free_name(programa, &names(app));
+    // Claude nace en modo orquestador (MCP y rol libre, sin tocar su configuración); queda el shell al salir.
+    let req = if programa == "claude" {
+        let argv = rutas_orquestador().and_then(|(galgo, mcp, sock)| galgo_proto::orquestacion::argv(&["claude".to_string()], &name, "libre", &mcp, &sock, &galgo));
+        match argv {
+            Ok(argv) => launch::orquestado_en_shell(&name, &login_shell(), &cwd, Some(key), &argv, rows, cols),
+            Err(e) => {
+                app.error = Some(format!("no se lanzó Claude: {e}"));
+                return Task::none();
+            }
+        }
+    } else {
+        launch::programa_en_shell(&name, &login_shell(), &cwd, Some(key), programa, rows, cols)
+    };
+    lanzar(app, cwd, req, (rows, cols))
+}
+
 fn cwd_nuevo(app: &App) -> String {
     let (workspace, cwd) = focus_context(app);
     carpeta_nueva(app, &workspace, cwd)
@@ -3322,28 +3354,25 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::ProgramasLeidos(Err(_)) => Task::none(),
         Message::AgregarAgente(programa) => {
             // Solo los agentes conocidos y instalados; el panel nace en el proyecto enfocado, dentro de un shell.
-            if !["claude", "opencode", "pi"].contains(&programa.as_str()) || !app.programas.contains(&programa) {
-                return Task::none();
-            }
             let Some(key) = proyecto::activa(app) else { return Task::none() };
-            app.menu = None;
-            let cwd = cwd_nuevo(app);
-            let (rows, cols) = tamano_nuevo(app, Some(&key));
-            let name = launch::free_name(&programa, &names(app));
-            // Claude nace en modo orquestador (MCP y rol libre, sin tocar su configuración); queda el shell al salir.
-            let req = if programa == "claude" {
-                let argv = rutas_orquestador().and_then(|(galgo, mcp, sock)| galgo_proto::orquestacion::argv(&["claude".to_string()], &name, "libre", &mcp, &sock, &galgo));
-                match argv {
-                    Ok(argv) => launch::orquestado_en_shell(&name, &login_shell(), &cwd, Some(key), &argv, rows, cols),
-                    Err(e) => {
-                        app.error = Some(format!("no se lanzó Claude: {e}"));
-                        return Task::none();
-                    }
+            lanzar_agente_en(app, key, &programa)
+        }
+        Message::PrimerAgenteElegir(i) => {
+            let Some(key) = primer_agente_ui::clave(app) else { return Task::none() };
+            match primer_agente_ui::eleccion(app, i) {
+                Some(primer_agente_ui::Eleccion::Agente(programa)) => lanzar_agente_en(app, key, programa),
+                Some(primer_agente_ui::Eleccion::Terminal) => {
+                    let carpeta = carpeta_nueva(app, &Some(key.clone()), None);
+                    spawn_shell_en(app, carpeta, Some(key))
                 }
-            } else {
-                launch::programa_en_shell(&name, &login_shell(), &cwd, Some(key), &programa, rows, cols)
-            };
-            lanzar(app, cwd, req, (rows, cols))
+                None => Task::none(),
+            }
+        }
+        Message::PrimerAgenteMover(delta) => {
+            let n = primer_agente_ui::opciones(app).len();
+            // Sin dar la vuelta: en la primera o la última tarjeta, la flecha se queda ahí.
+            app.primer_sel = (app.primer_sel as isize + delta).clamp(0, n.max(1) as isize - 1) as usize;
+            Task::none()
         }
         Message::CrearProyecto => {
             let Some(mut b) = app.nuevo_proyecto.clone() else { return Task::none() };
@@ -3370,7 +3399,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let key = launch::free_name(&limpio, &taken);
             app.explicit.insert(key.clone(), cwd.clone());
             app.proyecto_nuevo = Some(key.clone());
-            spawn_shell_en(app, cwd, Some(key))
+            app.primer_sel = 0;
+            // Sin terminal sola: el proyecto vacío pregunta quién va a trabajar en él (ver `primer_agente_ui`).
+            Task::none()
         }
         Message::RetryStart => open_terminal(app, home_dir()),
         Message::CloseWorkspace(key) => {
@@ -3854,6 +3885,20 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         }
                         Task::none()
                     }
+                };
+            }
+            // El proyecto que pregunta quién trabaja: 1 2 3, flechas y Enter eligen; los atajos con ⌘ siguen valiendo.
+            if primer_agente_ui::clave(app).is_some() && !modifiers.command() {
+                let n = primer_agente_ui::opciones(app).len();
+                return match &key {
+                    Key::Named(Named::Enter) => update(app, Message::PrimerAgenteElegir(app.primer_sel)),
+                    Key::Named(Named::ArrowUp) => update(app, Message::PrimerAgenteMover(-1)),
+                    Key::Named(Named::ArrowDown) => update(app, Message::PrimerAgenteMover(1)),
+                    Key::Character(c) => match c.parse::<usize>() {
+                        Ok(d) if (1..=n).contains(&d) => update(app, Message::PrimerAgenteElegir(d - 1)),
+                        _ => Task::none(),
+                    },
+                    _ => Task::none(),
                 };
             }
             // Cerrar un proyecto con paneles vivos: Enter confirma, Esc cancela; nada llega al terminal.
@@ -4421,6 +4466,8 @@ fn view(app: &App) -> Element<'_, Message> {
     }
     let main: Element<'_, Message> = if app.quien.is_some() {
         quien::vista(app)
+    } else if let Some(key) = primer_agente_ui::clave(app) {
+        primer_agente_ui::panel(app, &key)
     } else if app.panes.is_empty() && app.ws_pendiente.is_none() {
         chrome::welcome_view(app)
     } else {
@@ -7117,7 +7164,6 @@ mod nuevo_proyecto_flujo_tests {
     #[test]
     fn el_proyecto_nace_con_la_carpeta_escrita_y_todo_lo_suyo_nace_ahi() {
         let home = casa("ok");
-        std::env::set_var("HOME", &home);
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::AbrirNuevoProyecto);
         assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| !b.en_carpeta), "el nombre tiene el foco");
@@ -7141,7 +7187,6 @@ mod nuevo_proyecto_flujo_tests {
     #[test]
     fn una_carpeta_inexistente_es_un_error_en_su_campo() {
         let home = casa("mal");
-        std::env::set_var("HOME", &home);
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::AbrirNuevoProyecto);
         for c in ["X"] {
@@ -7160,17 +7205,37 @@ mod nuevo_proyecto_flujo_tests {
     #[test]
     fn tab_completa_la_carpeta_y_cambia_de_campo() {
         let home = casa("tab");
-        std::env::set_var("HOME", &home);
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::AbrirNuevoProyecto);
         let _ = update(&mut app, Message::NuevoProyectoFoco(true));
-        let _ = update(&mut app, Message::NuevoProyectoCarpeta("~/tra".into()));
+        let base = home.display().to_string();
+        let _ = update(&mut app, Message::NuevoProyectoCarpeta(format!("{base}/tra")));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Tab), None)));
-        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.clone()).as_deref(), Some("~/trabajo/"));
+        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.clone()), Some(format!("{base}/trabajo/")));
         let _ = update(&mut app, Message::NuevoProyectoAtras);
         assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| !b.en_carpeta));
         let _ = update(&mut app, Message::NuevoProyectoTab);
         assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| b.en_carpeta), "Tab en el nombre pasa a la carpeta");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// «¿Quién va a trabajar?»: las flechas mueven la tarjeta elegida (sin pasarse) y una tecla sin tarjeta no hace nada.
+    #[test]
+    fn el_selector_de_primer_agente_responde_a_flechas_y_teclas() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.programas = vec!["claude".into(), "pi".into()];
+        app.proyecto_nuevo = Some("prueba".into());
+        app.explicit.insert("prueba".into(), "/tmp".into());
+        assert_eq!(primer_agente_ui::clave(&app).as_deref(), Some("prueba"), "el proyecto vacío pregunta");
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::ArrowDown), None)));
+        assert_eq!(app.primer_sel, 1, "la flecha abajo pasa a PI");
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::ArrowDown), None)));
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::ArrowDown), None)));
+        assert_eq!(app.primer_sel, 2, "Terminal es la última; no se pasa de ahí");
+        // Una tecla fuera de rango no lanza nada y no cambia la selección.
+        let antes = app.primer_sel;
+        let _ = update(&mut app, Message::Event(key_press(Key::Character("9".into()), Some("9"))));
+        assert_eq!(app.primer_sel, antes);
+        assert!(app.panes.is_empty(), "nada se lanza sin elegir");
     }
 }
