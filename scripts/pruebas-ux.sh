@@ -26,11 +26,22 @@ SWIFT
 swiftc -o "$SALIDA/ventana" "$SALIDA/ventana.swift" || exit 1
 
 T=""; P=""
+# Cada daemon de la batería se anota aquí y se detiene al salir (también si la corrida falla o se interrumpe): sin esto,
+# los del escenario que cierra solo su ventana quedaban vivos.
+REGISTRO="$SALIDA/daemons.txt"; : > "$REGISTRO"
+parar_todo() {
+  local t n=0
+  while read -r t; do [ -n "$t" ] && GALGO_SOCKET="$t/g.sock" "$G" stop >/dev/null 2>&1 && n=$((n+1)); done < "$REGISTRO"
+  [ -s "$REGISTRO" ] && echo "daemons de la batería detenidos: $n de $(wc -l < "$REGISTRO" | tr -d ' ')"
+  : > "$REGISTRO"
+}
+trap parar_todo EXIT INT TERM HUP
 # Carpeta ya confiada para claude (el escenario 4 no debe encontrar diálogos de confianza).
 DEMO_CLAUDE="${GALGO_DEMO_CLAUDE:-$CARPETA}"
 nuevo() { # arranca un daemon aislado (y detiene el del escenario anterior, para no dejar ninguno vivo)
   [ -n "$T" ] && "$G" stop >/dev/null 2>&1
   T=$(mktemp -d); export GALGO_SOCKET="$T/g.sock"
+  echo "$T" >> "$REGISTRO"
 }
 abrir() { # guion (líneas)
   printf '%s\n' "$@" > "$T/guion"
