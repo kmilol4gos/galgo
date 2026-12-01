@@ -23,6 +23,20 @@ Un agente orquestado ve: `galgo_delegate`, `galgo_tasks`, `galgo_task_done`, `ga
 - `galgo_delegate`: solo dentro del propio proyecto. Si el destino no envía avisos de estado (sin hooks), la respuesta
   lo dice: la tarea no se le entregará sola.
 
+## Retomar tras reiniciar
+
+Si el daemon se reinicia, un panel de Claude vuelve como shell en su sitio (su carpeta y su proyecto) y, si tenía una
+sesión conocida, aparece el aviso «aquí había un claude · {nombre}» con **Retomar** y **Nueva**.
+
+- **Nada se lanza solo.** Retomar (botón, ⌘⇧R o la paleta: «Retomar todos los agentes de este proyecto») escribe
+  `claude --resume <id>` con los mismos argumentos de galgo que tenía, en la terminal de ese panel.
+- Solo si la terminal está libre: sin nada corriendo y con la línea de prompt vacía. Si no, no se escribe nada.
+- El id de sesión se valida como UUID estricto antes de llegar a la shell. Si la sesión ya no existe en Claude, se dice
+  por qué y se ofrece **Nueva**.
+- Solo Claude: PI y otros agentes no se retoman.
+- **Límite**: la línea libre se reconoce por un prompt de una sola marca (`>`, `❯` o `›`) delante del cursor. Un prompt
+  largo (como el de por defecto de macOS, `usuario@equipo carpeta %`) no cuenta, y entonces no se escribe.
+
 ## PI
 
 Con la extensión de galgo instalada (`galgo hooks install pi`), un PI reconoce su panel como agente y recibe tareas y
