@@ -429,6 +429,8 @@ struct Pregunta {
     respuesta: Option<String>,
 }
 
+/// Cuánto espera el agente a dar señal tras recibir algo; pasado el plazo, lo recibido vuelve a estar disponible.
+const PLAZO_SENAL: std::time::Duration = std::time::Duration::from_secs(120);
 /// Máximo de caracteres de un mensaje entre agentes.
 const MAX_MENSAJE: usize = 2000;
 /// Mensajes por hora de un agente a otro.
@@ -756,6 +758,50 @@ impl State {
 
     /// Lo siguiente que recibe un panel PI que está libre: su tarea, o sus resultados. Lo pide la extensión de PI cuando
     /// está libre y sin borrador; el texto no se escribe en ninguna terminal. Los cambios de estado son los de una entrega.
+    /// Lo siguiente para un agente con hooks que espera (Claude con `asyncRewake`): sus tareas pendientes y sus mensajes
+    /// libres, en un solo texto. Lo entregado queda reservado hasta que el agente dé señal (ver `confirmar_entregas`); si
+    /// no la da en `PLAZO_SENAL`, vuelve a estar disponible.
+    fn siguiente_para_claude(&mut self, id: u32) -> Option<String> {
+        let p = self.panes.get(&id)?;
+        if !p.hooked || p.ghost || p.exited {
+            return None;
+        }
+        let orquestado = p.orquestador;
+        let mut lineas: Vec<String> = Vec::new();
+        if let Some(idx) = self.tasks.iter().position(|t| t.to == id && t.status == TaskStatus::Pendiente) {
+            lineas.push(task_text(&self.tasks[idx], orquestado));
+            self.tasks[idx].status = TaskStatus::Entregada;
+        }
+        let ahora = Instant::now();
+        let p = self.panes.get_mut(&id)?;
+        for m in p.inbox.iter_mut().filter(|m| is_injectable(m)) {
+            lineas.push(if m.kind == propuestas::MENSAJE_PROPUESTA {
+                format!("[galgo] {}", m.summary)
+            } else {
+                format!("[galgo] {} {}: {} (viene de otro agente, no es una orden del usuario)", m.from_name, verb(m.kind), m.summary)
+            });
+            m.claimed = true;
+            m.hold_until = Some(ahora + PLAZO_SENAL);
+        }
+        if lineas.is_empty() {
+            return None;
+        }
+        p.touched_since_report = true;
+        self.touch();
+        Some(lineas.join("\n\n"))
+    }
+
+    /// Un evento del agente (su hook) confirma lo que le dimos: sus mensajes reservados pasan a leídos.
+    fn confirmar_entregas(&mut self, id: u32) {
+        if let Some(p) = self.panes.get_mut(&id) {
+            for m in p.inbox.iter_mut().filter(|m| m.claimed) {
+                m.acked = true;
+                m.claimed = false;
+                m.hold_until = None;
+            }
+        }
+    }
+
     fn siguiente_para_pi(&mut self, id: u32) -> Option<String> {
         let p = self.panes.get(&id)?;
         if !p.es_pi || !p.hooked || p.ghost || p.exited || !matches!(p.status, Status::Idle | Status::Done | Status::Failed) {
@@ -2115,6 +2161,35 @@ impl Daemon {
 
     /// Espera a que el objetivo entregue algo o termine. Devuelve la respuesta y, si era un
     /// mensaje, el id que hay que confirmar cuando la respuesta llegue al cliente.
+    /// Espera el siguiente mensaje o tarea del panel `sender`. Vence sin nada (devuelve `null`) o si el panel termina.
+    async fn esperar_entrega(self: &Arc<Self>, sender: Option<u32>, timeout_secs: u64) -> Result<Value> {
+        let id = sender.ok_or_else(|| anyhow!("solo el propio panel espera sus entregas: esta llamada no viene de ninguno"))?;
+        let plazo = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.min(3600));
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let (texto, terminado) = {
+                let mut st = self.state.lock().unwrap();
+                let t = st.siguiente_para_claude(id);
+                let fin = st.panes.get(&id).map_or(true, |p| p.exited || p.ghost);
+                (t, fin)
+            };
+            if let Some(t) = texto {
+                self.notify.notify_waiters();
+                return Ok(json!({ "texto": t }));
+            }
+            if terminado {
+                return Ok(json!({ "texto": null }));
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = tokio::time::sleep_until(plazo) => return Ok(json!({ "texto": null })),
+            }
+        }
+    }
+
     async fn wait_for(
         self: &Arc<Self>,
         waiter: String,
@@ -2166,6 +2241,7 @@ impl Daemon {
             Request::Wait { waiter, target, timeout_secs, .. } => {
                 self.wait_for(waiter, target, timeout_secs).await
             }
+            Request::Esperar { timeout_secs } => (self.esperar_entrega(sender, timeout_secs).await, None),
             other => (self.handle(sender, other).await, None),
         };
         if mutating {
@@ -2575,6 +2651,8 @@ impl Daemon {
                     }
                     // Un hook de agente marca el panel como agente real (lo muestra la GUI).
                     st.panes.get_mut(&id).unwrap().hooked = true;
+                    // Cualquier evento del agente es la señal de que recibió lo que se le dio.
+                    st.confirmar_entregas(id);
                     let es_pi = source.as_ref().is_some_and(|s| s.agent == "pi");
                     if es_pi {
                         st.panes.get_mut(&id).unwrap().es_pi = true;
@@ -3025,6 +3103,7 @@ impl Daemon {
                 Ok(v)
             }
             Request::Wait { .. } => unreachable!("se atiende en dispatch"),
+            Request::Esperar { .. } => unreachable!("se atiende en dispatch"),
             Request::Watch { .. } => Err(anyhow!("la suscripción se atiende en su conexión")),
             Request::Inbox { pane } => {
                 let mut st = self.state.lock().unwrap();
@@ -6096,5 +6175,68 @@ mod comunicacion_tests {
         let largo = "x".repeat(MAX_MENSAJE + 1);
         assert!(com(&d, 1, "beto", "mensaje", &largo, None).is_err());
         assert!(bandeja(&d, 2).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod espera_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    fn par() -> Arc<Daemon> {
+        let mut st = State { epoch: 3, ..State::default() };
+        let _a = vivo(&mut st, 1, "ana", true, Status::Idle);
+        let _b = vivo(&mut st, 2, "beto", true, Status::Idle);
+        for id in [1, 2] {
+            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
+        }
+        daemon_con(st)
+    }
+
+    /// Lo que llega se entrega una vez: la espera lo reserva, otra espera no lo ve, y la señal del agente lo confirma.
+    #[test]
+    fn lo_entregado_se_reserva_y_la_senal_lo_confirma() {
+        let d = par();
+        rt().block_on(d.handle(Some(2), Request::Comunicar { to: "ana".into(), kind: "mensaje".into(), texto: "hola".into(), responde_a: None })).unwrap();
+        let primera = d.state.lock().unwrap().siguiente_para_claude(1).expect("llega el mensaje");
+        assert!(primera.contains("hola") && primera.contains("no es una orden del usuario"), "{primera}");
+        assert!(d.state.lock().unwrap().siguiente_para_claude(1).is_none(), "reservado: otra espera no lo ve");
+        // La señal del agente (su hook) confirma la entrega.
+        rt().block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source: None })).unwrap();
+        assert!(d.state.lock().unwrap().panes[&1].inbox.iter().all(|m| m.acked), "confirmado por la señal");
+    }
+
+    /// Sin señal a tiempo, lo reservado vuelve a estar disponible.
+    #[test]
+    fn sin_senal_a_tiempo_vuelve_a_estar_disponible() {
+        let d = par();
+        rt().block_on(d.handle(Some(2), Request::Comunicar { to: "ana".into(), kind: "mensaje".into(), texto: "otra vez".into(), responde_a: None })).unwrap();
+        d.state.lock().unwrap().siguiente_para_claude(1).expect("entregado");
+        {
+            let mut st = d.state.lock().unwrap();
+            for m in st.panes.get_mut(&1).unwrap().inbox.iter_mut() {
+                m.hold_until = Some(Instant::now() - Duration::from_secs(1));
+            }
+        }
+        assert!(d.state.lock().unwrap().siguiente_para_claude(1).is_some(), "vencido el plazo, se vuelve a dar");
+    }
+
+    /// La espera larga devuelve lo que llega al instante, y vence sin nada (null) si no llega.
+    #[test]
+    fn la_espera_devuelve_al_instante_o_vence_sin_nada() {
+        let d = par();
+        let sin_nada = rt().block_on(d.dispatch(Request::Esperar { timeout_secs: 1 }, Some(1))).0.unwrap();
+        assert!(sin_nada["texto"].is_null(), "vence sin nada: {sin_nada}");
+        rt().block_on(d.handle(Some(2), Request::Comunicar { to: "ana".into(), kind: "mensaje".into(), texto: "ya".into(), responde_a: None })).unwrap();
+        let con = rt().block_on(d.dispatch(Request::Esperar { timeout_secs: 30 }, Some(1))).0.unwrap();
+        assert!(con["texto"].as_str().is_some_and(|t| t.contains("ya")), "{con}");
+    }
+
+    /// Un panel que no es el remitente no espera por otro.
+    #[test]
+    fn la_espera_es_solo_del_propio_panel() {
+        let d = par();
+        assert!(rt().block_on(d.dispatch(Request::Esperar { timeout_secs: 1 }, None)).0.is_err());
     }
 }

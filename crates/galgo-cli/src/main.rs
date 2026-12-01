@@ -168,6 +168,10 @@ enum Cmd {
         #[arg(required = true, num_args = 1..)]
         texto: Vec<String>,
     },
+    /// Espera, para el hook `asyncRewake` de Claude, lo siguiente de este panel. Si llega algo lo escribe en el canal de
+    /// error y sale con código 2 (Claude despierta); si vence el plazo sale con 0 sin escribir nada.
+    #[command(hide = true)]
+    EsperarEntrega,
     /// Escribe a un agente del proyecto, o a «todos».
     Message {
         /// Agente destinatario: id o nombre, o «todos».
@@ -312,6 +316,7 @@ fn run() -> Result<()> {
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
         Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone() },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },
+        Cmd::EsperarEntrega => Request::Esperar { timeout_secs: 540 },
         Cmd::Ask { to, texto } => Request::Comunicar { to: to.clone(), kind: "pregunta".into(), texto: texto.join(" "), responde_a: None },
         Cmd::Reply { id, texto } => Request::Comunicar { to: String::new(), kind: "respuesta".into(), texto: texto.join(" "), responde_a: Some(*id) },
         Cmd::Message { to, texto } => Request::Comunicar { to: to.clone(), kind: "mensaje".into(), texto: texto.join(" "), responde_a: None },
@@ -479,6 +484,13 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
             }
         }
         Cmd::Read { .. } => println!("{}", data["text"].as_str().unwrap_or("")),
+        Cmd::EsperarEntrega => {
+            if let Some(texto) = data["texto"].as_str() {
+                eprint!("{texto}");
+                // Código 2: el hook `asyncRewake` despierta a Claude con lo escrito en el canal de error.
+                std::process::exit(2);
+            }
+        }
         Cmd::Ask { .. } | Cmd::Reply { .. } | Cmd::Message { .. } => {
             if let Some(id) = data["id"].as_u64() {
                 println!("pregunta #{id}: {}", data["estado"].as_str().unwrap_or("?"));

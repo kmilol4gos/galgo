@@ -81,8 +81,17 @@ pub fn argv_con_extra(cmd: &[String], nombre: &str, rol: &str, mcp: &str, sock: 
             .to_string();
             // El hook de SessionStart va por argumentos: el primer aviso del agente llega al arrancar, no en su primer
             // turno, y la primera tarea puede entrar. Se suma a los hooks del usuario (`--settings` no los reemplaza).
+            // Además, el hook `asyncRewake` (en SessionStart y en cada Stop) espera en el daemon lo siguiente de este panel:
+            // si llega algo, sale con código 2 y Claude despierta aunque esté libre. Su plazo (600 s) supera al de la espera.
+            let espera = format!("'{}' esperar-entrega", galgo.replace('\'', "'\\''"));
             let ajustes = json!({
-                "hooks": { "SessionStart": [ { "hooks": [ { "type": "command", "command": comando_hook(galgo) } ] } ] }
+                "hooks": {
+                    "SessionStart": [
+                        { "hooks": [ { "type": "command", "command": comando_hook(galgo) } ] },
+                        { "hooks": [ { "type": "command", "command": espera, "asyncRewake": true, "timeout": 600 } ] }
+                    ],
+                    "Stop": [ { "hooks": [ { "type": "command", "command": espera, "asyncRewake": true, "timeout": 600 } ] } ]
+                }
             })
             .to_string();
             // Sin `--strict-mcp-config`: el usuario conserva sus otros servidores MCP; el de galgo se añade al lado.
@@ -129,7 +138,9 @@ mod tests {
         let i = out.iter().position(|a| a == "--settings").unwrap();
         let ajustes: serde_json::Value = serde_json::from_str(&out[i + 1]).unwrap();
         assert_eq!(ajustes["hooks"]["SessionStart"][0]["hooks"][0]["command"], "'/x/galgo' hook claude 2>/dev/null || true", "el arranque avisa a galgo por hook");
-        assert!(ajustes["hooks"].as_object().unwrap().len() == 1, "solo añade su hook; los del usuario siguen en su configuración");
+        assert!(ajustes["hooks"].as_object().unwrap().len() == 2, "solo añade sus hooks (arranque y espera); los del usuario siguen en su configuración");
+        assert_eq!(ajustes["hooks"]["Stop"][0]["hooks"][0]["asyncRewake"], true, "el hook de espera despierta a Claude");
+        assert_eq!(ajustes["hooks"]["SessionStart"][1]["hooks"][0]["command"], "'/x/galgo' esperar-entrega", "la espera va al daemon");
         assert_eq!(&out[out.len() - 2..], &["--model".to_string(), "haiku".to_string()], "los argumentos del usuario van al final");
     }
 

@@ -304,6 +304,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
     },
+    /// Espera (hook `asyncRewake` de Claude, en segundo plano) el siguiente mensaje o tarea de este panel. Devuelve el
+    /// texto, o nada al vencer el plazo o si el panel termina. Lo entregado queda reservado hasta que el agente dé señal
+    /// (su siguiente evento); si no la da a tiempo, vuelve a estar disponible. Quien llama es el panel (su socket).
+    Esperar {
+        timeout_secs: u64,
+    },
     /// Comunicación entre agentes del mismo proyecto (sin escribir en ninguna terminal): `kind` es «pregunta» (a un
     /// agente; su respuesta es su cierre), «respuesta» (solo quien recibió la pregunta `responde_a`) o «mensaje» (a un
     /// agente o a «todos»). El remitente sale del socket, como en `Delegate`.
