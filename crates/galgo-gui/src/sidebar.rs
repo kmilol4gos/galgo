@@ -101,6 +101,12 @@ pub fn provider(p: &PaneInfo) -> String {
     if let Some(u) = &p.usage {
         return u.agent.clone();
     }
+    // Un shell que corre un agente (`claude` dentro de zsh) se nombra por el agente: nunca «shell» mientras corre.
+    if let Some(prog) = p.programa.as_deref() {
+        if matches!(prog, "claude" | "codex" | "pi" | "opencode") {
+            return prog.to_string();
+        }
+    }
     let program = p.cmd.first().map(String::as_str).unwrap_or("");
     let base = program.rsplit('/').next().unwrap_or("");
     match base {

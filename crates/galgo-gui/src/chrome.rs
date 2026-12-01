@@ -293,8 +293,8 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     let enfocado = focus_key(app).as_deref() == Some(key.as_str());
     let pastilla = container(fila)
         .padding([0, 10])
-        .height(Length::Fixed(TABS_H - 8.0))
-        .center_y(Length::Fixed(TABS_H - 8.0))
+        .height(Length::Fixed(TABS_H - 14.0))
+        .center_y(Length::Fixed(TABS_H - 14.0))
         .style(move |_| container::Style {
             background: Some(iced::Background::Color(theme::HOVER)),
             text_color: Some(theme::TEXT),
@@ -332,7 +332,7 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
     }
     // Icono de terminal (>_) delante del título: el proceso y el cwd se leen de un vistazo.
     let label = row![text(">_").size(theme::SMALL_SIZE).color(theme::DIM), label].spacing(6).align_y(Alignment::Center);
-    let b = theme::btn(container(label).padding([0, 14]).center_y(Length::Fixed(TABS_H - 6.0)))
+    let b = theme::btn(container(label).padding([0, 14]).center_y(Length::Fixed(TABS_H - 14.0)))
         .padding(0)
         .on_press(Message::SelectTabIn(key.to_string(), i))
         .style(theme::tab(active));
@@ -483,7 +483,7 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), pestanas]
         .spacing(4)
         .align_y(Alignment::Center)
-        .height(TABS_H - 1.0);
+        .height(TABS_H);
     // Con un solo panel no hay cabecera en el marco: sus acciones de split van aquí, en la barra superior.
     let focus = focus_key(app);
     let un_panel = focus.as_ref().and_then(|k| app.layouts.active_tab(k)).is_some_and(|t| matches!(t.root, layout::Node::Leaf(_)));

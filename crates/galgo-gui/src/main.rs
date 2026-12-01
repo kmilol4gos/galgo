@@ -19,6 +19,7 @@ mod palette;
 mod proyecto;
 mod proyecto_nuevo;
 mod nuevo_proyecto_ui;
+mod encargo;
 mod primer_agente_ui;
 mod propuestas_ui;
 mod retomar_ui;
@@ -79,7 +80,7 @@ fn cell_w() -> f32 {
 /// Líneas de historial por cada paso de la rueda.
 const WHEEL_LINES: i32 = 3;
 /// Altura de la barra de pestañas (arriba del área de terminales, con su divisor de 1 px).
-const TABS_H: f32 = 36.0;
+const TABS_H: f32 = 44.0;
 /// Altura de la barra de estado (abajo, con su divisor de 1 px).
 const STATUS_H: f32 = 26.0;
 /// Margen interior de cada panel de terminal.
@@ -284,6 +285,8 @@ struct App {
     nuevo_proyecto: Option<proyecto_nuevo::Borrador>,
     /// Tarjeta elegida en «¿Quién va a trabajar?» (con las flechas).
     primer_sel: usize,
+    /// Tareas del daemon (para el pie del encargo en curso).
+    tareas: Vec<galgo_proto::TaskInfo>,
     /// Menú abierto (y su elección con el teclado).
     menu: Option<(Menu, usize)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
@@ -495,6 +498,8 @@ enum Message {
     AbrirNuevoProyecto,
     CancelarNombreProyecto,
     CrearProyecto,
+    /// Tareas del daemon, para el pie del encargo.
+    TareasLeidas(Result<serde_json::Value, String>),
     /// Una tarjeta de «¿Quién va a trabajar?» (de 0, en el orden que muestra `opciones`).
     PrimerAgenteElegir(usize),
     /// Flechas arriba y abajo en esa pantalla.
@@ -1313,6 +1318,14 @@ fn lanzar(app: &mut App, path: String, req: Request, tamano: (u16, u16)) -> Task
 }
 
 /// Carpeta en la que nace una terminal nueva: la del panel enfocado (vivo, con `cd`), o `~`.
+/// Carga las tareas del daemon (para el pie del encargo en curso).
+fn cargar_tareas() -> Task<Message> {
+    Task::perform(
+        async { tokio::task::spawn_blocking(|| request(Request::Tasks { pane: None })).await.map_err(|e| e.to_string()).and_then(|r| r) },
+        Message::TareasLeidas,
+    )
+}
+
 /// Lanza un agente instalado (`claude`, `pi`) como panel nuevo del proyecto `key`, dentro de un shell en su carpeta.
 fn lanzar_agente_en(app: &mut App, key: String, programa: &str) -> Task<Message> {
     if !["claude", "opencode", "pi"].contains(&programa) || !app.programas.iter().any(|p| p == programa) {
@@ -2701,7 +2714,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
-        Message::TickList if !app.listing => { app.listing = true; Task::batch([load_panes(), load_limits(), propuestas_ui::cargar()]) }
+        Message::TickList if !app.listing => { app.listing = true; Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas()]) }
+        Message::TareasLeidas(Ok(v)) => {
+            if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
+                app.tareas = lista;
+            }
+            Task::none()
+        }
+        Message::TareasLeidas(Err(_)) => Task::none(),
         Message::TickList => Task::none(),
         Message::NewTab => {
             let (workspace, cwd) = focus_context(app);

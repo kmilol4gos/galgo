@@ -65,11 +65,11 @@ pub fn marca(p: &PaneInfo, sin_leer: bool) -> Marca {
 /// La palabra que acompaña a la marca («» si no hace falta: en calma la forma basta).
 pub fn palabra(m: Marca) -> &'static str {
     match m {
-        Marca::Espera => "te espera",
+        Marca::Espera => "te pregunta",
         Marca::Fallo => "falló",
         Marca::Visto => "terminó",
         Marca::Trabajando => "trabajando",
-        Marca::Calma => "",
+        Marca::Calma => "libre",
         Marca::SinDatos => "sin datos",
     }
 }
@@ -167,8 +167,8 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
         texto.into()
     };
     let mut fila = row![forma(m), nombre_el].spacing(7).align_y(Alignment::Center);
-    // «sin datos» no se escribe: sale al pasar el puntero por su marca.
-    if !palabra(m).is_empty() && m != Marca::SinDatos {
+    // Cada estado se lee en palabras, sin pasar el puntero (también «sin datos»).
+    if !palabra(m).is_empty() {
         fila = fila.push(text(palabra(m)).size(theme::SMALL_SIZE).color(color(m)));
     }
     let linea_foco: Element<'static, Message> = if seleccionado {
@@ -217,7 +217,9 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
 /// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
 fn agregar_boton(app: &App) -> Element<'static, Message> {
     let abierto = app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
-    theme::btn(text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::SMALL_SIZE + 1.0).color(if abierto { theme::TEXT } else { theme::TEXT_SOFT }))
+    let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::SMALL_SIZE + 1.0).color(if abierto { theme::TEXT } else { theme::TEXT_SOFT });
+    let atajo = text("⌘⇧A").size(theme::SMALL_SIZE).color(theme::MUTED);
+    theme::btn(row![etiqueta, atajo].spacing(8).align_y(Alignment::Center))
         .padding([5, 10])
         .on_press(Message::AbrirMenu(Menu::Agregar))
         .into()
@@ -237,6 +239,42 @@ fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
 
 /// Aviso de una línea: solo de quien te espera, si no es el panel que se ve. Con varios, el primero y «+N».
 pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
+    let otros = aviso_otros(app, key);
+    match (aviso_visible(app, key), otros) {
+        (Some(n), Some(o)) => Some(column![n, o].spacing(0).into()),
+        (Some(n), None) => Some(n),
+        (None, o) => o,
+    }
+}
+
+/// El panel que se ve está bloqueado en un diálogo: se avisa encima de la terminal, con lo que hay que hacer. El aviso
+/// no contesta por la persona ni roba teclas: Enter, flechas y Esc siguen yendo al agente.
+fn aviso_visible(app: &App, key: &str) -> Option<Element<'static, Message>> {
+    let p = app.selected.and_then(|id| paneles_de(app, key).into_iter().find(|q| q.id == id))?;
+    if marca(p, app.attention.is_unread(p.id)) != Marca::Espera {
+        return None;
+    }
+    let agente = crate::sidebar::provider(p);
+    let linea = row![
+        text(format!("{agente} te está preguntando algo.")).size(theme::BODY_SIZE).color(theme::TEXT),
+        text("Responde aquí abajo con ↑ ↓ y Enter.").size(theme::BODY_SIZE).color(theme::TEXT_SOFT),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    Some(
+        container(linea)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(|_| container::Style {
+                border: iced::Border { color: theme::BLOCKED, width: 1.0, radius: theme::RADIUS.into() },
+                ..Default::default()
+            })
+            .into(),
+    )
+}
+
+/// Los paneles de este proyecto que esperan una decisión y no se ven: se nombran con un clic para ir a ellos.
+fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let esperan: Vec<&PaneInfo> = paneles_de(app, key)
         .into_iter()
         .filter(|p| app.selected != Some(p.id) && marca(p, app.attention.is_unread(p.id)) == Marca::Espera)
@@ -262,8 +300,15 @@ pub fn alto_cabecera(app: &App, key: &str) -> f32 {
         Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
         _ => 0.0,
     };
-    let aviso = if aviso(app, key).is_some() { 30.0 } else { 0.0 };
-    equipo + menu + aviso
+    // Aviso de la terminal visible (una línea con borde) y de los otros paneles; el pie del encargo, si lo hay.
+    let aviso = match (aviso_visible(app, key).is_some(), aviso_otros(app, key).is_some()) {
+        (true, true) => 72.0,
+        (true, false) => 40.0,
+        (false, true) => 30.0,
+        (false, false) => 0.0,
+    };
+    let pie = if encargo_pie(app, key).is_some() { 34.0 } else { 0.0 };
+    equipo + menu + aviso + pie
 }
 
 /// Mover una elección `delta` posiciones dentro de `n`, dando la vuelta (para menús con el teclado).
@@ -290,6 +335,10 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
             if letra == "j" && !mods.alt() && !mods.shift() {
                 return Some(Message::SaltarAEspera);
             }
+            // «+ Agregar» (⌘⇧A): abre su menú en el proyecto activo, donde está la fila del equipo.
+            if letra == "a" && mods.shift() && !mods.alt() && activa(app).is_some() {
+                return Some(Message::AbrirMenu(Menu::Agregar));
+            }
             let n: usize = letra.parse().ok()?;
             let key_activa = activa(app)?;
             let paneles = paneles_de(app, &key_activa);
@@ -305,6 +354,20 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
 /// Pista de un proyecto recién creado, sobre su primer shell: hasta la primera orden que se escribe en él.
 pub fn pista_nuevo(app: &App, key: &str) -> bool {
     app.proyecto_nuevo.as_deref() == Some(key) && paneles_de(app, key).len() == 1
+}
+
+/// El pie del encargo en curso entre agentes del proyecto: la línea de la izquierda y «cuando termine» a la derecha.
+fn encargo_pie(app: &App, key: &str) -> Option<Element<'static, Message>> {
+    let nombres: Vec<String> = paneles_de(app, key).iter().map(|p| p.name.clone()).collect();
+    let t = encargo::abiertas(&app.tareas, &nombres).into_iter().next()?;
+    let izquierda = text(encargo::linea(t)).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
+    let derecha = text(encargo::cierre(t)).size(theme::SMALL_SIZE).color(theme::MUTED);
+    Some(
+        container(row![izquierda, Space::with_width(Length::Fill), derecha].spacing(14).align_y(Alignment::Center))
+            .padding([8, 0])
+            .width(Length::Fill)
+            .into(),
+    )
 }
 
 /// Gris de la pista: legible sobre el fondo (ver el test de contraste del tema).
@@ -354,6 +417,9 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     }
     // Sin margen horizontal: el texto de la terminal empieza en el mismo borde que la fila y el aviso.
     pila = pila.push(container(terminal(app)).padding(iced::Padding { top: LEAF_PAD, bottom: LEAF_PAD, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));
+    if let Some(pie) = encargo_pie(app, key) {
+        pila = pila.push(pie);
+    }
     let columna = container(pila).max_width(ancho_columna()).height(Length::Fill);
     container(columna)
         .width(Length::Fill)
@@ -409,14 +475,14 @@ mod tests {
         assert!(Marca::Trabajando < Marca::Calma && Marca::Calma < Marca::SinDatos);
     }
 
-    /// Solo «sin datos» depende de la palabra en el puntero; en calma la forma basta.
+    /// Cada estado se lee en palabras, también «libre» y «sin datos» (maqueta: te pregunta, trabajando, libre, terminó).
     #[test]
-    fn cada_marca_tiene_forma_y_palabra_salvo_calma() {
-        assert_eq!(palabra(Marca::Espera), "te espera");
+    fn cada_estado_se_lee_en_palabras() {
+        assert_eq!(palabra(Marca::Espera), "te pregunta");
         assert_eq!(palabra(Marca::Fallo), "falló");
         assert_eq!(palabra(Marca::Visto), "terminó");
         assert_eq!(palabra(Marca::Trabajando), "trabajando");
-        assert_eq!(palabra(Marca::Calma), "");
+        assert_eq!(palabra(Marca::Calma), "libre");
         assert_eq!(palabra(Marca::SinDatos), "sin datos");
     }
 
@@ -560,5 +626,21 @@ mod tests {
         assert_eq!(crate::tamano_nuevo(&app, Some("plataforma")), grid(&app, "plataforma"));
         assert_eq!(crate::tamano_nuevo(&app, None), crate::grid_for(app.window));
         assert_eq!(crate::tamano_nuevo(&app, Some("sin-proyecto")), crate::grid_for(app.window), "una clave que no es proyecto cuenta como ventana");
+    }
+
+    /// El panel visible bloqueado en un diálogo se avisa encima de la terminal; el aviso ocupa su altura.
+    #[test]
+    fn el_panel_visible_bloqueado_se_avisa_y_reserva_su_altura() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("prueba".into(), "/tmp".into());
+        let mut p = crate::tests::pane_info(1, "claude", Status::Working);
+        p.workspace = Some("prueba".into());
+        app.panes.push(p);
+        app.selected = Some(1);
+        let sin_aviso = alto_cabecera(&app, "prueba");
+        assert!(aviso_visible(&app, "prueba").is_none(), "trabajando: sin aviso");
+        app.panes[0].status = Status::Blocked;
+        assert!(aviso_visible(&app, "prueba").is_some(), "el aviso sale para el panel visible");
+        assert!(alto_cabecera(&app, "prueba") > sin_aviso, "la terminal deja su altura al aviso");
     }
 }
