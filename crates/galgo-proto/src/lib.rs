@@ -330,6 +330,15 @@ pub enum Request {
         #[serde(default)]
         ok: bool,
     },
+    /// Estado de OpenCode que informa su plugin: los MCP sin sesión (o fallidos) y si la TUI está en otra sesión de la persona.
+    EstadoOpenCode {
+        #[serde(default)]
+        mcp_sin_sesion: Vec<String>,
+        #[serde(default)]
+        vista_ocupada: bool,
+    },
+    /// Encargos cancelados que OpenCode debe retirar de su cola (el plugin los pide, y se entregan una vez).
+    Retirar,
     /// Plazo vencido de una tarea o pregunta propia: `accion` es `reintentar` o `cancelar`. `kind` es `tarea` o `pregunta`.
     Plazo {
         kind: String,
@@ -560,6 +569,9 @@ pub struct PaneInfo {
     pub id: u32,
     pub name: String,
     pub status: Status,
+    /// MCP del agente sin sesión o fallidos (solo OpenCode informa esto).
+    #[serde(default)]
+    pub mcp_sin_sesion: Vec<String>,
     pub manager: Option<String>,
     pub cmd: Vec<String>,
     /// Mensajes entregados al panel que nadie ha confirmado.
@@ -688,6 +700,7 @@ mod tests_grupos {
 
     fn pane(id: u32, name: &str, ws: Option<&str>) -> PaneInfo {
         PaneInfo {
+            mcp_sin_sesion: vec![],
             id,
             name: name.into(),
             status: Status::Idle,

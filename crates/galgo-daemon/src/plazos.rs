@@ -92,6 +92,8 @@ impl State {
                     bail!("la tarea #{id} ya está cerrada");
                 }
                 let (to, de_nombre) = (t.to, t.from_name.clone());
+                // Un agente de pull (PI, OpenCode) no recibe avisos que abran un turno: la cancelación se le pide retirar.
+                let pull = self.panes.get(&to).is_some_and(|p| p.es_pi || p.es_opencode);
                 let t = &mut self.tasks[idx];
                 if accion == "reintentar" {
                     t.status = TaskStatus::Pendiente;
@@ -100,7 +102,11 @@ impl State {
                     t.status = TaskStatus::Fallida;
                     t.summary = Some(format!("cancelada por {de_nombre}"));
                     let from = t.from;
-                    self.push(to, from, "mensaje", format!("la tarea #{id} fue cancelada por {de_nombre}"));
+                    if pull {
+                        self.retirar.entry(to).or_default().push(id);
+                    } else {
+                        self.push(to, from, "mensaje", format!("la tarea #{id} fue cancelada por {de_nombre}"));
+                    }
                 }
                 self.entrega_desde.remove(&id);
                 self.avisados.remove(&format!("tarea:{id}"));
@@ -122,8 +128,17 @@ impl State {
                     q.creada_unix = ahora;
                 } else {
                     self.preguntas.get_mut(&id).unwrap().respuesta = Some("(cancelada por quien preguntó)".into());
+                    // Si aún no la ha recogido, ya no se le entrega: se da por leída.
+                    if let Some(dest) = self.panes.get_mut(&p.to) {
+                        for m in dest.inbox.iter_mut().filter(|m| m.id == p.msg) {
+                            m.acked = true;
+                        }
+                    }
                     let de = self.panes.get(&p.from).map(|x| x.name.clone()).unwrap_or_default();
-                    self.push(p.to, p.from, "mensaje", format!("la pregunta #{id} fue cancelada por {de}"));
+                    let pull = self.panes.get(&p.to).is_some_and(|x| x.es_pi || x.es_opencode);
+                    if !pull {
+                        self.push(p.to, p.from, "mensaje", format!("la pregunta #{id} fue cancelada por {de}"));
+                    }
                 }
                 self.avisados.remove(&format!("pregunta:{id}"));
                 self.touch();

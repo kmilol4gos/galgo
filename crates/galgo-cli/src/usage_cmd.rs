@@ -269,6 +269,7 @@ mod tests {
     fn pane(name: &str, usage: Option<PaneUsage>) -> PaneInfo {
         PaneInfo {
             id: 3,
+            mcp_sin_sesion: vec![],
             name: name.into(),
             status: Status::Working,
             manager: None,

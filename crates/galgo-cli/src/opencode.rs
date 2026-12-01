@@ -9,6 +9,24 @@ fn texto(value: &Value, key: &str) -> Option<String> {
     })
 }
 
+/// Estado que informa el plugin (`{"type":"estado","mcpSinSesion":[…],"vistaOcupada":bool}`): se guarda en el daemon para
+/// avisar a quien delega y para `galgo_equipo`. Siempre sale con 0.
+pub fn enviar_estado(value: &Value) -> i32 {
+    let mcp: Vec<String> = value.get("mcpSinSesion").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let vista_ocupada = value.get("vistaOcupada").and_then(Value::as_bool).unwrap_or(false);
+    let _ = galgo_proto::client::request(&galgo_proto::Request::EstadoOpenCode { mcp_sin_sesion: mcp, vista_ocupada });
+    0
+}
+
+/// Encargos cancelados que el plugin debe retirar de su cola, por stdout como JSON (`[1,2]`). Cada uno sale una vez.
+pub fn retirar() -> i32 {
+    let Ok(resp) = galgo_proto::client::request(&galgo_proto::Request::Retirar) else { return 0 };
+    if let Some(ids) = resp.data.get("ids") {
+        print!("{ids}");
+    }
+    0
+}
+
 pub fn map_event(value: &Value) -> Option<(HookEvent, Option<String>)> {
     match value.get("type")?.as_str()? {
         // La TUI acaba de arrancar: no hay ejecución, así que el panel está libre.

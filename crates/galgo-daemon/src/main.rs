@@ -479,6 +479,11 @@ struct State {
     avisados: std::collections::BTreeSet<String>,
     /// Última señal de cada panel (segundos Unix): cualquier hook suyo. Solo en memoria.
     senal: std::collections::HashMap<u32, u64>,
+    /// OpenCode informa de sus MCP sin sesión, y de si su TUI está en una sesión de la persona. Solo en memoria.
+    mcp_sin_sesion: std::collections::HashMap<u32, Vec<String>>,
+    vista_ocupada: std::collections::BTreeSet<u32>,
+    /// Encargos cancelados que un agente de pull debe retirar de su cola (ids de tarea), una vez. Solo en memoria.
+    retirar: std::collections::HashMap<u32, Vec<u64>>,
     /// Mensajes entre agentes enviados por par (remitente, destinatario): para el tope por hora.
     envios_par: std::collections::HashMap<(u32, u32), std::collections::VecDeque<Instant>>,
     /// Intercambios automáticos seguidos por proyecto desde la última acción de la persona (el freno de ida y vuelta).
@@ -1261,6 +1266,7 @@ impl State {
             id: p.id,
             name: p.name.clone(),
             status: p.status,
+            mcp_sin_sesion: self.mcp_sin_sesion.get(&p.id).cloned().unwrap_or_default(),
             manager: p.manager.and_then(|m| self.panes.get(&m)).map(|m| m.name.clone()),
             cmd: p.cmd.clone(),
             unacked: p.inbox.iter().filter(|m| !m.acked).count(),
@@ -3110,9 +3116,19 @@ impl Daemon {
                     };
                     let depth = st.check_delegation(from_id, to_id, workspace.as_deref())?;
                     // Sin hooks el destino no avisa cuándo está libre: la tarea no se le entregará sola. Se dice ya, no al cabo.
-                    let aviso = (!st.panes[&to_id].hooked).then(|| {
+                    let mut aviso = (!st.panes[&to_id].hooked).then(|| {
                         format!("«{to_name}» no ha enviado avisos de estado (hooks): no sabemos cuándo está libre, así que la tarea no se le entregará sola. Queda pendiente hasta que alguien la atienda en su terminal.")
                     });
+                    // Un MCP del destinatario sin sesión, o su TUI en otra sesión de la persona: el que pide se entera ya.
+                    let sin_sesion = st.mcp_sin_sesion.get(&to_id).cloned().unwrap_or_default();
+                    if !sin_sesion.is_empty() {
+                        let nota = format!("«{to_name}» tiene sin sesión estos MCP: {}. Si la tarea los necesita, fallará en esa parte: que la persona los conecte o cancela la tarea", sin_sesion.join(", "));
+                        aviso = Some(match aviso { Some(a) => format!("{a}. {nota}"), None => nota });
+                    }
+                    if st.vista_ocupada.contains(&to_id) {
+                        let nota = format!("«{to_name}» tiene su TUI en otra sesión de la persona: la tarea se trabaja en una sesión «galgo» en segundo plano, sin moverla");
+                        aviso = Some(match aviso { Some(a) => format!("{a}. {nota}"), None => nota });
+                    }
                     st.next_task += 1;
                     let id = st.next_task;
                     let created_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -3144,6 +3160,18 @@ impl Daemon {
                 };
                 self.notify.notify_waiters();
                 Ok(serde_json::to_value(info)?)
+            }
+            Request::EstadoOpenCode { mcp_sin_sesion, vista_ocupada } => {
+                let id = sender.ok_or_else(|| anyhow!("el estado de OpenCode solo lo envía su panel"))?;
+                let mut st = self.state.lock().unwrap();
+                st.mcp_sin_sesion.insert(id, mcp_sin_sesion);
+                if vista_ocupada { st.vista_ocupada.insert(id); } else { st.vista_ocupada.remove(&id); }
+                Ok(json!({}))
+            }
+            Request::Retirar => {
+                let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede retirar sus encargos"))?;
+                let ids = self.state.lock().unwrap().retirar.remove(&id).unwrap_or_default();
+                Ok(json!({ "ids": ids }))
             }
             Request::Plazo { kind, id, accion } => {
                 let sender = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede reintentar o cancelar: esta llamada no viene de ninguno"))?;
@@ -6617,5 +6645,73 @@ mod datos_de_agente_tests {
         assert!(check_texto_de_tarea("el mensaje", "pagоr (cirílica o)", 100).is_err(), "latino mezclado con cirílico");
         assert!(check_texto_de_tarea("el mensaje", "revisa nota.txt, por favor", 100).is_ok());
         assert!(check_texto_de_tarea("el mensaje", "añade ñandú y café", 100).is_ok(), "acentos latinos sí");
+    }
+}
+
+#[cfg(test)]
+mod opencode_estado_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Un MCP de OpenCode sin sesión se avisa a quien delega, y aparece en el panel (para `galgo_equipo`).
+    #[test]
+    fn el_mcp_sin_sesion_del_agente_se_avisa_al_delegar_y_se_ve_en_el_panel() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc = vivo(&mut st, 1, "oc", true, Status::Idle);
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        st.mcp_sin_sesion.insert(1, vec!["openseo".into()]);
+        let d = daemon_con(st);
+        let resp = r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "audita la landing".into(), context: None })).unwrap();
+        let texto = serde_json::to_string(&resp).unwrap();
+        assert!(texto.contains("openseo") && texto.contains("sin sesión"), "{texto}");
+        let st = d.state.lock().unwrap();
+        let info = st.info(&st.panes[&1], 30);
+        assert_eq!(info.mcp_sin_sesion, vec!["openseo".to_string()]);
+    }
+
+    /// Cancelar un encargo de un agente de pull no abre su turno: se le pide retirarlo una sola vez.
+    #[test]
+    fn cancelar_a_un_agente_de_pull_no_abre_turno_y_se_retira_una_vez() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let mut oc_rx = vivo(&mut st, 1, "oc", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "tarea x".into(), context: None })).unwrap();
+        d.state.lock().unwrap().accion_plazo(2, "tarea", 1, "cancelar").unwrap();
+        assert!(!d.state.lock().unwrap().panes[&1].inbox.iter().any(|m| m.summary.contains("cancelada")), "sin aviso que abra turno");
+        let ids = |v: Value| v["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(r.block_on(d.handle(Some(1), Request::Retirar)).unwrap()), vec![1]);
+        assert!(ids(r.block_on(d.handle(Some(1), Request::Retirar)).unwrap()).is_empty(), "una sola vez");
+        let _ = oc_rx.try_recv();
+    }
+
+    /// El estado que informa OpenCode se guarda por panel; la vista ocupada se avisa al delegar.
+    #[test]
+    fn el_estado_de_opencode_se_guarda_y_la_vista_ocupada_se_avisa() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc = vivo(&mut st, 1, "oc", true, Status::Idle);
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::EstadoOpenCode { mcp_sin_sesion: vec![], vista_ocupada: true })).unwrap();
+        let resp = r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "algo".into(), context: None })).unwrap();
+        assert!(serde_json::to_string(&resp).unwrap().contains("otra sesión"), "lo dice al que delega");
+    }
+
+    /// La instrucción de rol dice qué hacer si falta una herramienta que la tarea exige: cerrar ya, sin rodeos.
+    #[test]
+    fn las_instrucciones_piden_cerrar_ya_si_falta_una_herramienta() {
+        let i = galgo_proto::orquestacion::instrucciones("oc", "worker");
+        assert!(i.contains("ok=false") && i.contains("no busques rodeos") && i.contains("credenciales"), "{i}");
     }
 }

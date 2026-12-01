@@ -176,6 +176,14 @@ pub fn run_hook(agent: Agent) -> i32 {
     if matches!(agent, Agent::Pi | Agent::OpenCode) && payload.get("type").and_then(Value::as_str) == Some("pull") {
         return pull_pi();
     }
+    // Lo que OpenCode informa de sí mismo (MCP sin sesión, vista) y los encargos que debe retirar de su cola.
+    if matches!(agent, Agent::OpenCode) {
+        match payload.get("type").and_then(Value::as_str) {
+            Some("estado") => return crate::opencode::enviar_estado(&payload),
+            Some("retirar") => return crate::opencode::retirar(),
+            _ => {}
+        }
+    }
     let mapped = match agent {
         Agent::Claude => map_event(&payload),
         Agent::Pi => crate::pi::map_event(&payload),

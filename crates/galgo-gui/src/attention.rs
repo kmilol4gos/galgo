@@ -106,6 +106,7 @@ mod tests {
 
     fn pane(id: u32, name: &str, status: Status) -> PaneInfo {
         PaneInfo {
+            mcp_sin_sesion: vec![],
             id,
             name: name.into(),
             status,

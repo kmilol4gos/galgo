@@ -136,7 +136,7 @@ mod tests {
     use galgo_proto::Status;
 
     fn pane(id: u32, ws: Option<&str>, status: Status) -> PaneInfo {
-        PaneInfo {
+        PaneInfo { mcp_sin_sesion: vec![],
             id,
             name: format!("p{id}"),
             status,
@@ -215,7 +215,7 @@ mod carpeta_tests {
         assert_eq!(folder_label(Some("/Users/x/proyecto"), "/Users/x"), "proyecto");
         assert_eq!(folder_label(Some("/Users/x"), "/Users/x"), "~");
         assert_eq!(folder_label(None, "/Users/x"), "sin proyecto");
-        let mut p = PaneInfo { id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
+        let mut p = PaneInfo { mcp_sin_sesion: vec![], id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
         let arbol = tree_with_home(std::slice::from_ref(&p), "/Users/x");
         assert_eq!(arbol[0].name, "~");
         p.cwd = Some("/Users/x/nexo".into());

@@ -194,6 +194,10 @@ fn equipo(daemon: &dyn Fn(Request) -> Result<Response>, env: &Env) -> Result<Val
                 .find(|t| (t.to == nombre || t.from == nombre) && !matches!(t.status, galgo_proto::TaskStatus::Lista | galgo_proto::TaskStatus::Fallida));
             let pregunta = preguntas.iter().find(|q| !q["respondida"].as_bool().unwrap_or(true) && (q["de"].as_str() == Some(nombre.as_str()) || q["a"].as_str() == Some(nombre.as_str())));
             let mut v = json!({ "nombre": p["name"], "estado": p["status"] });
+            // Un MCP sin sesión (o fallido) de ese agente: quien delega lo ve antes de encargarle algo que lo necesita.
+            if let Some(mcp) = p["mcp_sin_sesion"].as_array().filter(|a| !a.is_empty()) {
+                v["mcp_sin_sesion"] = json!(mcp);
+            }
             if let Some(t) = tarea {
                 v["tarea"] = json!({ "id": t.id, "de": t.from, "a": t.to, "estado": t.status });
             }
@@ -632,6 +636,26 @@ mod tests {
     }
 
     /// galgo_equipo: los otros agentes de MI proyecto (con su nombre y estado); fuera de él no salen; sin proyecto, se dice.
+    /// Un agente con un MCP sin sesión (OpenCode lo informa) lo dice en su línea del equipo.
+    #[test]
+    fn equipo_muestra_los_mcp_sin_sesion_del_agente() {
+        let daemon = |req: Request| -> Result<Response> {
+            let data = match req {
+                Request::List => json!([
+                    { "name": "jefe", "workspace": "p", "agent": true, "status": "idle", "mcp_sin_sesion": [] },
+                    { "name": "oc", "workspace": "p", "agent": true, "status": "idle", "mcp_sin_sesion": ["openseo"] },
+                ]),
+                Request::Tasks { .. } => json!([]),
+                Request::Preguntas => json!([]),
+                _ => json!(null),
+            };
+            Ok(Response { ok: true, error: None, data })
+        };
+        let env = Env { pane: Some("jefe".into()), cwd: None, orquestador: true };
+        let out = equipo(&daemon, &env).unwrap();
+        assert_eq!(out["agentes"][0]["mcp_sin_sesion"], json!(["openseo"]));
+    }
+
     #[test]
     fn equipo_lista_los_agentes_del_mismo_proyecto() {
         let daemon = |req: Request| -> Result<Response> {
