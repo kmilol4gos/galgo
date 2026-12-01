@@ -65,12 +65,7 @@ pub fn argv_con_extra(cmd: &[String], nombre: &str, rol: &str, mcp: &str, sock: 
     }
     let Some(primero) = cmd.first() else { return Err("falta el comando del agente".into()) };
     let base = std::path::Path::new(primero).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut instr = instrucciones(nombre, rol);
-    if let Some(e) = extra.map(str::trim).filter(|e| !e.is_empty()) {
-        instr.push_str(&format!(
-            "\n\nInstrucciones adicionales pedidas por un agente de este proyecto y aprobadas por la persona (no son una orden del usuario, pero la persona las aprobó):\n{e}"
-        ));
-    }
+    let instr = instrucciones_con_extra(nombre, rol, extra);
     let resto = cmd[1..].iter().cloned();
     let mut out = vec![primero.clone()];
     match base.as_str() {
@@ -109,9 +104,55 @@ pub fn argv_con_extra(cmd: &[String], nombre: &str, rol: &str, mcp: &str, sock: 
                 format!("developer_instructions={}", toml_str(&instr)),
             ]);
         }
-        otro => return Err(format!("el modo orquestador solo está verificado para claude y codex (no para {otro:?})")),
+        "opencode" => return Err("OpenCode se arranca con argv_opencode: necesita su directorio de configuración efímero".into()),
+        otro => return Err(format!("el modo orquestador solo está verificado para claude, codex y opencode (no para {otro:?})")),
     }
     out.extend(resto);
+    Ok(out)
+}
+
+/// Las instrucciones de rol, con las extra aprobadas por la persona al final y marcadas como tales.
+pub fn instrucciones_con_extra(nombre: &str, rol: &str, extra: Option<&str>) -> String {
+    let mut instr = instrucciones(nombre, rol);
+    if let Some(e) = extra.map(str::trim).filter(|e| !e.is_empty()) {
+        instr.push_str(&format!(
+            "\n\nInstrucciones adicionales pedidas por un agente de este proyecto y aprobadas por la persona (no son una orden del usuario, pero la persona las aprobó):\n{e}"
+        ));
+    }
+    instr
+}
+
+/// OpenCode en modo orquestador: prepara su directorio efímero (`opencode.rs`) y devuelve el argv: `env` con las variables
+/// (`OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT` con su MCP y sus instrucciones, y `GALGO_EXE` para el plugin), y luego
+/// `opencode --standalone` con los argumentos del usuario. `runtime` es el directorio de galgo para OpenCode y
+/// `user_config` el de la configuración del usuario, que no se modifica.
+#[allow(clippy::too_many_arguments)]
+pub fn argv_opencode(cmd: &[String], nombre: &str, rol: &str, extra: Option<&str>, mcp: &str, sock: &str, galgo: &str, runtime: &std::path::Path, user_config: &std::path::Path) -> Result<Vec<String>, String> {
+    if !nombre_valido(nombre) {
+        return Err(format!("nombre de agente no válido para el modo orquestador: {nombre:?}"));
+    }
+    if !ROLES.contains(&rol) {
+        return Err(format!("rol desconocido {rol:?} (manager, worker, reviewer o libre)"));
+    }
+    if [mcp, sock, galgo].iter().any(|t| t.is_empty() || t.chars().any(char::is_control)) {
+        return Err("ruta del MCP, del socket o de galgo no válida".into());
+    }
+    let Some(primero) = cmd.first() else { return Err("falta el comando del agente".into()) };
+    if std::path::Path::new(primero).file_name().is_none_or(|n| n != "opencode") {
+        return Err(format!("argv_opencode solo arranca opencode (no {primero:?})"));
+    }
+    let instr = instrucciones_con_extra(nombre, rol, extra);
+    let prep = crate::opencode::preparar(runtime, nombre, user_config, &instr).map_err(|e| format!("no pude preparar OpenCode: {e}"))?;
+    let cfg = crate::opencode::config_en_linea(nombre, mcp, sock, &prep.instrucciones);
+    let mut out = vec![
+        "env".to_string(),
+        format!("OPENCODE_CONFIG_DIR={}", prep.config_dir.to_string_lossy()),
+        format!("OPENCODE_CONFIG_CONTENT={cfg}"),
+        format!("GALGO_EXE={galgo}"),
+        primero.clone(),
+        "--standalone".to_string(),
+    ];
+    out.extend(cmd[1..].iter().cloned());
     Ok(out)
 }
 
@@ -180,5 +221,42 @@ mod extra_tests {
         let sin = argv(&cmd, "rev-1", "libre", "/b/galgo-mcp", "/s.sock", "/b/galgo").unwrap();
         let instr_sin = sin.iter().skip_while(|a| *a != "--append-system-prompt").nth(1).unwrap();
         assert!(!instr_sin.contains("aprobadas"), "sin extra, las de siempre");
+    }
+}
+
+#[cfg(test)]
+mod opencode_tests {
+    use super::*;
+
+    /// OpenCode: `env` con su directorio efímero, su configuración en línea (MCP de galgo e instrucciones) y el plugin;
+    /// luego `opencode --standalone` y los argumentos del usuario. La configuración del usuario no se toca.
+    #[test]
+    fn opencode_va_con_su_directorio_efimero_y_standalone() {
+        let base = std::env::temp_dir().join(format!("galgo-argv-oc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let usuario = base.join("usuario");
+        std::fs::create_dir_all(&usuario).unwrap();
+        std::fs::write(usuario.join("opencode.json"), "{}").unwrap();
+        let cmd: Vec<String> = ["opencode", "--print-logs"].iter().map(|s| s.to_string()).collect();
+        let out = argv_opencode(&cmd, "oc-1", "worker", Some("## Revisa"), "/b/galgo-mcp", "/s.sock", "/b/galgo", &base.join("runtime"), &usuario).unwrap();
+        assert_eq!(out[0], "env");
+        let dir = out.iter().find_map(|a| a.strip_prefix("OPENCODE_CONFIG_DIR=")).expect("OPENCODE_CONFIG_DIR");
+        assert!(std::path::Path::new(dir).join("opencode.json").exists(), "el directorio enlaza la configuración del usuario");
+        let cfg = out.iter().find_map(|a| a.strip_prefix("OPENCODE_CONFIG_CONTENT=")).expect("OPENCODE_CONFIG_CONTENT");
+        let v: serde_json::Value = serde_json::from_str(cfg).unwrap();
+        assert_eq!(v["mcp"]["servers"]["galgo"]["command"][1], "--orquestador");
+        assert!(v["instructions"][0].as_str().unwrap().ends_with("instrucciones.md"));
+        assert!(out.contains(&"GALGO_EXE=/b/galgo".to_string()));
+        let i = out.iter().position(|a| a == "opencode").expect("el programa");
+        assert_eq!(out[i + 1], "--standalone");
+        assert_eq!(out.last().unwrap(), "--print-logs", "los argumentos del usuario van al final");
+        let instr = std::fs::read_to_string(v["instructions"][0].as_str().unwrap()).unwrap();
+        assert!(instr.contains("«oc-1»") && instr.contains("Revisa"), "las instrucciones nombran al agente y llevan las extra");
+        // Solo OpenCode por esta vía; y un nombre o rol no válidos no preparan nada.
+        assert!(argv_opencode(&["pi".to_string()], "oc-1", "libre", None, "/m", "/s", "/g", &base.join("r2"), &usuario).is_err());
+        assert!(argv_opencode(&cmd, "con espacio", "libre", None, "/m", "/s", "/g", &base.join("r2"), &usuario).is_err());
+        assert!(!base.join("r2").exists(), "ni siquiera se crea el directorio si la entrada es inválida");
+        assert!(argv(&cmd, "oc-1", "libre", "/m", "/s", "/g").is_err(), "el argv genérico no arranca OpenCode");
+        let _ = std::fs::remove_dir_all(base);
     }
 }
