@@ -304,6 +304,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
     },
+    /// Comunicación entre agentes del mismo proyecto (sin escribir en ninguna terminal): `kind` es «pregunta» (a un
+    /// agente; su respuesta es su cierre), «respuesta» (solo quien recibió la pregunta `responde_a`) o «mensaje» (a un
+    /// agente o a «todos»). El remitente sale del socket, como en `Delegate`.
+    Comunicar {
+        to: String,
+        kind: String,
+        texto: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        responde_a: Option<u64>,
+    },
     /// El destinatario de la tarea `id` la termina: `ok` o fallida, con su resumen. Quien llama debe ser el destinatario.
     TaskDone {
         id: u64,

@@ -154,6 +154,27 @@ enum Cmd {
         #[arg(long)]
         context: Option<String>,
     },
+    /// Pregunta a otro agente del proyecto (sin escribir en su terminal). Devuelve «pendiente»; la respuesta llega como mensaje.
+    Ask {
+        /// Agente destinatario: id o nombre.
+        to: String,
+        #[arg(required = true, num_args = 1..)]
+        texto: Vec<String>,
+    },
+    /// Responde a una pregunta que te hicieron (solo quien la recibió).
+    Reply {
+        /// Id de la pregunta.
+        id: u64,
+        #[arg(required = true, num_args = 1..)]
+        texto: Vec<String>,
+    },
+    /// Escribe a un agente del proyecto, o a «todos».
+    Message {
+        /// Agente destinatario: id o nombre, o «todos».
+        to: String,
+        #[arg(required = true, num_args = 1..)]
+        texto: Vec<String>,
+    },
     /// Tareas delegadas en las que participa este panel (o todas, con --all).
     Tasks {
         #[arg(long)]
@@ -291,6 +312,9 @@ fn run() -> Result<()> {
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
         Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone() },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },
+        Cmd::Ask { to, texto } => Request::Comunicar { to: to.clone(), kind: "pregunta".into(), texto: texto.join(" "), responde_a: None },
+        Cmd::Reply { id, texto } => Request::Comunicar { to: String::new(), kind: "respuesta".into(), texto: texto.join(" "), responde_a: Some(*id) },
+        Cmd::Message { to, texto } => Request::Comunicar { to: to.clone(), kind: "mensaje".into(), texto: texto.join(" "), responde_a: None },
         Cmd::Tasks { all, pane } => Request::Tasks { pane: if *all { None } else { pane.clone() } },
         Cmd::Task { action: TaskCmd::Done { id, summary, fail } } => {
             Request::TaskDone { id: *id, summary: summary.join(" "), ok: !fail }
@@ -455,6 +479,13 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
             }
         }
         Cmd::Read { .. } => println!("{}", data["text"].as_str().unwrap_or("")),
+        Cmd::Ask { .. } | Cmd::Reply { .. } | Cmd::Message { .. } => {
+            if let Some(id) = data["id"].as_u64() {
+                println!("pregunta #{id}: {}", data["estado"].as_str().unwrap_or("?"));
+            } else {
+                println!("enviado a {}", data["enviado_a"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+            }
+        }
         Cmd::Delegate { .. } | Cmd::Task { .. } => {
             let id = data["id"].as_u64();
             match id {

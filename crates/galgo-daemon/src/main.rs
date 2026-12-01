@@ -420,6 +420,22 @@ fn no_proceso(name: &str) -> anyhow::Error {
     anyhow!("el panel {name} no tiene proceso: se restauró tras reiniciar el daemon")
 }
 
+/// Una pregunta de un agente a otro: quién la hizo, a quién, el texto y la respuesta (cuando llega).
+#[derive(Clone, Debug)]
+struct Pregunta {
+    from: u32,
+    to: u32,
+    texto: String,
+    respuesta: Option<String>,
+}
+
+/// Máximo de caracteres de un mensaje entre agentes.
+const MAX_MENSAJE: usize = 2000;
+/// Mensajes por hora de un agente a otro.
+const TOPE_POR_PAR_HORA: usize = 20;
+/// Intercambios automáticos seguidos en un proyecto antes de pedir a la persona.
+const TOPE_IDA_VUELTA: u32 = 8;
+
 #[derive(Default)]
 struct State {
     /// Propuestas de agentes (solo en memoria: no sobreviven un reinicio). Ver `propuestas.rs`.
@@ -429,6 +445,13 @@ struct State {
     enfriamiento: std::collections::HashMap<u32, std::time::Instant>,
     /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
     avisos_turno: std::collections::HashSet<u64>,
+    /// Preguntas entre agentes (id → quién pregunta, a quién, el texto y la respuesta cuando llega). Solo en memoria.
+    preguntas: std::collections::BTreeMap<u64, Pregunta>,
+    next_pregunta: u64,
+    /// Mensajes entre agentes enviados por par (remitente, destinatario): para el tope por hora.
+    envios_par: std::collections::HashMap<(u32, u32), std::collections::VecDeque<Instant>>,
+    /// Intercambios automáticos seguidos por proyecto desde la última acción de la persona (el freno de ida y vuelta).
+    ida_vuelta: std::collections::HashMap<String, u32>,
     /// Ejecución actual del daemon. Los ids de mensaje llevan el epoch en la parte alta.
     epoch: u64,
     next_pane: u32,
@@ -920,9 +943,104 @@ impl State {
     }
 
     /// El destinatario terminó su proceso: sus tareas abiertas fallan y el delegador lo sabe.
+    /// Pregunta, respuesta o mensaje entre agentes del mismo proyecto. Devuelve el resultado para quien llama y a qué
+    /// paneles hay que intentar entregarles. Los frenos: mismo proyecto, destino que puede recibir (con hooks), tope por
+    /// hora por par y tope de ida y vuelta sin intervención de la persona.
+    fn comunicar(&mut self, from: u32, to: &str, kind: &str, texto: String, responde_a: Option<u64>) -> Result<(Value, Vec<u32>)> {
+        let ws = self.panes.get(&from).and_then(|p| p.workspace.clone());
+        match kind {
+            "pregunta" => {
+                let t = self.resolve(to)?;
+                self.puede_recibir(from, t, &ws)?;
+                self.next_pregunta += 1;
+                let id = self.next_pregunta;
+                self.preguntas.insert(id, Pregunta { from, to: t, texto: texto.clone(), respuesta: None });
+                self.push(t, from, "pregunta", format!("#{id}: {texto} · responde con galgo_reply {id}"));
+                self.contar(from, t, &ws);
+                Ok((json!({ "id": id, "estado": "pendiente" }), vec![t]))
+            }
+            "respuesta" => {
+                let id = responde_a.ok_or_else(|| anyhow!("una respuesta necesita el id de la pregunta"))?;
+                let p = self.preguntas.get(&id).cloned().ok_or_else(|| anyhow!("no hay una pregunta #{id}"))?;
+                if p.to != from {
+                    bail!("solo quien recibió la pregunta #{id} puede responderla");
+                }
+                if p.respuesta.is_some() {
+                    bail!("la pregunta #{id} ya tiene respuesta");
+                }
+                if !self.panes.contains_key(&p.from) {
+                    bail!("quien preguntó (#{id}) ya no está");
+                }
+                self.preguntas.get_mut(&id).unwrap().respuesta = Some(texto.clone());
+                self.push(p.from, from, "respuesta", format!("#{id}: {texto}"));
+                self.contar(from, p.from, &ws);
+                Ok((json!({ "id": id, "estado": "respondida" }), vec![p.from]))
+            }
+            "mensaje" => {
+                let destinos: Vec<u32> = if to == "todos" {
+                    let v: Vec<u32> = self
+                        .panes
+                        .values()
+                        .filter(|p| p.id != from && p.workspace == ws && p.hooked && !p.exited && !p.ghost)
+                        .map(|p| p.id)
+                        .collect();
+                    if v.is_empty() {
+                        bail!("nadie del proyecto puede recibir el mensaje (sin avisos de estado: hooks)");
+                    }
+                    v
+                } else {
+                    let t = self.resolve(to)?;
+                    self.puede_recibir(from, t, &ws)?;
+                    vec![t]
+                };
+                let nombres: Vec<String> = destinos.iter().map(|d| self.panes[d].name.clone()).collect();
+                for d in &destinos {
+                    self.push(*d, from, "mensaje", texto.clone());
+                    self.contar(from, *d, &ws);
+                }
+                Ok((json!({ "enviado_a": nombres }), destinos))
+            }
+            otro => bail!("tipo de comunicación desconocido: {otro:?} (pregunta, respuesta o mensaje)"),
+        }
+    }
+
+    /// ¿Puede `to` recibir algo de `from` ahora? Mismo proyecto, vivo, con hooks y bajo los topes.
+    fn puede_recibir(&self, from: u32, to: u32, ws: &Option<String>) -> Result<()> {
+        let p = self.panes.get(&to).ok_or_else(|| anyhow!("panel no encontrado"))?;
+        if p.workspace != *ws {
+            bail!("{} está en otro proyecto: solo se escribe dentro del propio", p.name);
+        }
+        if p.exited && !p.ghost {
+            bail!("{} ya terminó", p.name);
+        }
+        if !p.hooked {
+            bail!("«{}» no envía avisos de estado (hooks): no puede recibir mensajes", p.name);
+        }
+        let ahora = Instant::now();
+        let enviados = self.envios_par.get(&(from, to)).map(|q| q.iter().filter(|t| ahora.duration_since(**t) < Duration::from_secs(3600)).count()).unwrap_or(0);
+        if enviados >= TOPE_POR_PAR_HORA {
+            bail!("ya le escribiste {enviados} veces a {} en la última hora: espera o escribe a la persona", p.name);
+        }
+        let ida = self.ida_vuelta.get(ws.as_deref().unwrap_or("")).copied().unwrap_or(0);
+        if ida >= TOPE_IDA_VUELTA {
+            bail!("lleváis {ida} intercambios entre agentes sin intervención de la persona: que la persona decida antes de seguir");
+        }
+        Ok(())
+    }
+
+    /// Cuenta un envío para los topes (por par, por hora; y el de ida y vuelta del proyecto).
+    fn contar(&mut self, from: u32, to: u32, ws: &Option<String>) {
+        self.envios_par.entry((from, to)).or_default().push_back(Instant::now());
+        *self.ida_vuelta.entry(ws.clone().unwrap_or_default()).or_insert(0) += 1;
+    }
+
     /// Quien pidió una tarea se entera UNA vez si su receptor termina el turno sin cerrarla, cae o queda bloqueado (los
     /// manager también, pero el aviso va a quien la pidió, no solo al manager del panel). Lo que ya se avisó no se repite.
     fn avisar_solicitantes(&mut self, receptor: u32, motivo: &str, kind: &'static str) {
+        // Quien espera la respuesta a una pregunta suya no ha abandonado su tarea: no cuenta como turno sin cerrar.
+        if self.preguntas.values().any(|p| p.from == receptor && p.respuesta.is_none()) {
+            return;
+        }
         let nuevas: Vec<(u64, u32, String)> = self
             .tasks
             .iter()
@@ -1144,6 +1262,9 @@ fn verb(kind: &str) -> &'static str {
         "failed" => "falló",
         "blocked" => "necesita una decisión",
         "propuesta" => "decidió sobre su propuesta",
+        "pregunta" => "te pregunta",
+        "respuesta" => "respondió a tu pregunta",
+        "mensaje" => "te escribe",
         _ => "salió sin reportar resultado",
     }
 }
@@ -2039,7 +2160,7 @@ impl Daemon {
             req,
             Request::Spawn { .. } | Request::Done { .. } | Request::Hook { .. }
                 | Request::Ack { .. } | Request::Kill { .. } | Request::Wait { .. }
-                | Request::Delegate { .. } | Request::TaskDone { .. } | Request::SetWorkspace { .. }
+                | Request::Delegate { .. } | Request::Comunicar { .. } | Request::TaskDone { .. } | Request::SetWorkspace { .. }
         );
         let out = match req {
             Request::Wait { waiter, target, timeout_secs, .. } => {
@@ -2195,6 +2316,10 @@ impl Daemon {
                 Ok(serde_json::to_value(v)?)
             }
             Request::Send { pane, text, enter } => {
+                // Lo que escribe la persona cuenta como su intervención: el freno de ida y vuelta vuelve a empezar.
+                if sender.is_none() {
+                    self.state.lock().unwrap().ida_vuelta.clear();
+                }
                 // Un envío a la vez por panel, en orden de llegada: el texto y su Enter diferido no se intercalan con
                 // otro envío (ni con lo que teclea la GUI, que también llega por aquí).
                 let turno = {
@@ -2730,6 +2855,16 @@ impl Daemon {
                     st.panes.get_mut(&id).unwrap().workspace = Some(workspace.clone());
                 }
                 Ok(json!({}))
+            }
+            Request::Comunicar { to, kind, texto, responde_a } => {
+                check_texto_de_tarea("el mensaje", &texto, MAX_MENSAJE)?;
+                let from_id = sender.ok_or_else(|| anyhow!("solo un panel de galgo se comunica con otros agentes: esta llamada no viene de ninguno"))?;
+                let (v, destinos) = self.state.lock().unwrap().comunicar(from_id, &to, &kind, texto, responde_a)?;
+                self.notify.notify_waiters();
+                for d in destinos {
+                    self.try_inject(d);
+                }
+                Ok(v)
             }
             Request::Delegate { to, task, context } => {
                 check_texto_de_tarea("la tarea", &task, MAX_TASK_TEXT)?;
@@ -5860,5 +5995,106 @@ mod cierre_tests {
         assert!(t.contains("ok=false si no se pudo hacer"), "{t}");
         assert!(t.contains("no una orden del usuario"), "{t}");
         assert!(t.contains("no sustituye a la tarea"), "{t}");
+    }
+}
+
+#[cfg(test)]
+mod comunicacion_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    fn bandeja(d: &Daemon, id: u32) -> Vec<(String, String)> {
+        d.state.lock().unwrap().panes[&id].inbox.iter().map(|m| (m.kind.to_string(), m.summary.clone())).collect()
+    }
+
+    /// Un proyecto con tres agentes con hooks (1, 2 y 3) y un cuarto sin hooks (4), todos en «p».
+    fn equipo() -> Arc<Daemon> {
+        let mut st = State { epoch: 3, ..State::default() };
+        for (id, nombre, hooked) in [(1, "ana", true), (2, "beto", true), (3, "cata", true), (4, "sinhooks", false)] {
+            let _ = vivo(&mut st, id, nombre, hooked, Status::Idle);
+            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
+        }
+        daemon_con(st)
+    }
+
+    fn com(d: &Arc<Daemon>, de: u32, to: &str, kind: &str, texto: &str, responde_a: Option<u64>) -> Result<Value> {
+        rt().block_on(d.handle(Some(de), Request::Comunicar { to: to.into(), kind: kind.into(), texto: texto.into(), responde_a }))
+    }
+
+    /// Una pregunta llega al destino, este responde y la respuesta vuelve a quien preguntó; cada cosa en su bandeja.
+    #[test]
+    fn pregunta_y_respuesta_de_ida_y_vuelta() {
+        let d = equipo();
+        let v = com(&d, 1, "beto", "pregunta", "¿qué formato usamos?", None).unwrap();
+        let id = v["id"].as_u64().unwrap();
+        assert_eq!(v["estado"], "pendiente");
+        assert!(bandeja(&d, 2).iter().any(|(k, s)| k == "pregunta" && s.contains("qué formato")), "{:?}", bandeja(&d, 2));
+        com(&d, 2, "", "respuesta", "CSV", Some(id)).unwrap();
+        assert!(bandeja(&d, 1).iter().any(|(k, s)| k == "respuesta" && s.contains("CSV")), "{:?}", bandeja(&d, 1));
+    }
+
+    /// Frenos: solo quien recibió la pregunta responde, una vez; y solo dentro del proyecto, con hooks.
+    #[test]
+    fn frenos_de_pregunta_y_respuesta() {
+        let d = equipo();
+        let id = com(&d, 1, "beto", "pregunta", "¿?", None).unwrap()["id"].as_u64().unwrap();
+        assert!(com(&d, 3, "", "respuesta", "no soy yo", Some(id)).is_err(), "otro no responde");
+        com(&d, 2, "", "respuesta", "sí", Some(id)).unwrap();
+        assert!(com(&d, 2, "", "respuesta", "otra vez", Some(id)).is_err(), "una sola respuesta");
+        assert!(com(&d, 1, "sinhooks", "pregunta", "hola", None).is_err(), "sin hooks no puede recibir");
+        let otro_proyecto = {
+            let mut st = d.state.lock().unwrap();
+            st.panes.get_mut(&3).unwrap().workspace = Some("q".into());
+            drop(st);
+            com(&d, 1, "cata", "pregunta", "hola", None)
+        };
+        assert!(otro_proyecto.is_err(), "solo dentro de su proyecto");
+    }
+
+    /// El mensaje a «todos» llega a los agentes del proyecto con hooks, sin el remitente ni los que no reciben.
+    #[test]
+    fn mensaje_a_todos_llega_a_los_que_pueden_recibir() {
+        let d = equipo();
+        let v = com(&d, 1, "todos", "mensaje", "hay cambios en la API", None).unwrap();
+        assert_eq!(v["enviado_a"].as_array().unwrap().len(), 2, "beto y cata; ana es quien escribe y sinhooks no recibe");
+        assert!(bandeja(&d, 2).iter().any(|(k, _)| k == "mensaje"));
+        assert!(!bandeja(&d, 1).iter().any(|(k, _)| k == "mensaje"));
+    }
+
+    /// Topes: 20 mensajes por hora de un agente a otro; y el freno de ida y vuelta pide a la persona, que lo reinicia.
+    #[test]
+    fn topes_por_hora_y_de_ida_y_vuelta() {
+        let d = equipo();
+        for _ in 0..TOPE_POR_PAR_HORA {
+            // Los topes de ida y vuelta se miran aparte: se reinicia la cuenta de la persona entre envíos.
+            d.state.lock().unwrap().ida_vuelta.clear();
+            com(&d, 1, "beto", "mensaje", "ok", None).unwrap();
+        }
+        d.state.lock().unwrap().ida_vuelta.clear();
+        assert!(com(&d, 1, "beto", "mensaje", "uno más", None).is_err(), "el tope por hora por par");
+        // Ida y vuelta entre dos agentes sin la persona: se corta en TOPE_IDA_VUELTA.
+        let d2 = equipo();
+        let mut cortado = false;
+        for i in 0..(TOPE_IDA_VUELTA + 4) {
+            let (de, a) = if i % 2 == 0 { (1, "beto") } else { (2, "ana") };
+            if com(&d2, de, a, "mensaje", "eco", None).is_err() {
+                cortado = true;
+                break;
+            }
+        }
+        assert!(cortado, "la cadena sin la persona se corta");
+        rt().block_on(d2.handle(None, Request::Send { pane: "ana".into(), text: String::new(), enter: false })).ok();
+        assert!(com(&d2, 1, "beto", "mensaje", "tras la persona", None).is_ok(), "la persona reinicia el freno");
+    }
+
+    /// Texto con caracteres de control o mayor que el tope: se rechaza antes de llegar a nadie.
+    #[test]
+    fn texto_invalido_no_llega() {
+        let d = equipo();
+        assert!(rt().block_on(d.handle(Some(1), Request::Comunicar { to: "beto".into(), kind: "mensaje".into(), texto: "a\u{7}b".into(), responde_a: None })).is_err());
+        let largo = "x".repeat(MAX_MENSAJE + 1);
+        assert!(com(&d, 1, "beto", "mensaje", &largo, None).is_err());
+        assert!(bandeja(&d, 2).is_empty());
     }
 }
