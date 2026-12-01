@@ -96,7 +96,12 @@ abrir "esperar 24" "tecla cmd+shift+n" "texto plataforma" "tecla enter" "esperar
   "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" \
   "tecla cmd+shift+n" "texto optica" "tecla enter" "esperar 30" \
   "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "agregar" "elegir 0" "esperar 16" "esperar 8"
-/bin/sleep 56; cerrar_ventana
+# La ventana avanza a su ritmo: se espera a que existan los 4 paneles de cada proyecto (hasta 150 s), no un tiempo fijo.
+for _ in $(seq 150); do
+  [ "$("$G" ls --json | python3 -c 'import json,sys; ws=[p.get("workspace") for p in json.load(sys.stdin)]; print(min(ws.count("plataforma"), ws.count("optica")))')" -ge 4 ] && break
+  /bin/sleep 1
+done
+/bin/sleep 3; cerrar_ventana
 # Paneles por proyecto (el primero de cada uno queda como shell normal).
 ids() { "$G" ls --json | python3 -c 'import json,sys; ws=sys.argv[1]; print(" ".join(str(p["id"]) for p in sorted(json.load(sys.stdin), key=lambda p: p["id"]) if p.get("workspace")==ws))' "$1"; }
 PL=($(ids plataforma)); OP=($(ids optica))
