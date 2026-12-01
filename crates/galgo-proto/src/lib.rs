@@ -304,6 +304,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
     },
+    /// Preguntas entre agentes del proyecto de quien llama (o de todos, para la persona). Sin el texto de las respondidas.
+    Preguntas,
     /// Espera (hook `asyncRewake` de Claude, en segundo plano) el siguiente mensaje o tarea de este panel. Devuelve el
     /// texto, o nada al vencer el plazo o si el panel termina. Lo entregado queda reservado hasta que el agente dé señal
     /// (su siguiente evento); si no la da a tiempo, vuelve a estar disponible. Quien llama es el panel (su socket).

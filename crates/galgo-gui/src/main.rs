@@ -287,6 +287,8 @@ struct App {
     primer_sel: usize,
     /// Tareas del daemon (para el pie del encargo en curso).
     tareas: Vec<galgo_proto::TaskInfo>,
+    /// Preguntas entre agentes del daemon (para el pie cuando no hay encargo).
+    preguntas: Vec<serde_json::Value>,
     /// Menú abierto (y su elección con el teclado).
     menu: Option<(Menu, usize)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
@@ -498,6 +500,8 @@ enum Message {
     AbrirNuevoProyecto,
     CancelarNombreProyecto,
     CrearProyecto,
+    /// Preguntas entre agentes del daemon, para el pie.
+    PreguntasLeidas(Result<serde_json::Value, String>),
     /// Tareas del daemon, para el pie del encargo.
     TareasLeidas(Result<serde_json::Value, String>),
     /// Una tarjeta de «¿Quién va a trabajar?» (de 0, en el orden que muestra `opciones`).
@@ -1323,6 +1327,14 @@ fn cargar_tareas() -> Task<Message> {
     Task::perform(
         async { tokio::task::spawn_blocking(|| request(Request::Tasks { pane: None })).await.map_err(|e| e.to_string()).and_then(|r| r) },
         Message::TareasLeidas,
+    )
+}
+
+/// Carga las preguntas entre agentes (para el pie cuando no hay encargo).
+fn cargar_preguntas() -> Task<Message> {
+    Task::perform(
+        async { tokio::task::spawn_blocking(|| request(Request::Preguntas)).await.map_err(|e| e.to_string()).and_then(|r| r) },
+        Message::PreguntasLeidas,
     )
 }
 
@@ -2718,7 +2730,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.listing = true;
             // Los programas instalados se piden al arrancar (el selector de un proyecto vacío los necesita), no solo al abrir un menú.
             let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
-            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), programas])
+            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), cargar_preguntas(), programas])
         }
         Message::TareasLeidas(Ok(v)) => {
             if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
@@ -2727,6 +2739,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::TareasLeidas(Err(_)) => Task::none(),
+        Message::PreguntasLeidas(Ok(v)) => {
+            app.preguntas = v.as_array().cloned().unwrap_or_default();
+            Task::none()
+        }
+        Message::PreguntasLeidas(Err(_)) => Task::none(),
         Message::TickList => Task::none(),
         Message::NewTab => {
             let (workspace, cwd) = focus_context(app);

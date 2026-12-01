@@ -172,10 +172,35 @@ fn equipo(daemon: &dyn Fn(Request) -> Result<Response>, env: &Env) -> Result<Val
     let Some(proyecto) = mio["workspace"].as_str().map(str::to_string) else {
         return Ok(json!({ "proyecto": null, "agentes": [], "aviso": "este panel no está en un proyecto: no hay otros agentes con los que delegar" }));
     };
+    // Lo que cada compañero tiene entre manos: su tarea abierta y su pregunta pendiente (si las hay).
+    let tareas: Vec<galgo_proto::TaskInfo> = daemon(Request::Tasks { pane: None })
+        .ok()
+        .filter(|r| r.ok)
+        .and_then(|r| serde_json::from_value(r.data).ok())
+        .unwrap_or_default();
+    let preguntas: Vec<Value> = daemon(Request::Preguntas)
+        .ok()
+        .filter(|r| r.ok)
+        .and_then(|r| r.data.as_array().cloned())
+        .unwrap_or_default();
     let agentes: Vec<Value> = paneles
         .iter()
         .filter(|p| p["name"].as_str() != Some(yo.as_str()) && p["workspace"].as_str() == Some(proyecto.as_str()) && p["agent"].as_bool() == Some(true))
-        .map(|p| json!({ "nombre": p["name"], "estado": p["status"] }))
+        .map(|p| {
+            let nombre = p["name"].as_str().unwrap_or("").to_string();
+            let tarea = tareas
+                .iter()
+                .find(|t| (t.to == nombre || t.from == nombre) && !matches!(t.status, galgo_proto::TaskStatus::Lista | galgo_proto::TaskStatus::Fallida));
+            let pregunta = preguntas.iter().find(|q| !q["respondida"].as_bool().unwrap_or(true) && (q["de"].as_str() == Some(nombre.as_str()) || q["a"].as_str() == Some(nombre.as_str())));
+            let mut v = json!({ "nombre": p["name"], "estado": p["status"] });
+            if let Some(t) = tarea {
+                v["tarea"] = json!({ "id": t.id, "de": t.from, "a": t.to, "estado": t.status });
+            }
+            if let Some(q) = pregunta {
+                v["pregunta"] = json!({ "id": q["id"], "de": q["de"], "a": q["a"], "texto": q["texto"] });
+            }
+            v
+        })
         .collect();
     Ok(json!({ "proyecto": proyecto, "agentes": agentes }))
 }
@@ -595,17 +620,18 @@ mod tests {
     #[test]
     fn equipo_lista_los_agentes_del_mismo_proyecto() {
         let daemon = |req: Request| -> Result<Response> {
-            assert!(matches!(req, Request::List));
-            Ok(Response {
-                ok: true,
-                error: None,
-                data: json!([
+            let data = match req {
+                Request::List => json!([
                     { "name": "jefe", "workspace": "plataforma", "agent": true, "status": "idle" },
                     { "name": "worker", "workspace": "plataforma", "agent": true, "status": "working" },
                     { "name": "otro", "workspace": "optica", "agent": true, "status": "idle" },
                     { "name": "shell", "workspace": "plataforma", "agent": false, "status": "idle" },
                 ]),
-            })
+                Request::Tasks { .. } => json!([]),
+                Request::Preguntas => json!([]),
+                _ => json!(null),
+            };
+            Ok(Response { ok: true, error: None, data })
         };
         let env = Env { pane: Some("jefe".into()), cwd: None, orquestador: true };
         let out = equipo(&daemon, &env).unwrap();
@@ -845,5 +871,28 @@ mod tests {
         assert!(spawn["inputSchema"]["properties"]["workspace"].is_object());
         let list = tools.iter().find(|t| t["name"] == "galgo_list").unwrap();
         assert!(list["inputSchema"]["properties"]["workspace"].is_object());
+    }
+
+    /// Cada compañero dice en qué tarea y en qué pregunta está, además de su estado.
+    #[test]
+    fn equipo_dice_tarea_y_pregunta_de_cada_companero() {
+        let daemon = |req: Request| -> Result<Response> {
+            let data = match req {
+                Request::List => json!([
+                    { "name": "jefe", "workspace": "plataforma", "agent": true, "status": "idle" },
+                    { "name": "worker", "workspace": "plataforma", "agent": true, "status": "working" },
+                ]),
+                Request::Tasks { .. } => json!([{ "id": 7, "from": "jefe", "to": "worker", "text": "revisa", "status": "en_curso", "depth": 0, "created_unix": 0 }]),
+                Request::Preguntas => json!([{ "id": 3, "de": "worker", "a": "jefe", "texto": "¿CSV o JSON?", "respondida": false }]),
+                _ => json!(null),
+            };
+            Ok(Response { ok: true, error: None, data })
+        };
+        let env = Env { pane: Some("jefe".into()), cwd: None, orquestador: true };
+        let out = equipo(&daemon, &env).unwrap();
+        let w = &out["agentes"][0];
+        assert_eq!(w["tarea"]["id"], 7, "{out}");
+        assert_eq!(w["pregunta"]["id"], 3, "{out}");
+        assert_eq!(w["pregunta"]["texto"], "¿CSV o JSON?");
     }
 }

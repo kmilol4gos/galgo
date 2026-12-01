@@ -357,7 +357,13 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
 /// El pie del encargo en curso entre agentes del proyecto: la línea de la izquierda y «cuando termine» a la derecha.
 fn encargo_pie(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let nombres: Vec<String> = paneles_de(app, key).iter().map(|p| p.name.clone()).collect();
-    let t = encargo::abiertas(&app.tareas, &nombres).into_iter().next()?;
+    let Some(t) = encargo::abiertas(&app.tareas, &nombres).into_iter().next() else {
+        // Sin encargo abierto: la pregunta pendiente del proyecto, si la hay.
+        let q = encargo::pregunta_pendiente(&app.preguntas, &nombres)?;
+        let izquierda = text(encargo::linea_pregunta(q)).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
+        let derecha = text(format!("La respuesta le llegará a {}", q["de"].as_str().unwrap_or("?"))).size(theme::SMALL_SIZE).color(theme::MUTED);
+        return Some(container(row![izquierda, Space::with_width(Length::Fill), derecha].spacing(14).align_y(Alignment::Center)).padding([8, 0]).width(Length::Fill).into());
+    };
     let izquierda = text(encargo::linea(t)).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
     let derecha = text(encargo::cierre(t)).size(theme::SMALL_SIZE).color(theme::MUTED);
     Some(

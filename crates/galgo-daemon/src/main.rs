@@ -2242,6 +2242,25 @@ impl Daemon {
                 self.wait_for(waiter, target, timeout_secs).await
             }
             Request::Esperar { timeout_secs } => (self.esperar_entrega(sender, timeout_secs).await, None),
+            Request::Preguntas => {
+                let st = self.state.lock().unwrap();
+                let ws = sender.and_then(|s| st.panes.get(&s)).and_then(|p| p.workspace.clone());
+                let v: Vec<Value> = st
+                    .preguntas
+                    .iter()
+                    .filter(|(_, p)| sender.is_none() || st.panes.get(&p.from).map(|q| q.workspace.clone()) == Some(ws.clone()))
+                    .map(|(id, p)| {
+                        json!({
+                            "id": id,
+                            "de": st.panes.get(&p.from).map(|q| q.name.clone()).unwrap_or_default(),
+                            "a": st.panes.get(&p.to).map(|q| q.name.clone()).unwrap_or_default(),
+                            "texto": p.texto,
+                            "respondida": p.respuesta.is_some(),
+                        })
+                    })
+                    .collect();
+                (Ok(json!(v)), None)
+            }
             other => (self.handle(sender, other).await, None),
         };
         if mutating {
@@ -3103,7 +3122,7 @@ impl Daemon {
                 Ok(v)
             }
             Request::Wait { .. } => unreachable!("se atiende en dispatch"),
-            Request::Esperar { .. } => unreachable!("se atiende en dispatch"),
+            Request::Esperar { .. } | Request::Preguntas => unreachable!("se atiende en dispatch"),
             Request::Watch { .. } => Err(anyhow!("la suscripción se atiende en su conexión")),
             Request::Inbox { pane } => {
                 let mut st = self.state.lock().unwrap();

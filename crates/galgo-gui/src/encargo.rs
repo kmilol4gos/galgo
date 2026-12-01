@@ -40,6 +40,19 @@ pub fn linea(t: &TaskInfo) -> String {
     format!("{} → {}: «{}» · {}", t.from, t.to, resumen(&t.text), estado(t))
 }
 
+/// La pregunta pendiente del proyecto, si la hay (la primera sin respuesta en que participa un agente del proyecto).
+pub fn pregunta_pendiente<'a>(preguntas: &'a [serde_json::Value], nombres_del_proyecto: &[String]) -> Option<&'a serde_json::Value> {
+    preguntas.iter().find(|q| {
+        !q["respondida"].as_bool().unwrap_or(true)
+            && nombres_del_proyecto.iter().any(|n| Some(n.as_str()) == q["de"].as_str() || Some(n.as_str()) == q["a"].as_str())
+    })
+}
+
+/// La línea del pie para una pregunta: «claude → pi: «…» · pendiente de respuesta».
+pub fn linea_pregunta(q: &serde_json::Value) -> String {
+    format!("{} → {}: «{}» · pendiente de respuesta", q["de"].as_str().unwrap_or("?"), q["a"].as_str().unwrap_or("?"), resumen(q["texto"].as_str().unwrap_or("")))
+}
+
 /// Lo que se dice a la derecha: cuando termine, quién recibe la respuesta sola.
 pub fn cierre(t: &TaskInfo) -> String {
     format!("Cuando termine, {} recibe la respuesta solo", t.from)
