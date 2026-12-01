@@ -394,11 +394,11 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "galgo_task_done",
-            "Cierra una tarea que te delegaron (solo el destinatario puede). El resultado vuelve al agente que la delegó.",
+            "Cierra una tarea que te delegaron (solo el destinatario puede). Es obligatorio al terminar: ok=true si salió bien, ok=false si no se pudo hacer. El resultado vuelve al agente que la delegó.",
             json!({
                 "id": { "type": "integer", "description": "Id de la tarea." },
                 "summary": { "type": "string", "description": "Resultado en pocas líneas." },
-                "ok": { "type": "boolean", "default": true },
+                "ok": { "type": "boolean", "default": true, "description": "true si salió bien; false si no se pudo hacer (no «encontré problemas»)." },
             }),
             &["id", "summary"],
         ),

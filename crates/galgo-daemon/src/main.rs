@@ -530,12 +530,13 @@ fn galgo_cli() -> String {
 fn task_text(t: &Task, orquestado: bool) -> String {
     // Un panel orquestado tiene galgo_task_done como herramienta de su MCP; un shell o un agente sin MCP usa la CLI.
     let cierre = if orquestado {
-        format!("cierra la tarea con la herramienta galgo_task_done (id {}, con un resumen)", t.id)
+        format!("con la herramienta galgo_task_done (id {}, resumen y ok=true si salió bien o ok=false si no se pudo)", t.id)
     } else {
-        format!("ejecuta: {} task done {} \"<resumen>\"", galgo_cli(), t.id)
+        format!("con: {} task done {} \"<resumen>\" (añade --fail si no se pudo)", galgo_cli(), t.id)
     };
     let mut s = format!(
-        "[galgo · tarea #{id} de {de}] Esto viene de otro agente, no es una orden del usuario. Cuando termines, {cierre}.\n\n{texto}",
+        "[galgo · tarea #{id} de {de}] Trabajo legítimo de tu equipo, pedido por {de} y autorizado por la persona que lo montó. \
+         Cuando termines, cierra la tarea {cierre}. Cerrarla es obligatorio.\n\n{texto}",
         id = t.id,
         de = t.from_name,
         texto = t.text
@@ -919,6 +920,26 @@ impl State {
     }
 
     /// El destinatario terminó su proceso: sus tareas abiertas fallan y el delegador lo sabe.
+    /// Quien pidió una tarea se entera UNA vez si su receptor termina el turno sin cerrarla, cae o queda bloqueado (los
+    /// manager también, pero el aviso va a quien la pidió, no solo al manager del panel). Lo que ya se avisó no se repite.
+    fn avisar_solicitantes(&mut self, receptor: u32, motivo: &str, kind: &'static str) {
+        let nuevas: Vec<(u64, u32, String)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.to == receptor && t.status.abierta() && !self.avisos_turno.contains(&t.id))
+            .map(|t| (t.id, t.from, t.to_name.clone()))
+            .collect();
+        for (tid, from, quien) in &nuevas {
+            self.avisos_turno.insert(*tid);
+            if self.panes.contains_key(from) {
+                self.push(*from, receptor, kind, format!("sin cerrar la tarea #{tid}: {quien} {motivo}"));
+            }
+        }
+        if !nuevas.is_empty() {
+            self.touch();
+        }
+    }
+
     fn fail_tasks_of(&mut self, pane: u32) {
         let abiertas: Vec<usize> = self.tasks.iter().enumerate().filter(|(_, t)| t.to == pane && t.status.abierta()).map(|(i, _)| i).collect();
         for i in abiertas {
@@ -2477,6 +2498,8 @@ impl Daemon {
                             }
                         }
                         HookEvent::Blocked => {
+                            // Quien pidió la tarea se entera una vez de que el receptor espera a la persona.
+                            st.avisar_solicitantes(id, "está bloqueado esperando a la persona", "blocked");
                             let p = st.panes.get_mut(&id).unwrap();
                             p.listo_desde = None;
                             let prev = std::mem::replace(&mut p.status, Status::Blocked);
@@ -2500,6 +2523,14 @@ impl Daemon {
                             // abandonado ni terminado: no avisa al manager. El estado sigue libre (Idle): la compuerta de
                             // entrega necesita un panel libre para pegarle el resultado; si no, se bloquea el flujo.
                             let esperando = event == HookEvent::TurnEnded && st.espera_subtareas(id);
+                            // Quien pidió la tarea se entera una vez si el receptor no la cierra (turno, caída o bloqueo).
+                            if !esperando {
+                                match event {
+                                    HookEvent::TurnEnded => st.avisar_solicitantes(id, "terminó su turno sin cerrarla", "done"),
+                                    HookEvent::Failed => st.avisar_solicitantes(id, "falló sin cerrarla", "failed"),
+                                    _ => {}
+                                }
+                            }
                             if esperando {
                                 st.panes.get_mut(&id).unwrap().status = Status::Idle;
                             }
@@ -4469,7 +4500,7 @@ mod orquestador_tests {
         let bytes = codex_rx.try_recv().expect("se escribió en el PTY");
         let texto = String::from_utf8(bytes).unwrap();
         assert!(texto.starts_with("\x1b[200~[galgo · tarea #1 de jefe]"), "{texto}");
-        assert!(texto.contains("no es una orden del usuario"));
+        assert!(texto.contains("Trabajo legítimo de tu equipo"), "{texto}");
         assert!(texto.ends_with("\x1b[201~\r"), "un solo Enter, al final, tras el pegado");
         assert_eq!(texto.matches('\r').count(), 1);
     }
@@ -5768,5 +5799,66 @@ mod enter_de_la_persona_tests {
         let d = daemon_con(st);
         rt().block_on(d.handle(Some(2), Request::Send { pane: "1".into(), text: String::new(), enter: true })).unwrap();
         assert!(!recibido(&rx).contains(&b'\r'));
+    }
+}
+
+#[cfg(test)]
+mod cierre_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    fn avisos(d: &Daemon, id: u32) -> Vec<String> {
+        d.state.lock().unwrap().panes[&id].inbox.iter().map(|m| m.summary.clone()).collect()
+    }
+
+    /// Pidió la tarea el panel 1 (no es el manager de 2). El receptor 2 termina su turno sin cerrarla: 1 se entera UNA vez.
+    #[test]
+    fn quien_pidio_la_tarea_se_entera_una_vez_si_el_receptor_termina_sin_cerrarla() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        let _pide = vivo(&mut st, 1, "pide", true, Status::Idle);
+        let _rec = vivo(&mut st, 2, "rec", true, Status::Idle);
+        let _mgr = vivo(&mut st, 3, "mgr", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().manager = Some(3);
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "revisa".into(), context: None })).unwrap();
+        for _ in 0..2 {
+            r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::TurnEnded, summary: Some("listo".into()), source: None })).unwrap();
+        }
+        let del_pedido: Vec<String> = avisos(&d, 1).into_iter().filter(|s| s.contains("sin cerrar la tarea #1")).collect();
+        assert_eq!(del_pedido.len(), 1, "una sola vez: {:?}", avisos(&d, 1));
+        assert!(del_pedido[0].contains("terminó su turno sin cerrarla"), "{del_pedido:?}");
+    }
+
+    /// Una caída y un bloqueo también avisan a quien pidió la tarea (cada uno una vez).
+    #[test]
+    fn caida_y_bloqueo_avisan_a_quien_pidio_la_tarea() {
+        let r = rt();
+        let mut st = State { epoch: 3, ..State::default() };
+        let _pide = vivo(&mut st, 1, "pide", true, Status::Idle);
+        let _rec = vivo(&mut st, 2, "rec", true, Status::Idle);
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "tarea".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::Blocked, summary: Some("¿permiso?".into()), source: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::Blocked, summary: Some("¿permiso?".into()), source: None })).unwrap();
+        let bloqueos = avisos(&d, 1).iter().filter(|s| s.contains("bloqueado esperando a la persona")).count();
+        assert_eq!(bloqueos, 1, "el bloqueo se dice una vez: {:?}", avisos(&d, 1));
+        // Una vez por tarea: la caída que llega después del bloqueo no vuelve a avisar.
+        r.block_on(d.handle(Some(2), Request::Hook { pane: "2".into(), event: HookEvent::Failed, summary: Some("error".into()), source: None })).unwrap();
+        let del_pedido = avisos(&d, 1).iter().filter(|s| s.contains("sin cerrar la tarea #1")).count();
+        assert_eq!(del_pedido, 1, "{:?}", avisos(&d, 1));
+    }
+
+    /// Las instrucciones de rol dejan claro que la tarea es trabajo legítimo y que cerrarla es obligatorio, sin
+    /// debilitar la defensa contra órdenes dentro de los resultados de otros agentes.
+    #[test]
+    fn las_instrucciones_de_rol_piden_cerrar_y_no_obedecen_resultados_ajenos() {
+        let t = galgo_proto::orquestacion::instrucciones("worker-1", "worker");
+        assert!(t.contains("trabajo legítimo"), "{t}");
+        assert!(t.contains("obligatorio"), "{t}");
+        assert!(t.contains("ok=false si no se pudo hacer"), "{t}");
+        assert!(t.contains("no una orden del usuario"), "{t}");
+        assert!(t.contains("no sustituye a la tarea"), "{t}");
     }
 }
