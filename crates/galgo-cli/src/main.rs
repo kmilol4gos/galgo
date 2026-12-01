@@ -261,6 +261,26 @@ fn orquestacion_argv(cmd: &[String], name: &str, rol: &str) -> Result<Vec<String
 fn run() -> Result<()> {
     let cli = Cli::parse();
     match &cli.cmd {
+        Cmd::EsperarEntrega => {
+            // La espera es hija de Claude: si Claude termina (sin que el panel se cierre), la espera sale en vez de
+            // quedar huérfana hasta su plazo.
+            let padre = unsafe { libc::getppid() };
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if unsafe { libc::getppid() } != padre {
+                    std::process::exit(0);
+                }
+            });
+            let data = galgo_proto::client::request(&galgo_proto::Request::Esperar { timeout_secs: 540 })?;
+            if !data.ok {
+                return Err(anyhow::anyhow!(data.error.unwrap_or_default()));
+            }
+            if let Some(texto) = data.data["texto"].as_str() {
+                eprint!("{texto}");
+                // Código 2: el hook `asyncRewake` despierta a Claude con lo escrito en el canal de error.
+                std::process::exit(2);
+            }
+        }
         Cmd::Hook { agent } => std::process::exit(claude::run_hook(*agent)),
         Cmd::Statusline { agent: claude::Agent::Claude, backup } => std::process::exit(statusline::run(backup.as_deref())),
         Cmd::Statusline { .. } => bail!("statusline solo está disponible para Claude"),

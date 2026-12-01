@@ -141,6 +141,11 @@ struct Pane {
     creado_por_propuesta: bool,
     /// Es PI (llega su hook). PI no tiene símbolo de prompt ni cursor: nunca se le escribe en la terminal; lo pide él.
     es_pi: bool,
+    /// Desde cuándo hay una espera armada para este panel (el hook `asyncRewake` de Claude). Mientras la hay, lo que llega
+    /// se entrega por ella y no se pega en la terminal; sin espera armada, se pega como antes (fallback).
+    espera_desde: Option<Instant>,
+    /// Generación de la espera vigente: una espera nueva deja obsoleta a la anterior, así hay una sola por panel.
+    espera_gen: u64,
     /// Id de la sesión de Claude (llega por el hook de arranque) y los argumentos con que se lanzó: para retomarla.
     session_id: Option<String>,
     claude_argv: Option<Vec<String>>,
@@ -350,6 +355,8 @@ impl Pane {
             orquestado_visto: false,
             creado_por_propuesta: false,
             es_pi: false,
+            espera_desde: None,
+            espera_gen: 0,
             session_id: None,
             claude_argv: None,
             retomable: None,
@@ -857,7 +864,7 @@ impl State {
     fn entregar_resultados(&mut self, pane: u32) {
         let ahora = Instant::now();
         let Some(p) = self.panes.get(&pane) else { return };
-        if p.es_pi {
+        if p.es_pi || p.espera_desde.is_some() {
             return;
         }
         if !(p.inject || p.orquestador) || !p.libre_para_entrega(ahora) {
@@ -909,6 +916,10 @@ impl State {
     fn deliver(&mut self, pane: u32) {
         // PI no tiene prompt ni cursor: lo suyo lo pide él (ver `siguiente_para_pi`), nunca se pega en su terminal.
         if self.panes.get(&pane).is_some_and(|p| p.es_pi) {
+            return;
+        }
+        // Con su espera armada (asyncRewake), lo que llega le llega por ella: no se pega en la terminal.
+        if self.panes.get(&pane).is_some_and(|p| p.espera_desde.is_some()) {
             return;
         }
         let ahora = Instant::now();
@@ -1932,6 +1943,8 @@ impl Daemon {
             orquestado_visto: false,
             creado_por_propuesta: false,
             es_pi: false,
+            espera_desde: None,
+            espera_gen: 0,
             session_id: None,
             claude_argv: None,
             retomable: None,
@@ -2165,14 +2178,33 @@ impl Daemon {
     async fn esperar_entrega(self: &Arc<Self>, sender: Option<u32>, timeout_secs: u64) -> Result<Value> {
         let id = sender.ok_or_else(|| anyhow!("solo el propio panel espera sus entregas: esta llamada no viene de ninguno"))?;
         let plazo = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.min(3600));
+        let gen = {
+            let mut st = self.state.lock().unwrap();
+            let Some(p) = st.panes.get_mut(&id) else { return Ok(json!({ "texto": null })) };
+            p.espera_gen += 1;
+            p.espera_desde = Some(Instant::now());
+            p.espera_gen
+        };
+        let resultado = self.esperar_hasta(id, gen, plazo).await;
+        if let Some(p) = self.state.lock().unwrap().panes.get_mut(&id) {
+            if p.espera_gen == gen {
+                p.espera_desde = None;
+            }
+        }
+        resultado
+    }
+
+    async fn esperar_hasta(self: &Arc<Self>, id: u32, gen: u64, plazo: tokio::time::Instant) -> Result<Value> {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             let (texto, terminado) = {
                 let mut st = self.state.lock().unwrap();
-                let t = st.siguiente_para_claude(id);
-                let fin = st.panes.get(&id).map_or(true, |p| p.exited || p.ghost);
+                // Una espera más nueva del mismo panel la sustituye: esta sale sin nada.
+                let sustituida = st.panes.get(&id).map_or(true, |p| p.espera_gen != gen);
+                let t = if sustituida { None } else { st.siguiente_para_claude(id) };
+                let fin = sustituida || st.panes.get(&id).map_or(true, |p| p.exited || p.ghost);
                 (t, fin)
             };
             if let Some(t) = texto {
@@ -6257,5 +6289,35 @@ mod espera_tests {
     fn la_espera_es_solo_del_propio_panel() {
         let d = par();
         assert!(rt().block_on(d.dispatch(Request::Esperar { timeout_secs: 1 }, None)).0.is_err());
+    }
+
+    /// Con su espera armada, lo que llega a un agente no se pega en su terminal; sin espera, sí (fallback).
+    #[test]
+    fn con_espera_armada_no_se_pega_en_la_terminal() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut rx = vivo(&mut st, 1, "claude", true, Status::Idle);
+        {
+            let p = st.panes.get_mut(&1).unwrap();
+            p.orquestador = true;
+            p.listo_desde = Some(Instant::now() - Duration::from_secs(60));
+        }
+        st.push(1, 2, "mensaje", "hola desde beto".into());
+        st.panes.get_mut(&1).unwrap().espera_desde = Some(Instant::now());
+        st.entregar_resultados(1);
+        assert!(rx.try_recv().is_err(), "con la espera armada, nada se pega");
+        st.panes.get_mut(&1).unwrap().espera_desde = None;
+        st.entregar_resultados(1);
+        let bytes = rx.try_recv().expect("sin espera, se pega como antes");
+        assert!(String::from_utf8_lossy(&bytes).contains("hola desde beto"));
+    }
+
+    /// Una espera más nueva del mismo panel sustituye a la anterior: la vieja sale sin nada, sin esperar a su plazo.
+    #[test]
+    fn una_espera_nueva_sustituye_a_la_vieja() {
+        let d = par();
+        d.state.lock().unwrap().panes.get_mut(&1).unwrap().espera_gen = 5;
+        let plazo = tokio::time::Instant::now() + Duration::from_secs(30);
+        let vieja = rt().block_on(d.esperar_hasta(1, 4, plazo)).unwrap();
+        assert!(vieja["texto"].is_null(), "la sustituida sale sin nada: {vieja}");
     }
 }
