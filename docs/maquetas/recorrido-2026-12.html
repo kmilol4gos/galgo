@@ -1,0 +1,98 @@
+<title>galgo: de cero a un equipo</title>
+<style>
+/* Tema de galgo (un solo aspecto, oscuro cálido). Tres pantallas en columna, cada una con su ventana. */
+:root{--page:#201d1a;--win:#35312c;--bar:#2b2825;--line:#4a453e;--soft:#413c36;--fg:#ece6da;--dim:#b8b0a1;--accent:#9bbbe4;--wait:#e0b05a;--work:#9bbbe4;--ok:#9cc486;
+--ui:"Inter",system-ui,sans-serif;--mono:"SF Mono","JetBrains Mono",ui-monospace,Menlo,monospace;color-scheme:dark}
+body{background:var(--page);color:var(--fg);font:15px/1.5 var(--ui)}
+main{max-width:920px;margin:0 auto;padding-block:32px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:40px}
+h1{font-size:24px;margin:0;text-wrap:balance}h2{font-size:17px;margin:0 0 4px}p{margin:0;color:var(--dim);max-width:68ch}
+section{display:flex;flex-direction:column;gap:12px}
+.win{background:var(--win);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.bar{display:flex;align-items:center;gap:10px;background:var(--bar);border-bottom:1px solid var(--line);padding:10px 14px;flex-wrap:wrap}
+.lights{display:flex;gap:7px;margin-right:6px}.lights i{width:11px;height:11px;border-radius:50%;background:#6a645b}
+.pill{border:1px solid transparent;border-radius:10px;padding:4px 12px;background:var(--soft);font-size:13px;white-space:nowrap}
+.pill.on{border-color:var(--accent)}.end{margin-left:auto;color:var(--dim);font-size:13px}
+.body{padding:28px 20px;min-height:300px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+.card{width:100%;max-width:520px;background:var(--bar);border:1px solid var(--line);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.card h3{margin:0;font-size:16px}label{font-size:13px;color:var(--dim)}
+.field{background:var(--page);border:1px solid var(--line);border-radius:8px;padding:9px 12px;font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+.field.focus{border-color:var(--accent)}
+.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:12px;color:var(--dim);font-family:var(--mono)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.btn{background:var(--accent);color:#1c2430;border-radius:8px;padding:7px 14px;font-weight:600;font-size:13px}
+kbd{font:12px var(--mono);border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--dim)}
+.who{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;width:100%;max-width:640px}
+.pick{background:var(--bar);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:6px}
+.pick.on{border-color:var(--accent)}.pick b{font-size:16px}.pick span{color:var(--dim);font-size:13px}.pick kbd{align-self:flex-start}
+.team{display:flex;gap:8px;padding:12px 20px 0;flex-wrap:wrap}
+.ag{border-radius:10px;padding:7px 14px;border:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
+.ag.on{background:var(--soft);border-color:var(--accent)}.ag b{font-size:13px}.ag small{font-size:12px}
+.w{color:var(--wait)}.t{color:var(--work)}.l{color:var(--dim)}
+.note{margin:12px 20px 0;border:1px solid var(--wait);border-radius:10px;padding:9px 14px;font-size:13px}
+.term{margin:12px 20px 0;background:var(--win);font:13px/1.7 var(--mono);padding:6px 2px;overflow-x:auto;white-space:pre}
+.term .s{color:var(--accent)}.term .d{color:var(--dim)}
+.foot{display:flex;gap:14px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:16px;padding:10px 20px;font-size:13px;color:var(--dim)}
+.foot b{color:var(--fg);font-weight:600}
+ul{margin:0;padding-left:18px;color:var(--dim)}li{margin:2px 0}
+</style>
+<main>
+<header><h1>De cero a un equipo, sin tener que adivinar</h1><p>Propuesta para revisar. Todavía no está construida. El interior de la terminal es lo que escribe el agente; galgo solo pone lo de alrededor.</p></header>
+
+<section>
+<h2>1. Crear el proyecto: eliges dónde va a trabajar</h2>
+<p>Hoy el proyecto nace en tu carpeta personal sin avisar. Aquí la carpeta se ve y se cambia escribiendo.</p>
+<div class="win"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="end">+ Proyecto</span></div>
+<div class="body"><div class="card">
+<h3>Nuevo proyecto</h3>
+<label>Nombre</label><div class="field">prueba</div>
+<label>Carpeta donde trabajarán los agentes</label><div class="field focus">~/Development/nexo▏</div>
+<div class="chips"><span class="chip">~/Development/nexo</span><span class="chip">~/Development/inventia</span><span class="chip">~/Development/plataforma-sii</span></div>
+<div class="row"><span class="l" style="font-size:12px">Tab completa la ruta</span><span class="btn">Crear · Enter</span></div>
+</div></div></div>
+</section>
+
+<section>
+<h2>2. Proyecto vacío: te pregunta quién va a trabajar</h2>
+<p>En vez de una terminal en blanco, tres opciones grandes. Con el número o con un clic.</p>
+<div class="win"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="pill on">○ prueba</span><span class="end">+ Proyecto</span></div>
+<div class="body"><b>¿Quién va a trabajar en «prueba»?</b>
+<div class="who">
+<div class="pick on"><kbd>1</kbd><b>Claude</b><span>Puede repartir trabajo a los demás y proponer más agentes.</span></div>
+<div class="pick"><kbd>2</kbd><b>PI</b><span>Recibe tareas y responde.</span></div>
+<div class="pick"><kbd>3</kbd><b>Terminal</b><span>Solo una terminal.</span></div>
+</div>
+<span class="l" style="font-size:13px">~/Development/nexo</span></div></div>
+</section>
+
+<section>
+<h2>3. Trabajando: se ve quién hace qué y quién espera a quién</h2>
+<p>Cada agente dice su estado con palabras. Si uno te pregunta algo, lo dice arriba de la terminal. Abajo queda a la vista el encargo entre agentes.</p>
+<div class="win"><div class="bar"><span class="lights"><i></i><i></i><i></i></span><span class="pill on">● prueba</span><span class="pill">○ inventia</span><span class="end">+ Proyecto</span></div>
+<div class="team">
+<div class="ag on"><b>claude</b><small class="w">● te pregunta</small></div>
+<div class="ag"><b>pi</b><small class="t">◉ trabajando</small></div>
+<div class="ag"><b>revisor</b><small class="l">○ libre</small></div>
+<div class="ag"><b class="l">+ Agregar</b><small class="l">⌘⇧A</small></div>
+</div>
+<div class="note"><span class="w">claude te está preguntando algo.</span> Responde aquí abajo con <kbd>↑</kbd> <kbd>↓</kbd> y <kbd>Enter</kbd>.</div>
+<div class="term"><b>¿Prefieres que actualice también las pruebas?</b>
+
+<span class="s">❯ 1. Sí, junto con el cambio</span>
+  2. No, solo el código
+
+<span class="d">Enter para elegir · Esc para cancelar</span></div>
+<div class="foot"><span><b>claude → pi</b>: «revisa suma.py» · pi está en ello</span><span>Cuando termine, claude recibe la respuesta solo</span></div>
+</div>
+</section>
+
+<section>
+<h2>Qué cambia respecto de hoy</h2>
+<ul>
+<li>La carpeta del proyecto se elige a la vista, y avisa si es tu carpeta personal.</li>
+<li>Un proyecto nuevo ofrece agentes en vez de dejarte en blanco.</li>
+<li>El estado de cada agente se lee sin pasar el puntero.</li>
+<li>Se ve el encargo en curso entre agentes.</li>
+<li>La pestaña dice el agente que corre y no «shell».</li>
+</ul>
+</section>
+</main>
