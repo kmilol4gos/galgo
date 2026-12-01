@@ -233,6 +233,8 @@ pub enum Request {
     /// Lo siguiente que recibe el panel que lo pide (solo PI, cuando está libre): su tarea o sus resultados. El daemon
     /// no escribe nada en su terminal: la extensión lo envía con su propia API.
     Recoger,
+    /// Lo que un agente de pull debe leer aunque esté ocupado (preguntas, respuestas, mensajes): entra en su turno en curso.
+    RecogerUrgentes,
     /// Retoma la sesión de Claude de un panel (tras un reinicio). Solo la persona (GUI); con `nueva`, abre una nueva con
     /// los mismos argumentos. Escribe la orden en la shell solo si la terminal está libre.
     Retomar { pane: String, nueva: bool },

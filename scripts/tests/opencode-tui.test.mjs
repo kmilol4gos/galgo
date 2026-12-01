@@ -11,7 +11,7 @@ const aqui = dirname(fileURLToPath(import.meta.url));
 const plugin = resolve(aqui, "../../crates/galgo-proto/src/opencode-tui.js");
 
 /** Un `galgo` falso: anota cada aviso en `log`; responde `pull` con `respuesta` y `retirar` con `retirar` (JSON). */
-function galgoFalso(dir, respuesta = "", retirar = "[]") {
+function galgoFalso(dir, respuesta = "", retirar = "[]", urgente = "") {
   const log = join(dir, "log.txt");
   const exe = join(dir, "galgo");
   writeFileSync(exe, `#!/usr/bin/env node
@@ -21,6 +21,7 @@ let s = ""; process.stdin.on("data", (c) => (s += c)); process.stdin.on("end", (
   fs.appendFileSync(${JSON.stringify(log)}, s + "\\n");
   if (p.type === "pull" && ${JSON.stringify(respuesta)}) process.stdout.write(${JSON.stringify(respuesta)});
   if (p.type === "retirar") process.stdout.write(${JSON.stringify(retirar)});
+  if (p.type === "steer" && ${JSON.stringify(urgente)}) process.stdout.write(${JSON.stringify(urgente)});
 });`);
   chmodSync(exe, 0o755);
   return { exe, log };
@@ -232,4 +233,23 @@ test("el fin de la ejecución lleva el último texto del agente como resultado (
   assert.equal(fines[0].summary, "Creé nota.txt con hola.");
   assert.equal(fines[1].summary, "", "un turno sin texto no reutiliza el anterior");
   t.apagar();
+});
+
+test("ocupada, lo urgente entra con steer; con un permiso abierto, no", async () => {
+  const g = galgoFalso(dir(), "", "[]", "[galgo · pregunta de planner] ¿estimación?");
+  const plug = await cargar(g);
+  const t = apiFalsa({ estado: "running" });
+  plug.setup(t.api);
+  await esperar(3400);
+  assert.deepEqual(t.prompts, [{ sessionID: "galgo-1", text: "[galgo · pregunta de planner] ¿estimación?", delivery: "steer" }]);
+  t.apagar();
+
+  const g2 = galgoFalso(dir(), "", "[]", "pregunta");
+  const p2 = await cargar(g2);
+  const t2 = apiFalsa({ estado: "running" });
+  p2.setup(t2.api);
+  t2.emitir("permission.asked", { id: "p1", sessionID: "s1" });
+  await esperar(3400);
+  assert.equal(t2.prompts.length, 0, "con permiso abierto no se entra en el turno");
+  t2.apagar();
 });

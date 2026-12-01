@@ -59,9 +59,10 @@ impl State {
                     format!("la pregunta #{id} a {} sigue sin entregar desde hace {} min. Reinténtala o cancélala: galgo_plazo (pregunta, {id}, reintentar|cancelar)", destino.name, entrega / 60)
                 })
             } else {
+                // Recogida y sin respuesta: el plazo corto (3 min). Una pregunta a un agente ocupado no puede esperar 15 min.
                 let senal_del_agente = self.senal.get(&p.to).copied().unwrap_or(0);
-                (ahora.saturating_sub(p.creada_unix.max(senal_del_agente)) >= senal).then(|| {
-                    format!("la pregunta #{id} a {} no tiene respuesta desde hace {} min. Reinténtala o cancélala: galgo_plazo (pregunta, {id}, reintentar|cancelar)", destino.name, senal / 60)
+                (ahora.saturating_sub(p.creada_unix.max(senal_del_agente)) >= entrega).then(|| {
+                    format!("la pregunta #{id} a {} no tiene respuesta desde hace {} min. Reinténtala o cancélala: galgo_plazo (pregunta, {id}, reintentar|cancelar)", destino.name, entrega / 60)
                 })
             };
             if let Some(texto) = texto {

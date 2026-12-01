@@ -44,7 +44,7 @@ export default function (pi: ExtensionAPI) {
 
   // Pide al daemon lo siguiente para este panel (su tarea o los resultados). Devuelve el texto, o "" si no hay nada.
   // El daemon no escribe en ninguna terminal: el texto solo sale por la API de PI (ver `pullIfFree`).
-  const pull = () => new Promise<string>((resolve) => {
+  const pull = (type = "pull") => new Promise<string>((resolve) => {
     try {
       const child = spawn(executable, ["hook", "pi"], { stdio: ["pipe", "pipe", "ignore"] });
       let out = "";
@@ -55,7 +55,7 @@ export default function (pi: ExtensionAPI) {
       child.on("error", () => finish(""));
       child.on("close", () => finish(out.trim()));
       child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify({ type: "pull" }));
+      child.stdin.end(JSON.stringify({ type }));
     } catch { resolve(""); }
   });
 
@@ -65,7 +65,19 @@ export default function (pi: ExtensionAPI) {
   const pullIfFree = async (ctx: any) => {
     if (!enabled || pulling || dialogo) return;
     try {
-      if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText().trim() !== "") return;
+      if (!ctx.isIdle()) {
+        // Ocupada: lo urgente (preguntas, respuestas, mensajes) entra en su turno en curso, con steer. No con un diálogo
+        // abierto, y sin tocar el editor.
+        if (!dialogo && !pulling) {
+          pulling = true;
+          try {
+            const urgente = await pull("steer");
+            if (urgente) pi.sendUserMessage(urgente, { deliverAs: "steer" });
+          } catch { /* steer no disponible: queda para cuando esté libre */ } finally { pulling = false; }
+        }
+        return;
+      }
+      if (ctx.hasPendingMessages() || ctx.ui.getEditorText().trim() !== "") return;
     } catch { return; }
     pulling = true;
     try {

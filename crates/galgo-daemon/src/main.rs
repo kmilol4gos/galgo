@@ -838,6 +838,35 @@ impl State {
         }
     }
 
+    /// Preguntas, respuestas y mensajes para un agente de pull, aunque esté ocupado: se dan con `steer` (entran en su turno
+    /// en curso). Las tareas y los resultados no: esperan a que el agente esté libre (`siguiente_para_pi`).
+    fn urgentes_para_pull(&mut self, id: u32) -> Option<String> {
+        let p = self.panes.get(&id)?;
+        if !p.pull_agent() || !p.hooked || p.ghost || p.exited {
+            return None;
+        }
+        let idxs: Vec<usize> = p
+            .inbox
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !m.acked && !m.claimed && matches!(m.kind, "pregunta" | "respuesta" | "mensaje"))
+            .map(|(i, _)| i)
+            .collect();
+        if idxs.is_empty() {
+            return None;
+        }
+        let lineas: Vec<String> = idxs.iter().map(|&i| {
+            let m = &p.inbox[i];
+            linea_de_agente(&m.from_name, verb(m.kind), m.kind, &m.summary)
+        }).collect();
+        let p = self.panes.get_mut(&id)?;
+        for i in idxs {
+            p.inbox[i].acked = true;
+        }
+        self.touch();
+        Some(lineas.join("\n\n"))
+    }
+
     fn siguiente_para_pi(&mut self, id: u32) -> Option<String> {
         let p = self.panes.get(&id)?;
         if !p.pull_agent() || !p.hooked || p.ghost || p.exited || !matches!(p.status, Status::Idle | Status::Done | Status::Failed) {
@@ -3046,6 +3075,12 @@ impl Daemon {
                 };
                 self.notify.notify_waiters();
                 Ok(json!({ "id": id, "sesion": sesion }))
+            }
+            Request::RecogerUrgentes => {
+                let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo recoge sus mensajes: esta llamada no viene de ninguno"))?;
+                let texto = self.state.lock().unwrap().urgentes_para_pull(id);
+                self.notify.notify_waiters();
+                Ok(json!({ "texto": texto }))
             }
             Request::Recoger => {
                 let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo recoge sus mensajes: esta llamada no viene de ninguno"))?;
@@ -6777,5 +6812,31 @@ mod opencode_estado_tests {
     fn las_instrucciones_piden_cerrar_ya_si_falta_una_herramienta() {
         let i = galgo_proto::orquestacion::instrucciones("oc", "worker");
         assert!(i.contains("ok=false") && i.contains("no busques rodeos") && i.contains("credenciales"), "{i}");
+    }
+}
+
+#[cfg(test)]
+mod urgentes_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Un agente de pull ocupado recibe sus preguntas y respuestas (steer), pero no sus tareas: esas esperan a que esté libre.
+    #[test]
+    fn una_pregunta_entra_aunque_el_agente_este_ocupado_y_la_tarea_no() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc = vivo(&mut st, 1, "oc", true, Status::Working);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _pl = vivo(&mut st, 2, "planner", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "tarea".into(), context: None })).unwrap();
+        r.block_on(d.handle(Some(2), Request::Comunicar { to: "oc".into(), kind: "pregunta".into(), texto: "¿estimación?".into(), responde_a: None })).unwrap();
+        let texto = d.state.lock().unwrap().urgentes_para_pull(1).expect("la pregunta entra");
+        assert!(texto.contains("¿estimación?") && !texto.contains("tarea"), "{texto}");
+        assert!(d.state.lock().unwrap().urgentes_para_pull(1).is_none(), "una vez");
+        assert_eq!(d.state.lock().unwrap().tasks[0].status, TaskStatus::Pendiente, "la tarea sigue esperando");
     }
 }

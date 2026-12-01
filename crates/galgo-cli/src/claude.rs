@@ -176,6 +176,14 @@ pub fn run_hook(agent: Agent) -> i32 {
     if matches!(agent, Agent::Pi | Agent::OpenCode) && payload.get("type").and_then(Value::as_str) == Some("pull") {
         return pull_pi();
     }
+    // Lo urgente para un agente de pull ocupado (preguntas, respuestas, mensajes): se da con `steer`, entra en su turno.
+    if matches!(agent, Agent::Pi | Agent::OpenCode) && payload.get("type").and_then(Value::as_str) == Some("steer") {
+        let Ok(resp) = galgo_proto::client::request(&galgo_proto::Request::RecogerUrgentes) else { return 0 };
+        if let Some(texto) = resp.data.get("texto").and_then(Value::as_str) {
+            print!("{texto}");
+        }
+        return 0;
+    }
     // Lo que OpenCode informa de sí mismo (MCP sin sesión, vista) y los encargos que debe retirar de su cola.
     if matches!(agent, Agent::OpenCode) {
         match payload.get("type").and_then(Value::as_str) {

@@ -187,7 +187,21 @@ export default {
         if (abiertos.size > 0) return;
         const sesion = await sesionDestino();
         if (!sesion) return;
-        if (api.data.session.status(sesion) === "running") return;
+        if (api.data.session.status(sesion) === "running") {
+          // Ocupada: lo urgente (preguntas, respuestas, mensajes) entra en su turno en curso, con `steer`. No se hace con un
+          // permiso abierto (la persona decide antes), y no toca el borrador: steer va por la API, no por el editor.
+          if (abiertos.size === 0) {
+            const urgente = await hook({ type: "steer" }, 2000);
+            if (urgente) {
+              try {
+                await api.client.session.prompt({ sessionID: sesion, text: urgente, delivery: "steer" });
+              } catch (e) {
+                enviar({ type: "delivery_failed", error: String(e?.message ?? e).slice(0, 600) });
+              }
+            }
+          }
+          return;
+        }
         const texto = await hook({ type: "pull" }, 2000);
         if (texto) {
           try {
