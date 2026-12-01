@@ -216,3 +216,20 @@ test("sin GALGO_PANE no escucha nada", async () => {
   modulo.default.setup(t.api);
   assert.equal(t.escuchas(), 0, "sin panel no escucha nada");
 });
+
+test("el fin de la ejecución lleva el último texto del agente como resultado (nunca uno inventado)", async () => {
+  const galgo = galgoFalso(dir());
+  const plug = await cargar(galgo);
+  const t = apiFalsa();
+  plug.setup(t.api);
+  t.emitir("session.execution.started", { sessionID: "s1" });
+  t.emitir("session.text.ended", { sessionID: "s1", text: "Creé nota.txt con hola." });
+  t.emitir("session.execution.succeeded", { sessionID: "s1" });
+  t.emitir("session.execution.started", { sessionID: "s1" });
+  t.emitir("session.execution.succeeded", { sessionID: "s1" });
+  await esperar(2000);
+  const fines = leer(galgo.log).filter((p) => p.type === "execution_succeeded");
+  assert.equal(fines[0].summary, "Creé nota.txt con hola.");
+  assert.equal(fines[1].summary, "", "un turno sin texto no reutiliza el anterior");
+  t.apagar();
+});

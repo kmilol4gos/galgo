@@ -2801,8 +2801,12 @@ impl Daemon {
                             st.preguntas.values().any(|q| q.from == id && q.respuesta.is_none()) || p.inbox.iter().any(|m| !m.acked && m.kind == "respuesta")
                         };
                         if !en_espera_pull {
-                            let ok = event == HookEvent::TurnEnded;
-                            let texto = texto_hook.clone().unwrap_or_else(|| if ok { "terminó su turno".into() } else { "terminó con un error".into() });
+                            // Un cierre automático solo es un resultado si el agente dejó texto (su último mensaje). Sin texto, es un
+                            // fallo con el motivo: nunca un resultado inventado.
+                            let ok = event == HookEvent::TurnEnded && texto_hook.is_some();
+                            let texto = texto_hook.clone().unwrap_or_else(|| {
+                                if event == HookEvent::TurnEnded { "el turno terminó sin cerrar la tarea y sin dejar un resultado escrito".into() } else { "terminó con un error".into() }
+                            });
                             cierres_pi = st.cerrar_tareas_pi(id, &texto, ok);
                             if !cierres_pi.is_empty() {
                                 reported = true;
@@ -3181,6 +3185,11 @@ impl Daemon {
             }
             Request::TaskDone { id, summary, ok } => {
                 check_texto_de_tarea("el resumen", &summary, MAX_TASK_TEXT)?;
+                // Un marcador no es un resultado: se pide el real, o ok=false con el motivo.
+                let marcador = summary.trim().trim_matches(['[', ']', '<', '>', '(', ')', '.', '…']).to_lowercase();
+                if marcador.is_empty() || ["placeholder", "tbd", "todo", "xxx", "n/a", "na", "none", "lorem ipsum", "pendiente"].contains(&marcador.as_str()) {
+                    bail!("el resumen «{}» es un marcador, no un resultado: escribe lo que se hizo, o ok=false con el motivo", summary.trim());
+                }
                 // Solo el destinatario de la tarea la cierra. El remitente sale de su panel, nunca de los argumentos.
                 let (cwd, from_id) = {
                     let st = self.state.lock().unwrap();
@@ -6528,7 +6537,7 @@ mod opencode_entrega_tests {
         r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "escribe el informe".into(), context: None })).unwrap();
         let _ = d.state.lock().unwrap().siguiente_para_pi(1).expect("la tarea");
         r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source.clone() })).unwrap();
-        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: Some("hecho".into()), source })).unwrap();
         let st = d.state.lock().unwrap();
         assert!(st.panes[&1].es_opencode, "el plugin se identifica como OpenCode");
         assert_eq!(st.tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::Lista, "el fin del turno cierra la tarea");
@@ -6552,7 +6561,7 @@ mod opencode_entrega_tests {
         let source = || Some(galgo_proto::HookSource { agent: "opencode".into(), session_id: None, transcript: None });
         r.block_on(d.handle(Some(1), Request::Comunicar { to: "jefe".into(), kind: "pregunta".into(), texto: "¿qué palabra?".into(), responde_a: None })).unwrap();
         r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source() })).unwrap();
-        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source: source() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: Some("hecho".into()), source: source() })).unwrap();
         assert_eq!(d.state.lock().unwrap().tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::EnCurso, "con una pregunta sin respuesta, la tarea sigue abierta");
         // Llega la respuesta: el panel libre la recoge (pull), y su siguiente turno, ya con ella, cierra la tarea.
         r.block_on(d.handle(Some(2), Request::Comunicar { to: "".into(), kind: "respuesta".into(), texto: "hola".into(), responde_a: Some(1) })).unwrap();
@@ -6560,7 +6569,7 @@ mod opencode_entrega_tests {
         let entregada = d.state.lock().unwrap().siguiente_para_pi(1).expect("la respuesta llega por la pull");
         assert!(entregada.contains("hola"), "{entregada}");
         r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::Working, summary: None, source: source() })).unwrap();
-        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source: source() })).unwrap();
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: Some("hecho".into()), source: source() })).unwrap();
         assert_eq!(d.state.lock().unwrap().tasks.iter().find(|t| t.to == 1).unwrap().status, TaskStatus::Lista, "contestada la pregunta, el turno cierra la tarea");
     }
 
@@ -6645,6 +6654,47 @@ mod datos_de_agente_tests {
         assert!(check_texto_de_tarea("el mensaje", "pagоr (cirílica o)", 100).is_err(), "latino mezclado con cirílico");
         assert!(check_texto_de_tarea("el mensaje", "revisa nota.txt, por favor", 100).is_ok());
         assert!(check_texto_de_tarea("el mensaje", "añade ñandú y café", 100).is_ok(), "acentos latinos sí");
+    }
+}
+
+#[cfg(test)]
+mod cierre_real_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    /// Un turno que termina sin cerrar la tarea y sin texto del agente no es un resultado: se cierra como fallo.
+    #[test]
+    fn un_turno_sin_texto_no_cierra_como_exito() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _oc = vivo(&mut st, 1, "oc", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().es_opencode = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "x".into(), context: None })).unwrap();
+        let _ = d.state.lock().unwrap().siguiente_para_pi(1).unwrap();
+        let source = Some(galgo_proto::HookSource { agent: "opencode".into(), session_id: None, transcript: None });
+        r.block_on(d.handle(Some(1), Request::Hook { pane: "1".into(), event: HookEvent::TurnEnded, summary: None, source })).unwrap();
+        let st = d.state.lock().unwrap();
+        assert_eq!(st.tasks[0].status, TaskStatus::Fallida, "sin resultado, fallo");
+        assert!(st.tasks[0].summary.as_deref().unwrap().contains("sin dejar un resultado"));
+    }
+
+    /// Un marcador («placeholder») no es un resultado: galgo lo rechaza al cerrar.
+    #[test]
+    fn un_marcador_como_resumen_se_rechaza() {
+        for m in ["placeholder", "TBD", "[placeholder]", "todo", "..."] {
+            let r = rt();
+            let mut st = State { epoch: 0, ..State::default() };
+            let _w = vivo(&mut st, 1, "w", true, Status::Working);
+            st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+            let d = daemon_con(st);
+            let e = r.block_on(d.handle(Some(1), Request::TaskDone { id: 1, summary: m.into(), ok: true }));
+            assert!(e.is_err(), "{m} no es un resultado");
+        }
     }
 }
 

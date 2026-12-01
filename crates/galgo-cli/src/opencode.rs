@@ -33,7 +33,8 @@ pub fn map_event(value: &Value) -> Option<(HookEvent, Option<String>)> {
         "ready" => Some((HookEvent::Idle, None)),
         "execution_started" => Some((HookEvent::Working, None)),
         // Fin de la ejecución de la sesión: cierra la tarea que recibió en este turno, como PI.
-        "execution_succeeded" => Some((HookEvent::TurnEnded, None)),
+        // Con el último texto del agente (su resultado), si el plugin lo tiene.
+        "execution_succeeded" => Some((HookEvent::TurnEnded, texto(value, "summary"))),
         "execution_failed" => Some((HookEvent::Failed, Some(texto(value, "error").unwrap_or_else(|| "se detuvo con un error".into())))),
         "execution_interrupted" => Some((HookEvent::Failed, Some("se interrumpió".into()))),
         "permission_asked" => Some((HookEvent::Blocked, Some("necesita tu permiso".into()))),

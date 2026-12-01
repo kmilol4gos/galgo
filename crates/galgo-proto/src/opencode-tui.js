@@ -50,6 +50,8 @@ export default {
     // Los avisos salen en orden, uno detrás de otro.
     let cola = Promise.resolve();
     const enviar = (payload) => { cola = cola.then(() => hook(payload)); };
+    // Último texto de cada sesión raíz en su turno: es el resultado que se da si el agente no cierra su tarea.
+    const ultimoTexto = new Map();
 
     // La sesión raíz de una sesión (las hijas, de subagentes, cuentan para la raíz).
     const raiz = (id) => {
@@ -122,10 +124,15 @@ export default {
       if (data == null) return;
       switch (event.type) {
         case "session.execution.started":
-          if (!esHija(data.sessionID)) enviar({ type: "execution_started" });
+          if (!esHija(data.sessionID)) { ultimoTexto.delete(data.sessionID); enviar({ type: "execution_started" }); }
+          break;
+        case "session.text.ended":
+          if (!esHija(data.sessionID) && typeof data.text === "string") ultimoTexto.set(data.sessionID, data.text);
           break;
         case "session.execution.succeeded":
-          if (!esHija(data.sessionID)) enviar({ type: "execution_succeeded" });
+          if (!esHija(data.sessionID)) {
+            enviar({ type: "execution_succeeded", summary: ultimoTexto.get(data.sessionID) ?? "" });
+          }
           break;
         case "session.execution.failed":
           if (!esHija(data.sessionID)) enviar({ type: "execution_failed", error: String(data.error?.message ?? data.error ?? "") });
