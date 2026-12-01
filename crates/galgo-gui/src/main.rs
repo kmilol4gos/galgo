@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use theme::{BG, MUTED, SIDEBAR, TEXT};
 
+use std::path::Path;
+
 mod attention;
 mod cajas;
 mod chrome;
@@ -15,6 +17,8 @@ mod fonts;
 mod layout;
 mod palette;
 mod proyecto;
+mod proyecto_nuevo;
+mod nuevo_proyecto_ui;
 mod propuestas_ui;
 mod retomar_ui;
 mod quien;
@@ -276,7 +280,7 @@ struct App {
     /// Panel enfocado antes del actual (Ctrl+Tab vuelve a él).
     panel_anterior: Option<u32>,
     /// Nombre de un proyecto nuevo que se escribe en la barra (Enter crea, Esc cancela). `None` si no se escribe.
-    nombre_proyecto: Option<String>,
+    nuevo_proyecto: Option<proyecto_nuevo::Borrador>,
     /// Menú abierto (y su elección con el teclado).
     menu: Option<(Menu, usize)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
@@ -488,6 +492,14 @@ enum Message {
     AbrirNuevoProyecto,
     CancelarNombreProyecto,
     CrearProyecto,
+    /// Tab en el diálogo de proyecto nuevo: completa la carpeta, o pasa del nombre a la carpeta.
+    NuevoProyectoTab,
+    /// Shift+Tab: vuelve del campo de carpeta al nombre.
+    NuevoProyectoAtras,
+    /// Clic en un campo del diálogo (`true`: carpeta).
+    NuevoProyectoFoco(bool),
+    /// Clic en una carpeta reciente: la pone en el campo de carpeta.
+    NuevoProyectoCarpeta(String),
     /// Teclado de proyecto: saltar a quien espera (rota), volver al panel anterior, o cambiar de proyecto.
     SaltarAEspera,
     PanelAnterior,
@@ -822,7 +834,7 @@ fn tamano_nuevo(app: &App, proyecto_key: Option<&str>) -> (u16, u16) {
 fn context_request(app: &App, agent: launch::Agent) -> galgo_proto::Request {
     let (workspace, cwd) = focus_context(app);
     let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
-    let cwd = cwd.unwrap_or_else(home_dir);
+    let cwd = carpeta_nueva(app, &workspace, cwd);
     let name = launch::free_name(agent.label(), &names(app));
     let model = app.launch_model.get(agent.label()).map(String::as_str).filter(|m| *m != launch::DEFAULT_MODEL);
     launch::spawn_request(&name, agent.command_with(&login_shell(), model), &cwd, workspace, rows, cols)
@@ -1295,7 +1307,14 @@ fn lanzar(app: &mut App, path: String, req: Request, tamano: (u16, u16)) -> Task
 
 /// Carpeta en la que nace una terminal nueva: la del panel enfocado (vivo, con `cd`), o `~`.
 fn cwd_nuevo(app: &App) -> String {
-    focus_context(app).1.unwrap_or_else(home_dir)
+    let (workspace, cwd) = focus_context(app);
+    carpeta_nueva(app, &workspace, cwd)
+}
+
+/// Carpeta de un panel nuevo: la del proyecto al que va (todos sus agentes y terminales nacen ahí); sin proyecto, la del
+/// panel enfocado; y sin nada, el directorio de inicio.
+fn carpeta_nueva(app: &App, workspace: &Option<String>, cwd_enfocado: Option<String>) -> String {
+    workspace.as_deref().and_then(|k| app.explicit.get(k).cloned()).or(cwd_enfocado).unwrap_or_else(home_dir)
 }
 
 /// Paneles visibles sin el foco que no tienen una petición en vuelo. Todos a la vez: cada snapshot cuesta una fracción
@@ -2629,7 +2648,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let area = pane_rect(app, focus).unwrap_or_else(|| terminal_area_for(app));
             let (rows, cols) = grid_in(layout::halves(area, vertical).1);
             let name = launch::free_name("shell", &names(app));
-            let req = launch::shell_request(&name, &login_shell(), &cwd.unwrap_or_else(home_dir), workspace, rows, cols);
+            let req = launch::shell_request(&name, &login_shell(), &carpeta_nueva(app, &workspace, cwd), workspace, rows, cols);
             app.pending_split.insert(name.clone(), (focus, vertical));
             spawn_task_sized(app, req, (rows, cols))
         }
@@ -2656,7 +2675,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let (workspace, cwd) = focus_context(app);
             let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
             let name = launch::free_name("shell", &names(app));
-            let cwd = cwd.unwrap_or_else(home_dir);
+            let cwd = carpeta_nueva(app, &workspace, cwd);
             let req = launch::shell_request(&name, &login_shell(), &cwd, workspace, rows, cols);
             spawn_task(app, req)
         }
@@ -3224,12 +3243,45 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             spawn_task(app, req)
         }
         Message::OpenNewNamedWorkspace | Message::AbrirNuevoProyecto => {
-            // Crear pide solo el nombre, escrito en la barra. La carpeta será la del panel enfocado.
-            app.nombre_proyecto = Some(String::new());
+            // Nombre y carpeta. La carpeta se prellena con la de la terminal enfocada; se puede cambiar por teclado.
+            // Se prellena con la carpeta de la terminal enfocada (no la del proyecto activo): es la que el usuario ve.
+            let carpeta = proyecto_nuevo::mostrar(Path::new(&focus_context(app).1.unwrap_or_else(home_dir)), Path::new(&home_dir()));
+            app.nuevo_proyecto = Some(proyecto_nuevo::Borrador::nuevo(carpeta));
             Task::none()
         }
         Message::CancelarNombreProyecto => {
-            app.nombre_proyecto = None;
+            app.nuevo_proyecto = None;
+            Task::none()
+        }
+        Message::NuevoProyectoTab => {
+            if let Some(b) = app.nuevo_proyecto.as_mut() {
+                if b.en_carpeta {
+                    b.carpeta = proyecto_nuevo::completar(&b.carpeta, Path::new(&home_dir()));
+                    b.error = None;
+                } else {
+                    b.en_carpeta = true;
+                }
+            }
+            Task::none()
+        }
+        Message::NuevoProyectoAtras => {
+            if let Some(b) = app.nuevo_proyecto.as_mut() {
+                b.en_carpeta = false;
+            }
+            Task::none()
+        }
+        Message::NuevoProyectoFoco(carpeta) => {
+            if let Some(b) = app.nuevo_proyecto.as_mut() {
+                b.en_carpeta = carpeta;
+            }
+            Task::none()
+        }
+        Message::NuevoProyectoCarpeta(ruta) => {
+            if let Some(b) = app.nuevo_proyecto.as_mut() {
+                b.carpeta = ruta;
+                b.en_carpeta = true;
+                b.error = None;
+            }
             Task::none()
         }
         Message::AbrirMenu(m) => {
@@ -3294,14 +3346,26 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             lanzar(app, cwd, req, (rows, cols))
         }
         Message::CrearProyecto => {
-            let Some(texto) = app.nombre_proyecto.clone() else { return Task::none() };
-            let limpio: String = texto.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+            let Some(mut b) = app.nuevo_proyecto.clone() else { return Task::none() };
+            let limpio: String = b.nombre.trim().chars().filter(|c| !c.is_control()).take(40).collect();
             if limpio.is_empty() {
-                // Un nombre vacío no crea nada: el campo sigue abierto.
+                // Un nombre vacío no crea nada: el foco vuelve al nombre y el campo sigue abierto.
+                b.error = Some("escribe un nombre para el proyecto".into());
+                b.en_carpeta = false;
+                app.nuevo_proyecto = Some(b);
                 return Task::none();
             }
-            app.nombre_proyecto = None;
-            let cwd = cwd_nuevo(app);
+            let cwd = match proyecto_nuevo::validar(&b.carpeta, Path::new(&home_dir())) {
+                Ok(ruta) => ruta.display().to_string(),
+                Err(e) => {
+                    // Una carpeta que no existe es un error en su campo, no un proyecto a medias.
+                    b.error = Some(e);
+                    b.en_carpeta = true;
+                    app.nuevo_proyecto = Some(b);
+                    return Task::none();
+                }
+            };
+            app.nuevo_proyecto = None;
             let taken: Vec<&str> = app.explicit.keys().map(String::as_str).chain(app.layouts.by_key.keys().map(String::as_str)).collect();
             let key = launch::free_name(&limpio, &taken);
             app.explicit.insert(key.clone(), cwd.clone());
@@ -3769,20 +3833,23 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 };
             }
             // Nombre de un proyecto nuevo (en la barra): escribe, Enter crea, Esc cancela; nada llega al terminal.
-            if app.nombre_proyecto.is_some() {
+            if app.nuevo_proyecto.is_some() {
+                let shift = modifiers.shift();
                 return match &key {
                     Key::Named(Named::Enter) => update(app, Message::CrearProyecto),
                     Key::Named(Named::Escape) => update(app, Message::CancelarNombreProyecto),
+                    Key::Named(Named::Tab) if shift => update(app, Message::NuevoProyectoAtras),
+                    Key::Named(Named::Tab) => update(app, Message::NuevoProyectoTab),
                     Key::Named(Named::Backspace) => {
-                        if let Some(n) = app.nombre_proyecto.as_mut() {
-                            n.pop();
+                        if let Some(b) = app.nuevo_proyecto.as_mut() {
+                            b.borrar();
                         }
                         Task::none()
                     }
                     _ => {
                         if !modifiers.command() {
-                            if let (Some(t), Some(n)) = (text.as_deref().filter(|t| !t.chars().any(char::is_control)), app.nombre_proyecto.as_mut()) {
-                                n.push_str(t);
+                            if let (Some(t), Some(b)) = (text.as_deref().filter(|t| !t.chars().any(char::is_control)), app.nuevo_proyecto.as_mut()) {
+                                b.escribir(t);
                             }
                         }
                         Task::none()
@@ -4387,9 +4454,9 @@ fn view(app: &App) -> Element<'_, Message> {
     if let Some(key) = app.cerrar_proyecto.as_deref() {
         return chrome::floating(base, chrome::cerrar_proyecto_panel(app, key), 420.0, Message::CancelCloseWorkspace);
     }
-    if let Some(nombre) = app.nombre_proyecto.as_deref() {
-        let panel = chrome::campo_dialogo("Nuevo proyecto", "Nombre del proyecto", nombre, "Enter crea");
-        return chrome::floating(base, panel, 380.0, Message::CancelarNombreProyecto);
+    if let Some(borrador) = app.nuevo_proyecto.as_ref() {
+        let panel = nuevo_proyecto_ui::panel(app, borrador);
+        return chrome::floating(base, panel, 540.0, Message::CancelarNombreProyecto);
     }
     if let Some((id, papel)) = app.papel_en_edicion.as_ref() {
         let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
@@ -5251,20 +5318,20 @@ mod tests {
     fn nuevo_proyecto_se_escribe_en_la_barra() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        assert_eq!(app.nombre_proyecto.as_deref(), Some(""));
+        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.nombre.as_str()), Some(""));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert!(app.explicit.is_empty() && app.nombre_proyecto.is_some(), "vacío no crea nada");
+        assert!(app.explicit.is_empty() && app.nuevo_proyecto.is_some(), "vacío no crea nada");
         for c in ["P", "l", "a", "t", "a"] {
             let _ = update(&mut app, Message::Event(key_press(Key::Character(c.into()), Some(c))));
         }
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert!(app.nombre_proyecto.is_none(), "al crear, el campo se cierra");
+        assert!(app.nuevo_proyecto.is_none(), "al crear, el campo se cierra");
         assert!(app.explicit.contains_key("Plata"), "el proyecto nace con el nombre escrito: {:?}", app.explicit);
         assert_eq!(app.proyecto_nuevo.as_deref(), Some("Plata"));
         let _ = update(&mut app, Message::AbrirNuevoProyecto);
         let _ = update(&mut app, Message::Event(key_press(Key::Character("x".into()), Some("x"))));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Escape), None)));
-        assert!(app.nombre_proyecto.is_none() && !app.explicit.contains_key("x"), "Esc cancela");
+        assert!(app.nuevo_proyecto.is_none() && !app.explicit.contains_key("x"), "Esc cancela");
     }
 
     /// Un redimensionado se envía cuando el tamaño se asienta; un tamaño igual al vigente no se envía nunca; una ráfaga
@@ -7017,3 +7084,93 @@ mod fantasma_retomable_tests {
     }
 }
 
+
+#[cfg(test)]
+mod nuevo_proyecto_flujo_tests {
+    use super::*;
+    use iced::{keyboard, Event};
+
+    fn key_press(key: Key, text: Option<&str>) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: text.map(Into::into),
+        })
+    }
+
+    /// Un directorio real para el proyecto, con un subdirectorio para completar.
+    fn casa(nombre: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("galgo-npf-{}-{nombre}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("trabajo/nexo")).unwrap();
+        d
+    }
+
+    fn escribir(app: &mut App, t: &str) {
+        let _ = update(app, Message::Event(key_press(Key::Character(t.into()), Some(t))));
+    }
+
+    /// Clic en la carpeta reciente o en el campo: el mensaje llega igual que desde el ratón.
+    #[test]
+    fn el_proyecto_nace_con_la_carpeta_escrita_y_todo_lo_suyo_nace_ahi() {
+        let home = casa("ok");
+        std::env::set_var("HOME", &home);
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| !b.en_carpeta), "el nombre tiene el foco");
+        for c in ["T", "r", "a"] {
+            escribir(&mut app, c);
+        }
+        let _ = update(&mut app, Message::NuevoProyectoFoco(true));
+        let _ = update(&mut app, Message::NuevoProyectoCarpeta(home.join("trabajo").display().to_string()));
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
+        assert!(app.nuevo_proyecto.is_none(), "con carpeta válida, el diálogo se cierra");
+        let carpeta = app.explicit.get("Tra").cloned().expect("el proyecto nace con su nombre");
+        assert_eq!(std::path::PathBuf::from(&carpeta), home.join("trabajo").canonicalize().unwrap(), "recuerda su carpeta");
+        // Un panel nuevo dentro del proyecto nace en su carpeta, no en la del panel enfocado.
+        let app_ref = &app;
+        assert_eq!(carpeta_nueva(app_ref, &Some("Tra".into()), Some("/otro".into())), carpeta);
+        assert_eq!(carpeta_nueva(app_ref, &None, Some("/otro".into())), "/otro", "sin proyecto, la del panel");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Una ruta que no existe es un error en su campo: no crea nada y el diálogo sigue abierto.
+    #[test]
+    fn una_carpeta_inexistente_es_un_error_en_su_campo() {
+        let home = casa("mal");
+        std::env::set_var("HOME", &home);
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        for c in ["X"] {
+            escribir(&mut app, c);
+        }
+        let _ = update(&mut app, Message::NuevoProyectoCarpeta("~/no-existe-jamas".into()));
+        let _ = update(&mut app, Message::CrearProyecto);
+        let b = app.nuevo_proyecto.clone().expect("sigue abierto");
+        assert!(b.error.as_deref().is_some_and(|e| e.contains("no existe la carpeta")), "{:?}", b.error);
+        assert!(b.en_carpeta, "el foco va al campo con el error");
+        assert!(app.explicit.is_empty(), "no se crea nada");
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Tab completa la carpeta y, sin carpeta que completar, pasa del nombre a la carpeta.
+    #[test]
+    fn tab_completa_la_carpeta_y_cambia_de_campo() {
+        let home = casa("tab");
+        std::env::set_var("HOME", &home);
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        let _ = update(&mut app, Message::NuevoProyectoFoco(true));
+        let _ = update(&mut app, Message::NuevoProyectoCarpeta("~/tra".into()));
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Tab), None)));
+        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.clone()).as_deref(), Some("~/trabajo/"));
+        let _ = update(&mut app, Message::NuevoProyectoAtras);
+        assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| !b.en_carpeta));
+        let _ = update(&mut app, Message::NuevoProyectoTab);
+        assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| b.en_carpeta), "Tab en el nombre pasa a la carpeta");
+        std::fs::remove_dir_all(&home).ok();
+    }
+}
