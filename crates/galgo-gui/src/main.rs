@@ -168,8 +168,8 @@ fn outbox_error() -> &'static Mutex<Option<String>> {
     ERR.get_or_init(|| Mutex::new(None))
 }
 
-/// Fusiona los `Send` consecutivos del mismo panel mientras el anterior no lleve Enter. El orden se
-/// conserva: un Enter cierra la fusión y queda como último tramo.
+/// Fusiona los `Send` consecutivos de texto del mismo panel. Un Enter nunca se fusiona: viaja solo, porque así el
+/// daemon lo reconoce como una tecla de la persona y la entrega aunque el agente tenga un diálogo abierto.
 fn coalesce(batch: Vec<Request>) -> Vec<Request> {
     let mut out: Vec<Request> = Vec::with_capacity(batch.len());
     for req in batch {
@@ -177,7 +177,7 @@ fn coalesce(batch: Vec<Request>) -> Vec<Request> {
             (
                 Some(Request::Send { pane: p0, text: t0, enter: e0 }),
                 Request::Send { pane: p1, text: t1, enter: e1 },
-            ) if !*e0 && *p0 == *p1 => {
+            ) if !*e0 && !*e1 && *p0 == *p1 => {
                 t0.push_str(t1);
                 *e0 = *e1;
                 true
@@ -4794,10 +4794,11 @@ mod tests {
             send("2", "d", false),
         ];
         let out = coalesce(batch);
-        assert_eq!(out.len(), 3);
+        assert_eq!(out.len(), 4);
         assert!(matches!(&out[0], Request::Send { pane, text, enter: false } if pane == "1" && text == "ab"));
-        assert!(matches!(&out[1], Request::Send { pane, text, enter: true } if pane == "2" && text == "c"));
-        assert!(matches!(&out[2], Request::Send { pane, text, enter: false } if pane == "2" && text == "d"));
+        assert!(matches!(&out[1], Request::Send { pane, text, enter: false } if pane == "2" && text == "c"));
+        assert!(matches!(&out[2], Request::Send { pane, text, enter: true } if pane == "2" && text.is_empty()), "el Enter va solo");
+        assert!(matches!(&out[3], Request::Send { pane, text, enter: false } if pane == "2" && text == "d"));
     }
 
     #[test]

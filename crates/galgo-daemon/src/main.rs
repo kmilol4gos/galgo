@@ -2182,6 +2182,21 @@ impl Daemon {
                     Arc::clone(&st.panes[&id].entrada_turno)
                 };
                 let _turno = turno.lock().await;
+                // Un Enter suelto sin panel detrás es una tecla de la persona (la ventana la manda así): se escribe tal
+                // cual, también sobre un diálogo del agente, que es justo lo que la persona está contestando. La protección
+                // de más abajo es para lo que envían otros agentes y para `galgo send` con texto.
+                let tecla = sender.is_none() && enter && text.is_empty();
+                if tecla {
+                    // Si acaba de llegar texto (tecleo rápido), una pausa evita que el agente lo tome por un pegado.
+                    let resto = {
+                        let st = self.state.lock().unwrap();
+                        let id = st.resolve(&pane)?;
+                        st.panes[&id].ultima_entrada.and_then(|t| PAUSA_ANTES_DE_ENTER.checked_sub(t.elapsed()))
+                    };
+                    if let Some(resto) = resto {
+                        tokio::time::sleep(resto).await;
+                    }
+                }
                 let (id, fg_antes, separar) = {
                     let mut st = self.state.lock().unwrap();
                     let id = st.resolve(&pane)?;
@@ -2199,7 +2214,7 @@ impl Daemon {
                     }
                     // Un agente (Claude, Codex) trata un texto que llega con su Enter como un pegado y no envía: el Enter va
                     // en otra escritura, tras una pausa. Un shell sigue recibiendo texto y Enter en una sola escritura.
-                    let separar = enter && p.agente_en_primer_plano();
+                    let separar = enter && !tecla && p.agente_en_primer_plano();
                     let mut chunk = text.into_bytes();
                     if enter && !separar {
                         chunk.push(b'\r');
@@ -5721,5 +5736,37 @@ mod pi_entrega_tests {
         let bandeja = &st.panes[&2].inbox;
         assert_eq!(bandeja.iter().filter(|m| m.summary.contains("tarea #1 lista")).count(), 1, "el resultado llega una vez");
         assert!(!bandeja.iter().any(|m| m.summary.contains("sin cerrar")), "sin aviso de «sin cerrar»");
+    }
+}
+
+#[cfg(test)]
+mod enter_de_la_persona_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
+    use super::tests_fantasmas::daemon_con;
+    use super::*;
+
+    fn recibido(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+        rx.try_iter().flatten().collect()
+    }
+
+    /// El Enter de la persona llega al agente aunque esté bloqueado en un diálogo (confianza, permisos, preguntas).
+    #[test]
+    fn el_enter_de_la_persona_confirma_un_dialogo() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let rx = vivo(&mut st, 1, "claude", true, Status::Blocked);
+        let d = daemon_con(st);
+        rt().block_on(d.handle(None, Request::Send { pane: "1".into(), text: String::new(), enter: true })).unwrap();
+        assert_eq!(recibido(&rx), b"\r");
+    }
+
+    /// Lo que manda otro panel sigue sin poder confirmar un diálogo.
+    #[test]
+    fn el_enter_de_otro_panel_no_confirma_un_dialogo() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let rx = vivo(&mut st, 1, "claude", true, Status::Blocked);
+        let _otro = vivo(&mut st, 2, "otro", true, Status::Idle);
+        let d = daemon_con(st);
+        rt().block_on(d.handle(Some(2), Request::Send { pane: "1".into(), text: String::new(), enter: true })).unwrap();
+        assert!(!recibido(&rx).contains(&b'\r'));
     }
 }
