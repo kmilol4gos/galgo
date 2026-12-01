@@ -173,18 +173,22 @@ SESION=0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab
 touch "$T/cfg/projects/prueba/$SESION.jsonl"
 printf '#!/bin/sh\necho "claude-de-mentira $*"\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
 export PATH="$T/bin:$PATH" CLAUDE_CONFIG_DIR="$T/cfg"
+# El shell de login de zsh reordena el PATH con su perfil (path_helper) y el «claude» real quedaría delante del de
+# mentira. Un .zshrc de prueba (ZDOTDIR) pone el stub primero después de ese perfil.
+mkdir -p "$T/zdot"; printf 'export PATH="%s:$PATH"\nPROMPT="❯ "\n' "$T/bin" > "$T/zdot/.zshrc"; export ZDOTDIR="$T/zdot"
+# Un prompt de una sola marca (❯): así el daemon sabe que la línea está libre, como con un prompt de verdad.
 "$G" spawn shell8 --cwd "$CARPETA" -- /bin/zsh >/dev/null
 # En la ventana: proyecto nuevo, y «+ Agregar → Claude» (el segundo elemento del menú).
-abrir "esperar 24" "tecla cmd+shift+n" "texto retomar8" "tecla enter" "esperar 30" "agregar" "elegir 1" "esperar 24" "esperar 8"
-foto 26-agregar-claude-proyecto 10; cerrar_ventana
-# La sesión llega por el hook de arranque, desde el propio panel de Claude.
-NOMBRE_CLAUDE=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="retomar8" and p.get("agent")), ""))')
-"$G" send "$NOMBRE_CLAUDE" "printf '%s\n' '{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"session_id\":\"$SESION\"}' | nocorrect \"$G\" hook claude" >/dev/null
+abrir "esperar 24" "tecla cmd+shift+n" "texto retomar8" "tecla enter" "esperar 30" "agregar" "esperar 25" "elegir 1" "esperar 24" "esperar 8"
+foto 25-menu-agregar 58; foto 26-agregar-claude-proyecto 30; cerrar_ventana
+# La sesión llega por el hook de arranque, desde el propio panel de Claude. Se busca por nombre: el hook aún no lo marca agente.
+NOMBRE_CLAUDE=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="retomar8" and p["name"].startswith("claude")), ""))')
+"$G" send "$NOMBRE_CLAUDE" "printf '%s\n' '{\"hook_event_name\":\"SessionStart\",\"source\":\"startup\",\"session_id\":\"$SESION\"}' | \"$G\" hook claude" >/dev/null
 /bin/sleep 2
 # Reinicio del daemon (con los scripts): la sesión queda guardada; la GUI guardó el sitio del panel al cerrar.
-"$G" stop >/dev/null 2>&1; /bin/sleep 1; "$G" ls >/dev/null 2>&1
+"$G" stop >/dev/null 2>&1; /bin/sleep 1; "$G" ls --json > "$SALIDA/ls-tras-reinicio.json" 2>&1
 abrir "esperar 24" "esperar 16"
-foto 27-aviso-retomar 8; cerrar_ventana
+foto 27-aviso-retomar 8; "$G" ls --json > "$SALIDA/ls-27.json" 2>&1; cerrar_ventana
 abrir "esperar 24" "esperar 16" "tecla cmd+shift+r" "esperar 60"
 foto 28-retomado 12; cerrar
 echo "capturas en $SALIDA: hay que mirarlas una a una"
