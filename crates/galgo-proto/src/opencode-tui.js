@@ -1,21 +1,27 @@
 // Plugin de TUI de galgo para OpenCode. Lo carga galgo con un directorio de configuración efímero (cli.json), y lo usa solo
 // el panel que lo arrancó: GALGO_PANE y GALGO_EXE vienen del entorno del lanzador.
 //
-// Hace dos cosas, igual que la extensión de PI:
+// Hace cinco cosas, igual que la extensión de PI en lo que toca al daemon:
 //  - Informa de lo que pasa en la sesión (inicio, fin, fallo, permisos) con `galgo hook opencode`.
 //  - Pide a galgo lo siguiente para este panel (una tarea o resultados) cuando la sesión está libre, y lo envía con
-//    `delivery: "queue"`. La cola no toca el borrador de la persona: no se escribe en el editor.
-// El daemon no escribe en esta terminal. Si galgo no puede entregar, no se entrega nada y se informa como fallo.
+//    `delivery: "queue"` a la sesión «galgo». La cola no toca el borrador de la persona.
+//  - Lleva la TUI a la sesión «galgo» solo si la persona está en la pantalla de inicio: si está en otra sesión, no la mueve
+//    y lo informa a galgo.
+//  - Informa de sus MCP sin sesión (o fallidos), para que quien delega lo sepa.
+//  - Retira de su cola los encargos que galgo ha cancelado antes de que empezaran.
+// El daemon no escribe en esta terminal. Si galgo no puede entregar, se informa como fallo.
 import { spawn } from "node:child_process";
 
 const GALGO = process.env.GALGO_EXE;
 const PANE = process.env.GALGO_PANE;
-/** Cada cuánto se mira si hay algo que entregar. */
+/** Cada cuánto se mira si hay algo que entregar o retirar. */
 const PULL_EVERY_MS = 3000;
+/** Cada cuánto se mira el estado de los MCP (además de cuando OpenCode avisa de un cambio). */
+const MCP_EVERY_MS = 30000;
 /** Tiempo máximo de un aviso o de una petición. Un daemon lento no bloquea la TUI. */
 const HOOK_TIMEOUT_MS = 3000;
 
-/** Envía un JSON a `galgo hook opencode` y devuelve lo que imprime (solo lo imprime la petición `pull`). */
+/** Envía un JSON a `galgo hook opencode` y devuelve lo que imprime (solo lo imprimen `pull` y `retirar`). */
 function hook(payload, timeout = HOOK_TIMEOUT_MS) {
   return new Promise((resolve) => {
     try {
@@ -51,30 +57,64 @@ export default {
       while (typeof id === "string" && !vistos.has(id)) {
         vistos.add(id);
         const sesion = api.data.session.get(id);
-        if (!sesion) return id;
-        if (!sesion.parentID) return id;
+        if (!sesion || !sesion.parentID) return id;
         id = sesion.parentID;
       }
       return id;
     };
     const esHija = (id) => Boolean(api.data.session.get(id)?.parentID);
 
-    const sesionVisible = () => {
-      const ruta = api.ui.router.current();
-      return ruta?.type === "session" && typeof ruta.sessionID === "string" ? raiz(ruta.sessionID) : undefined;
-    };
-
-    // Sin sesión visible (la TUI está en su pantalla de inicio), las tareas van a una sesión «galgo» que se crea una vez.
+    // La sesión «galgo»: donde van los encargos. Se crea una vez.
     let sesionGalgo;
     const sesionDestino = async () => {
-      const visible = sesionVisible();
-      if (visible) return visible;
       if (!sesionGalgo) {
         const creada = await api.client.session.create({ title: "galgo" });
         sesionGalgo = creada?.data?.id ?? creada?.id;
       }
       return sesionGalgo;
     };
+
+    // Lo que se informa a galgo del estado de esta TUI (solo se envía si cambia).
+    let mcpSinSesion = [];
+    let vistaOcupada = false;
+    let ultimoEstado = "";
+    const informarEstado = () => {
+      const estado = JSON.stringify({ mcpSinSesion, vistaOcupada });
+      if (estado !== ultimoEstado) {
+        ultimoEstado = estado;
+        enviar({ type: "estado", mcpSinSesion, vistaOcupada });
+      }
+    };
+
+    // Lleva la TUI a la sesión «galgo» solo desde la pantalla de inicio, y solo cuando hay una entrega nueva (así no pelea
+    // con la persona si vuelve a la pantalla de inicio). Si está en otra sesión, no se mueve.
+    let navegarPendiente = true;
+    const mirarVista = () => {
+      const ruta = api.ui.router.current();
+      if (ruta?.type === "session" && typeof ruta.sessionID === "string") {
+        vistaOcupada = Boolean(sesionGalgo) && raiz(ruta.sessionID) !== sesionGalgo;
+      } else {
+        vistaOcupada = false;
+        if (sesionGalgo && navegarPendiente) {
+          navegarPendiente = false;
+          try { api.ui.router.navigate({ type: "session", sessionID: sesionGalgo }); } catch { /* sin navegación, sigue en segundo plano */ }
+        }
+      }
+      informarEstado();
+    };
+
+    const refrescarMcp = async () => {
+      try {
+        const r = await api.client.mcp.list();
+        const lista = Array.isArray(r) ? r : (r?.data ?? []);
+        // «pending» es un MCP que aún conecta: no es falta de sesión. Cuando conecta, OpenCode avisa y se vuelve a mirar.
+        mcpSinSesion = lista.filter((m) => !["connected", "disabled", "pending"].includes(m?.status?.status)).map((m) => String(m.name));
+        informarEstado();
+      } catch { /* sin lista de MCP, no se informa nada nuevo */ }
+    };
+
+    // Encargos en la cola de la sesión «galgo» (tarea → id de entrada), para poder retirarlos si se cancelan.
+    const enCola = new Map();
 
     const unsubscribe = api.data.listen(({ details: event }) => {
       if (disposed || !event) return;
@@ -93,6 +133,18 @@ export default {
         case "session.execution.interrupted":
           if (!esHija(data.sessionID)) enviar({ type: "execution_interrupted" });
           break;
+        case "session.inbox.enqueued": {
+          const texto = String(data.item?.payload?.text ?? "");
+          const tarea = texto.match(/\[galgo · tarea #(\d+)/);
+          if (tarea && data.inboxID) enCola.set(Number(tarea[1]), { sessionID: data.sessionID, inboxID: data.inboxID });
+          break;
+        }
+        case "session.inbox.delivered":
+          for (const [tarea, entrada] of enCola) if (entrada.inboxID === data.inboxID) enCola.delete(tarea);
+          break;
+        case "mcp.status.changed":
+          void refrescarMcp();
+          break;
         case "permission.asked":
           abiertos.add(String(data.id ?? data.requestID ?? ""));
           enviar({ type: "permission_asked" });
@@ -107,11 +159,25 @@ export default {
       }
     });
 
-    // Pide lo siguiente cuando la sesión visible está libre y no hay permisos abiertos.
+    // Quita de la cola lo que galgo ha cancelado. Si ya empezó (no está en la cola), no se puede retirar: se queda.
+    const retirarCancelados = async () => {
+      const ids = JSON.parse((await hook({ type: "retirar" })) || "[]");
+      for (const id of ids) {
+        const entrada = enCola.get(id);
+        if (!entrada) continue;
+        enCola.delete(id);
+        try { await api.client.session.inbox.cancel({ sessionID: entrada.sessionID, inboxID: entrada.inboxID }); } catch { /* ya recogida */ }
+      }
+    };
+
+    // Pide lo siguiente cuando la sesión «galgo» está libre y no hay permisos abiertos.
     const pedir = async () => {
-      if (disposed || pidiendo || abiertos.size > 0) return;
+      if (disposed || pidiendo) return;
       pidiendo = true;
       try {
+        mirarVista();
+        await retirarCancelados();
+        if (abiertos.size > 0) return;
         const sesion = await sesionDestino();
         if (!sesion) return;
         if (api.data.session.status(sesion) === "running") return;
@@ -119,13 +185,14 @@ export default {
         if (texto) {
           try {
             await api.client.session.prompt({ sessionID: sesion, text: texto, delivery: "queue" });
+            navegarPendiente = true;
           } catch (e) {
             // El daemon ya dio la tarea por entregada: se informa como fallo para que el manager lo vea.
             enviar({ type: "delivery_failed", error: String(e?.message ?? e).slice(0, 600) });
           }
         }
       } catch {
-        // Una sesión que no se puede crear no tumba la TUI: se reintenta en el siguiente turno del temporizador.
+        // Una petición que falla no tumba la TUI: se reintenta en el siguiente turno del temporizador.
       } finally {
         pidiendo = false;
       }
@@ -133,10 +200,15 @@ export default {
 
     const timer = setInterval(() => { void pedir(); }, PULL_EVERY_MS);
     timer.unref?.();
+    const mcpTimer = setInterval(() => { void refrescarMcp(); }, MCP_EVERY_MS);
+    mcpTimer.unref?.();
     enviar({ type: "ready" });
+    void refrescarMcp();
+    void sesionDestino().catch(() => {});
     api.lifecycle?.onDispose?.(() => {
       disposed = true;
       clearInterval(timer);
+      clearInterval(mcpTimer);
       unsubscribe?.();
     });
   },
