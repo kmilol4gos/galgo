@@ -71,10 +71,10 @@ pub fn tilde(path: &str) -> String {
 /// Etiqueta corta de la insignia de atención, para la columna derecha de una fila.
 
 /// Cabecera de sección en minúsculas, como Rex («machines», «agents»), con un texto opcional a la derecha.
-fn lower_section<'a>(label: &'a str, right: Option<&'a str>) -> Element<'a, Message> {
-    let mut r = row![text(label).size(theme::SMALL_SIZE + 1.0).color(theme::DIM)].align_y(Alignment::Center);
+fn lower_section(label: &str, right: Option<&str>) -> Element<'static, Message> {
+    let mut r = row![text(label.to_string()).size(theme::SMALL_SIZE + 1.0).color(theme::DIM)].align_y(Alignment::Center);
     if let Some(t) = right {
-        r = r.push(Space::with_width(Length::Fill)).push(text(t).size(theme::SMALL_SIZE).color(theme::DIM));
+        r = r.push(Space::with_width(Length::Fill)).push(text(t.to_string()).size(theme::SMALL_SIZE).color(theme::DIM));
     }
     container(r).padding(iced::Padding { top: 14.0, bottom: 6.0, left: 10.0, right: 10.0 }).into()
 }
@@ -105,74 +105,110 @@ pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
 
 fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
     let selected = app.selected == Some(pane.id);
-    let (side, side_color) = agent_side(app, pane);
-    // B3: el título se recorta; así proveedor·modelo siempre cabe a la derecha.
-    let title = sidebar::recortar(&pane.title.clone().unwrap_or_else(|| pane.status.as_str().to_string()), 40);
-    let body = column![
-        text(&pane.name).size(theme::BODY_SIZE).color(if selected { TEXT } else { theme::TEXT_SOFT }).wrapping(iced::widget::text::Wrapping::None),
-        text(title).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+    let provider = sidebar::provider(pane);
+    let tarea = pane.titulo_osc.clone().or_else(|| pane.title.clone()).unwrap_or_default();
+    let mut detalle = format!("{}  ·  {}", estado_palabras(pane.status), sidebar::recortar(&tarea, 34));
+    if let Some(quien) = pane.waiting_on.as_deref() {
+        detalle.push_str(&format!("  ·  espera a {quien}"));
+    }
+    let cuerpo = column![
+        row![
+            badge(&provider),
+            text(pane.name.clone()).size(theme::BODY_SIZE).color(if selected { TEXT } else { theme::TEXT_SOFT }).wrapping(iced::widget::text::Wrapping::None),
+            Space::with_width(Length::Fill),
+            text(provider.clone()).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            dot(theme::status_color(pane.status), 6.0),
+            text(detalle).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     ]
-    .spacing(1);
-    let line = row![
-        dot(theme::status_color(pane.status), 8.0),
-        body,
-        Space::with_width(Length::Fill),
-        text(side).size(theme::SMALL_SIZE).color(side_color).wrapping(iced::widget::text::Wrapping::None),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    // Filas con aire: más altura de fila y el mismo radio que el resto de superficies.
-    theme::btn(container(line).width(Length::Fill).padding([8, 10]).clip(true))
+    .spacing(3);
+    theme::btn(container(cuerpo).width(Length::Fill).padding([6, 10]).clip(true))
         .padding(0)
         .width(Length::Fill)
-        .on_press(Message::Select(pane.id))
         .style(theme::row(selected))
+        .on_press(Message::Select(pane.id))
         .into()
 }
 
 fn sidebar_list(app: &App) -> Element<'_, Message> {
-    let mut list = column![].spacing(1);
-    // machines: Local > proyecto > rama. Un clic en la rama selecciona su primer panel.
-    list = list.push(lower_section("machines", None));
-    list = list.push(container(text("▾ Local").size(theme::BODY_SIZE).color(TEXT)).padding([3, 8]));
+    let mut list = column![].spacing(2);
+    // PROYECTOS: nombre, rama y punto de «te necesita».
+    list = list.push(lower_section("PROYECTOS", None));
     for project in sidebar::tree(&app.panes) {
-        list = list.push(container(text(project.name.clone()).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)).padding(iced::Padding { top: 6.0, bottom: 0.0, left: 18.0, right: 8.0 }));
-        for ws in project.workspaces {
-            let state = worst(&ws.panes);
-            let first = ws.panes.first().map(|p| p.id);
-            // Sin viñeta: la rama va sangrada bajo su proyecto; el color de su estado lo lleva la fila de agente.
-            let _ = state;
-            let head = text(ws.name.clone()).size(theme::SMALL_SIZE + 1.0).color(MUTED).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None);
-            let mut item = theme::btn(container(head).width(Length::Fill).padding(iced::Padding { top: 3.0, bottom: 3.0, left: 30.0, right: 8.0 }).clip(true))
-                .padding(0)
-                .width(Length::Fill)
-                .style(theme::row(false));
-            if let Some(id) = first {
-                item = item.on_press(Message::Select(id));
-            }
-            list = list.push(item);
-        }
-    }
-    // Pie de «machines», como Rex: crear y menú.
-    list = list.push(
-        container(
-            row![
-                text("· Local").size(theme::SMALL_SIZE).color(theme::DIM),
-                Space::with_width(Length::Fill),
-                theme::btn(text("menu").size(theme::SMALL_SIZE).color(MUTED)).padding([2, 6]).on_press(Message::OpenPalette),
+        let necesita = project.workspaces.iter().flat_map(|w| w.panes.iter()).any(|p| p.status == Status::Blocked);
+        let rama = project.workspaces.first().map(|w| w.name.clone()).unwrap_or_default();
+        let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
+        let mut fila = row![
+            column![
+                text(project.name.clone()).size(theme::BODY_SIZE).color(TEXT),
+                text(rama).size(theme::SMALL_SIZE).color(theme::DIM).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
             ]
-            .align_y(Alignment::Center),
-        )
-        .padding([4, 8]),
-    );
-    // agents · priority: solo los agentes reales, por prioridad. Sin ninguno, la sección no aparece.
+            .spacing(1),
+            Space::with_width(Length::Fill),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(6);
+        if necesita {
+            fila = fila.push(dot(theme::BLOCKED, 7.0));
+        }
+        let mut item = theme::btn(container(fila).width(Length::Fill).padding([6, 10]).clip(true)).padding(0).width(Length::Fill).style(theme::row(false));
+        if let Some(id) = primero {
+            item = item.on_press(Message::Select(id));
+        }
+        list = list.push(item);
+    }
+    // AGENTES: los de todos los proyectos, por prioridad. Programa real, estado en palabras, tarea y «espera a X».
     if app.panes.iter().any(|p| p.agent) {
-        list = list.push(lower_section("agents", Some("priority")));
-        for pane in sidebar::agents_sorted(&app.panes).into_iter().filter(|p| p.agent) {
+        let agentes: Vec<&PaneInfo> = sidebar::agents_sorted(&app.panes).into_iter().filter(|p| p.agent).collect();
+        let pendientes = agentes.iter().filter(|p| p.status == Status::Blocked).count();
+        list = list.push(lower_section(&format!("AGENTES · {}", agentes.len()), Some("por prioridad")));
+        for pane in agentes {
             list = list.push(agent_row(app, pane));
         }
+        // «Atender» abre «Quién me necesita» (⌘⇧J): ahí se resuelve lo pendiente.
+        let texto = if pendientes == 0 { "Atender  ⌘⇧J".to_string() } else { format!("Atender ({pendientes})  ⌘⇧J") };
+        list = list.push(container(theme::btn(text(texto).size(theme::SMALL_SIZE).color(TEXT)).padding([6, 10]).on_press(Message::OpenQuien)).padding([6, 4]));
     }
     container(list).padding([0, 6]).into()
+}
+
+/// Insignia del programa real: la letra o símbolo de su agente, en el color de su marca.
+fn badge(provider: &str) -> Element<'static, Message> {
+    let (glifo, color) = match provider {
+        "claude" => ("C", iced::Color::from_rgb(0.85, 0.47, 0.34)),
+        "pi" => ("π", iced::Color::from_rgb(0.62, 0.55, 0.85)),
+        "opencode" => (">_", iced::Color::from_rgb(0.42, 0.70, 0.65)),
+        _ => ("·", theme::DIM),
+    };
+    container(text(glifo).size(theme::SMALL_SIZE).color(iced::Color::from_rgb(0.12, 0.10, 0.09)))
+        .width(Length::Fixed(18.0))
+        .height(Length::Fixed(18.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: Border { radius: 9.0.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Estado en palabras, como lo lee la persona.
+fn estado_palabras(status: Status) -> &'static str {
+    match status {
+        Status::Blocked => "te necesita",
+        Status::Working => "trabajando",
+        Status::Idle => "libre",
+        Status::Done => "terminado",
+        Status::Failed => "falló",
+        Status::Exited => "cerrado",
+    }
 }
 
 /// Pie de la barra lateral: cuotas por agente, compactas (etiqueta, barra fina, porcentaje y reinicio).
