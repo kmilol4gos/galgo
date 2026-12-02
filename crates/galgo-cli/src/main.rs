@@ -552,7 +552,8 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
                 println!("sin tareas");
             }
             for t in tareas {
-                println!("#{} {} → {} [{}] {}", t.id, t.from, t.to, serde_json::to_value(t.status)?.as_str().unwrap_or("?"), t.text);
+                let estado = if t.iniciando { "iniciando".to_string() } else { serde_json::to_value(t.status)?.as_str().unwrap_or("?").to_string() };
+                println!("#{} {} → {} [{}] {}", t.id, t.from, t.to, estado, t.text);
                 if let Some(s) = &t.summary {
                     println!("    {s}");
                 }

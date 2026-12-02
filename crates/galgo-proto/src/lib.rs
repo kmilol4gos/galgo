@@ -150,6 +150,9 @@ pub struct TaskInfo {
     pub files: Vec<String>,
     pub depth: u8,
     pub created_unix: u64,
+    /// El destinatario aún está arrancando (no ha dado ningún aviso): la tarea espera, y su plazo no corre.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub iniciando: bool,
     /// Aviso para quien delega, si la tarea no llegará sola (p. ej. el destino no envía avisos de estado). Ausente si no hay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aviso: Option<String>,

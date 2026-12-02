@@ -64,6 +64,7 @@ mod tests {
 
     fn tarea(status: TaskStatus, from: &str, to: &str, texto: &str) -> TaskInfo {
         TaskInfo {
+            iniciando: false,
             id: 1,
             from: from.into(),
             to: to.into(),

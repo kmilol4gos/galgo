@@ -544,6 +544,7 @@ struct Task {
 impl Task {
     fn info(&self) -> TaskInfo {
         TaskInfo {
+            iniciando: false,
             id: self.id,
             from: self.from_name.clone(),
             to: self.to_name.clone(),
@@ -3288,7 +3289,12 @@ impl Daemon {
                         Some((Some(ws), _)) => t.workspace.as_deref() == Some(ws.as_str()),
                         Some((None, s)) => t.from == *s || t.to == *s,
                     })
-                    .map(Task::info)
+                    .map(|t| {
+                        let mut i = t.info();
+                        // Un agente orquestado que aún no ha dado ningún aviso está arrancando: su tarea «inicia», no «pendiente».
+                        i.iniciando = t.status == TaskStatus::Pendiente && st.panes.get(&t.to).is_some_and(|p| p.orquestador && !p.hooked);
+                        i
+                    })
                     .collect();
                 // A2 (revisión 23): un panel orquestado que consulta sus tareas ya ha visto el resultado de las terminadas
                 // que le muestra: no se le vuelve a pegar. Una persona (sin panel) no confirma nada.

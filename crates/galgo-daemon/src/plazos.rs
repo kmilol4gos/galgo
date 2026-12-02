@@ -27,6 +27,10 @@ impl State {
             if self.avisados.contains(&clave) || !self.panes.contains_key(&t.from) {
                 continue;
             }
+            // Un agente orquestado que aún arranca no cuenta: su plazo empieza cuando da su primer aviso.
+            if t.status == TaskStatus::Pendiente && self.panes.get(&t.to).is_some_and(|p| p.orquestador && !p.hooked) {
+                continue;
+            }
             let texto = match t.status {
                 TaskStatus::Pendiente => {
                     (ahora.saturating_sub(t.created_unix) >= entrega).then(|| {
@@ -187,6 +191,32 @@ mod tests {
         let st = d.state.lock().unwrap();
         assert_eq!(st.tasks[0].status, TaskStatus::Pendiente);
         assert!(!st.avisados.contains("tarea:1"), "al reintentar, puede volver a avisar");
+    }
+
+    /// Un agente orquestado que aún arranca: su tarea figura como «iniciando» y su plazo no corre; con su primer aviso, sí.
+    #[test]
+    fn el_plazo_no_corre_mientras_el_agente_arranca() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        con_plazos(&mut st);
+        let _w = vivo(&mut st, 1, "w", false, Status::Idle);
+        st.panes.get_mut(&1).unwrap().orquestador = true;
+        let _jefe = vivo(&mut st, 2, "jefe", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
+        st.panes.get_mut(&2).unwrap().workspace = Some("p".into());
+        let d = daemon_con(st);
+        r.block_on(d.handle(Some(2), Request::Delegate { to: "1".into(), task: "x".into(), context: None })).unwrap();
+        let creada = d.state.lock().unwrap().tasks[0].created_unix;
+        let listado = r.block_on(d.handle(Some(2), Request::Tasks { pane: None })).unwrap();
+        assert_eq!(listado[0]["iniciando"], true, "{listado}");
+        {
+            let mut st = d.state.lock().unwrap();
+            st.vencer_plazos(creada + 10_000);
+            assert!(!st.panes[&2].inbox.iter().any(|m| m.kind == "plazo"), "arrancando, el plazo no corre");
+            st.panes.get_mut(&1).unwrap().hooked = true;
+            st.vencer_plazos(creada + 10_000);
+            assert!(st.panes[&2].inbox.iter().any(|m| m.kind == "plazo"), "con su primer aviso, el plazo corre");
+        }
     }
 
     /// Solo quien pidió la tarea la puede cancelar; cancelada queda fallida y quien la recibe se entera.
