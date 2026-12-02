@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 /// Familia y prefijo del archivo Regular de cada fuente que sabemos usar. Por orden de preferencia.
-pub const CANDIDATES: [(&str, &str); 4] = [
+pub const CANDIDATES: [(&str, &str); 5] = [
+    ("OpenMono Nerd", "OpenMonoNerd"),
     ("MesloLGLDZ Nerd Font Mono", "MesloLGLDZNerdFontMono"),
     ("JetBrainsMono Nerd Font Mono", "JetBrainsMonoNerdFontMono"),
     ("FiraCode Nerd Font Mono", "FiraCodeNerdFontMono"),
@@ -67,7 +68,7 @@ pub fn set_current(family: &'static str) {
 
 /// Una Nerd Font trae sus propios iconos y separadores, con el avance de una celda: no hace falta fallback.
 pub fn is_nerd(family: &str) -> bool {
-    family.contains("Nerd Font")
+    family.contains("Nerd Font") || family.ends_with(" Nerd")
 }
 
 /// Archivo de la familia dentro de `dirs` (el de su prefijo, con preferencia por el Regular).
@@ -161,3 +162,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod openmono_tests {
+    use super::*;
+
+    /// OpenMono Nerd es una Nerd Font (sus iconos bastan, sin la fuente de símbolos) y se detecta por su archivo.
+    #[test]
+    fn openmono_nerd_se_detecta_y_es_nerd() {
+        assert!(is_nerd("OpenMono Nerd"));
+        let dir = std::env::temp_dir().join(format!("galgo-openmono-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("OpenMonoNerd-Regular.ttf"), b"x").unwrap();
+        assert_eq!(detect(std::slice::from_ref(&dir)).first().copied(), Some("OpenMono Nerd"));
+        assert_eq!(automatic(&detect(std::slice::from_ref(&dir))), "OpenMono Nerd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
