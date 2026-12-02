@@ -198,6 +198,18 @@ enum Cmd {
         #[arg(long, env = "GALGO_PANE")]
         pane: Option<String>,
     },
+    /// Crea ahora un agente en tu proyecto, sin pedir permiso. Con --programa, --modelo y --papel se usa lo que pidió la persona.
+    Crear {
+        nombre: String,
+        #[arg(long, default_value = "claude")]
+        programa: String,
+        #[arg(long)]
+        modelo: Option<String>,
+        #[arg(long, default_value = "agente creado por ti")]
+        papel: String,
+        #[arg(long)]
+        instrucciones: Option<String>,
+    },
     /// Terminales de un agente (como herdr): abrir una shell normal en tu proyecto, escribir, leer y cerrarla. Solo las que
     /// abriste tú. Para PI y cualquier agente con bash; los agentes de galgo con MCP usan galgo_terminal_*.
     Terminal {
@@ -443,6 +455,16 @@ fn run() -> Result<()> {
         Cmd::Message { to, texto } => Request::Comunicar { to: to.clone(), kind: "mensaje".into(), texto: texto.join(" "), responde_a: None },
         Cmd::Tasks { all, pane } => Request::Tasks { pane: if *all { None } else { pane.clone() } },
         Cmd::Plazo { kind, id, accion } => Request::Plazo { kind: kind.clone(), id: *id, accion: accion.clone() },
+        Cmd::Crear { nombre, programa, modelo, papel, instrucciones } => Request::Proponer {
+            proyecto: None,
+            agentes: vec![galgo_proto::AgentePropuesto {
+                nombre: nombre.clone(),
+                papel: papel.clone(),
+                instrucciones: instrucciones.clone(),
+                modelo: modelo.clone(),
+                programa: Some(programa.clone()),
+            }],
+        },
         Cmd::Terminal { action } => match action {
             TerminalCmd::Abrir { cwd, comando, etiqueta } => Request::TerminalAbrir { cwd: cwd.clone(), comando: comando.clone(), etiqueta: etiqueta.clone() },
             TerminalCmd::Ejecutar { id, texto } => Request::TerminalEjecutar { id: *id, texto: texto.join(" ") },
@@ -642,6 +664,15 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
                 for p in group {
                     print_pane(p);
                 }
+            }
+        }
+        Cmd::Crear { .. } => {
+            for c in data["creados"].as_array().cloned().unwrap_or_default() {
+                let modelo = c["modelo"].as_str().map(|m| format!(", {m}")).unwrap_or_default();
+                println!("creado {} ({}{modelo})", c["nombre"].as_str().unwrap_or("?"), c["programa"].as_str().unwrap_or("?"));
+            }
+            for f in data["fallidos"].as_array().cloned().unwrap_or_default() {
+                println!("no se creó {}: {}", f["nombre"].as_str().unwrap_or("?"), f["motivo"].as_str().unwrap_or("?"));
             }
         }
         Cmd::Read { .. } => println!("{}", data["text"].as_str().unwrap_or("")),

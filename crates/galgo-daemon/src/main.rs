@@ -472,6 +472,10 @@ struct State {
     next_propuesta: u64,
     /// Hasta cuándo no puede proponer de nuevo un agente cuya propuesta fue rechazada.
     enfriamiento: std::collections::HashMap<u32, std::time::Instant>,
+    /// Creaciones de equipo por agente (para el límite por hora). Solo en memoria.
+    creaciones: std::collections::HashMap<u32, std::collections::VecDeque<std::time::Instant>>,
+    /// Equipos creados que la persona aún no ha visto: (creador, nombres, ids de sus paneles). Solo en memoria.
+    equipos_nuevos: Vec<(String, Vec<String>, Vec<u32>)>,
     /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
     avisos_turno: std::collections::HashSet<u64>,
     /// Preguntas entre agentes (id → quién pregunta, a quién, el texto y la respuesta cuando llega). Solo en memoria.
@@ -3073,10 +3077,18 @@ impl Daemon {
                 Ok(json!({ "claude": instalado("claude"), "opencode": instalado("opencode"), "pi": instalado("pi") }))
             }
             Request::Proponer { proyecto, agentes } => {
-                let from = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede proponer agentes: esta llamada no viene de ninguno"))?;
-                let (id, aviso) = self.state.lock().unwrap().proponer(from, proyecto, agentes)?;
+                // Crear es inmediato: el equipo se crea en el acto y la persona recibe un aviso (no hay aprobación).
+                let from = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede crear agentes: esta llamada no viene de ninguno"))?;
+                let res = self.crear_equipo(from, proyecto, agentes)?;
                 self.notify.notify_waiters();
-                Ok(json!({ "id": id, "estado": "pendiente de aprobación", "aviso": aviso }))
+                Ok(res)
+            }
+            Request::EquiposNuevos => {
+                let nuevos: Vec<Value> = std::mem::take(&mut self.state.lock().unwrap().equipos_nuevos)
+                    .into_iter()
+                    .map(|(c, n, ids)| json!({ "creador": c, "nombres": n, "ids": ids }))
+                    .collect();
+                Ok(json!(nuevos))
             }
             Request::Retomar { pane, nueva } => {
                 let (id, sesion) = {
@@ -3582,6 +3594,106 @@ impl Daemon {
     }
 
     /// Termina el proceso de un panel. El panel sigue en la lista como `exited`.
+    /// Crea el equipo que pide un agente, en su proyecto, en el acto. Frenos que no dependen de la persona: solo su
+    /// proyecto, tope de 6 por proyecto, nombres y modelos válidos, y un límite de creaciones por hora por agente. Un
+    /// agente creado por otro no crea (no escala). Cada panel creado arranca como el lanzamiento de la GUI.
+    fn crear_equipo(self: &Arc<Self>, from: u32, proyecto: Option<String>, agentes: Vec<galgo_proto::AgentePropuesto>) -> Result<Value> {
+        const MAX_CREACIONES_HORA: usize = 12;
+        let (ws, carpeta, nombres, ya_en_proyecto, creador) = {
+            let mut st = self.state.lock().unwrap();
+            let p = st.panes.get(&from).ok_or_else(|| anyhow!("no encuentro tu panel"))?;
+            if p.creado_por_propuesta {
+                bail!("un agente creado por otro no crea agentes: solo lo hace un agente que tú creaste");
+            }
+            if !p.es_claude() {
+                bail!("solo Claude puede crear agentes");
+            }
+            let ws = p.workspace.clone().ok_or_else(|| anyhow!("no estás en un proyecto"))?;
+            if let Some(x) = proyecto.as_deref().filter(|x| *x != ws) {
+                bail!("solo puedes crear agentes en tu proyecto («{ws}»): «{x}» no es tuyo; crear proyectos es cosa de la persona");
+            }
+            let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
+            let creador = p.name.clone();
+            let ya = st.panes.values().filter(|q| q.workspace.as_deref() == Some(ws.as_str()) && !q.exited && !q.ghost).count();
+            let nombres: Vec<String> = st.panes.values().map(|q| q.name.clone()).collect();
+            let ahora = std::time::Instant::now();
+            let hora = st.creaciones.entry(from).or_default();
+            while hora.front().is_some_and(|t| ahora.duration_since(*t) > Duration::from_secs(3600)) {
+                hora.pop_front();
+            }
+            if hora.len() >= MAX_CREACIONES_HORA {
+                bail!("ya has creado agentes {MAX_CREACIONES_HORA} veces en la última hora: espera un poco");
+            }
+            (ws, carpeta, nombres, ya, creador)
+        };
+        let validados = propuestas::validar_agentes(&agentes, &nombres, ya_en_proyecto)?;
+        let galgo = galgo_ejecutable();
+        let sock = self.socket.to_string_lossy().into_owned();
+        let mcp = std::path::Path::new(&galgo).parent().map(|d| d.join("galgo-mcp")).unwrap_or_else(|| "galgo-mcp".into()).to_string_lossy().into_owned();
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let mut creados = Vec::new();
+        let mut fallidos = Vec::new();
+        let mut ids = Vec::new();
+        for a in &validados {
+            let programa = propuestas::programa_de(a).to_string();
+            // Cada agente arranca como el lanzamiento de la GUI: claude y opencode con la integración de galgo (MCP, rol
+            // libre, hooks), en un shell que queda al salir; pi con su comando (su extensión le da la conexión).
+            let (argv, orquestado, claude_argv) = match programa.as_str() {
+                "claude" => {
+                    let mut cmd = vec!["claude".to_string()];
+                    if let Some(m) = &a.modelo {
+                        cmd.extend(["--model".to_string(), m.clone()]);
+                    }
+                    match galgo_proto::orquestacion::argv_con_extra(&cmd, &a.nombre, "libre", &mcp, &sock, &galgo, a.instrucciones.as_deref()) {
+                        Ok(v) => (v.clone(), true, Some(v)),
+                        Err(e) => { fallidos.push(json!({ "nombre": a.nombre, "motivo": e })); continue; }
+                    }
+                }
+                "opencode" => {
+                    let runtime = self.socket.parent().unwrap_or(std::path::Path::new(".")).join("opencode");
+                    let user = match galgo_proto::opencode::config_del_usuario() {
+                        Some(u) => u,
+                        None => { fallidos.push(json!({ "nombre": a.nombre, "motivo": "no encuentro la configuración de OpenCode" })); continue; }
+                    };
+                    match galgo_proto::orquestacion::argv_opencode(&["opencode".to_string()], &a.nombre, "libre", a.instrucciones.as_deref(), &mcp, &sock, &galgo, &runtime, &user) {
+                        Ok(v) => (v, true, None),
+                        Err(e) => { fallidos.push(json!({ "nombre": a.nombre, "motivo": e })); continue; }
+                    }
+                }
+                _ => {
+                    let mut cmd = vec!["pi".to_string()];
+                    if let Some(m) = &a.modelo {
+                        cmd.extend(["--model".to_string(), m.clone()]);
+                    }
+                    (cmd, false, None)
+                }
+            };
+            let orden: Vec<String> = argv.iter().map(|x| format!("'{}'", x.replace('\'', "'\\''"))).collect();
+            let cmd = vec![shell.clone(), "-i".into(), "-c".into(), format!("{}; exec {shell} -i", orden.join(" "))];
+            match self.spawn_pane(a.nombre.clone(), cmd, Some(carpeta.clone()), None, false, 40, 140, Some(ws.clone()), None) {
+                Ok((id, _)) => {
+                    let mut st = self.state.lock().unwrap();
+                    if let Some(p) = st.panes.get_mut(&id) {
+                        p.orquestador = orquestado;
+                        p.creado_por_propuesta = true;
+                        p.claude_argv = claude_argv;
+                    }
+                    ids.push(id);
+                    creados.push(json!({ "nombre": a.nombre, "programa": programa, "modelo": a.modelo }));
+                }
+                Err(e) => fallidos.push(json!({ "nombre": a.nombre, "motivo": format!("{e:#}") })),
+            }
+        }
+        if !creados.is_empty() {
+            let mut st = self.state.lock().unwrap();
+            st.creaciones.entry(from).or_default().push_back(std::time::Instant::now());
+            let nombres_creados: Vec<String> = creados.iter().filter_map(|c| c["nombre"].as_str().map(String::from)).collect();
+            st.equipos_nuevos.push((creador, nombres_creados, ids));
+            st.touch();
+        }
+        Ok(json!({ "creados": creados, "fallidos": fallidos }))
+    }
+
     async fn kill_pane(self: &Arc<Self>, pane: &str) -> Result<Value> {
         let pane = pane.to_string();
         if let Some(out) = self.forget_ghost(&pane, false)? {
@@ -3836,7 +3948,7 @@ impl Daemon {
 
 /// Peticiones que solo hace la persona (la GUI): las propuestas, y crear agentes de una propuesta aprobada.
 fn es_solo_persona(req: &Request) -> bool {
-    matches!(req, Request::Propuestas | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Retomar { .. } | Request::Spawn { propuesta: Some(_), .. })
+    matches!(req, Request::Propuestas | Request::EquiposNuevos | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Retomar { .. } | Request::Spawn { propuesta: Some(_), .. })
 }
 
 async fn serve(d: Arc<Daemon>, stream: UnixStream) {
@@ -6042,14 +6154,13 @@ mod mover_tests {
 }
 
 #[cfg(test)]
-mod propuestas_flujo_tests {
-    use super::fallos_orquestacion_tests::{avisos_de, rt, vivo};
+mod crear_equipo_tests {
+    use super::fallos_orquestacion_tests::{rt, vivo};
     use super::tests_fantasmas::daemon_con;
     use super::*;
-    use galgo_proto::AgentePropuesto;
 
-    fn agente(nombre: &str) -> AgentePropuesto {
-        AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: Some("sonnet".into()), programa: None }
+    fn agente(nombre: &str, programa: &str, modelo: Option<&str>) -> galgo_proto::AgentePropuesto {
+        galgo_proto::AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: modelo.map(String::from), programa: Some(programa.into()) }
     }
 
     /// Un Claude en el proyecto «plataforma», con carpeta.
@@ -6062,225 +6173,57 @@ mod propuestas_flujo_tests {
         std::mem::forget(_rx);
     }
 
+    /// Los frenos que no dependen de la persona se comprueban antes de crear nada: no se lanza ningún panel en estas pruebas.
     #[test]
-    fn solo_claude_propone_y_solo_una_propuesta_pendiente() {
+    fn solo_claude_crea_y_solo_en_su_proyecto() {
         let r = rt();
         let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
-        let _sh = vivo(&mut st, 2, "sh", true, Status::Idle);
-        st.panes.get_mut(&2).unwrap().cmd = vec!["/bin/zsh".into()];
+        let _pi = vivo(&mut st, 2, "pi-x", true, Status::Idle);
         st.panes.get_mut(&2).unwrap().workspace = Some("plataforma".into());
         let d = daemon_con(st);
-        let propone = |from: u32, agentes: Vec<AgentePropuesto>| Request::Proponer { proyecto: None, agentes };
-        let err = r.block_on(d.handle(Some(2), propone(2, vec![agente("r1")]))).unwrap_err().to_string();
+        let err = r.block_on(d.handle(Some(2), Request::Proponer { proyecto: None, agentes: vec![agente("r1", "pi", None)] })).unwrap_err().to_string();
         assert!(err.contains("solo Claude"), "{err}");
-        let ok = r.block_on(d.handle(Some(1), propone(1, vec![agente("r1")]))).unwrap();
-        assert_eq!(ok["estado"], "pendiente de aprobación");
-        let otra = r.block_on(d.handle(Some(1), propone(1, vec![agente("r2")]))).unwrap_err().to_string();
-        assert!(otra.contains("ya tienes una propuesta pendiente"), "{otra}");
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("otro".into()), agentes: vec![agente("r1", "pi", None)] })).unwrap_err().to_string();
+        assert!(err.contains("solo puedes crear agentes en tu proyecto"), "{err}");
     }
 
+    /// Un agente creado por otro no crea (no escala).
     #[test]
-    fn un_agente_creado_por_propuesta_no_propone() {
+    fn un_agente_creado_por_otro_no_crea() {
         let r = rt();
         let mut st = State { epoch: 0, ..State::default() };
-        claude(&mut st, 1, "nuevo");
+        claude(&mut st, 1, "hijo");
         st.panes.get_mut(&1).unwrap().creado_por_propuesta = true;
         let d = daemon_con(st);
-        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("x")] })).unwrap_err().to_string();
-        assert!(err.contains("no puede proponer"), "{err}");
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1", "pi", None)] })).unwrap_err().to_string();
+        assert!(err.contains("no crea agentes"), "{err}");
     }
 
-    /// Un panel no aprueba, no rechaza, no resuelve ni crea agentes de una propuesta: solo la persona (sin panel).
+    /// Límite por hora por agente: al llegar al tope no se crea más, y se dice cuándo.
     #[test]
-    fn un_panel_no_puede_aprobar_ni_resolver_ni_crear() {
+    fn el_limite_por_hora_por_agente_se_cumple() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let ahora = std::time::Instant::now();
+        st.creaciones.insert(1, (0..12).map(|_| ahora).collect());
+        let d = daemon_con(st);
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1", "pi", None)] })).unwrap_err().to_string();
+        assert!(err.contains("en la última hora"), "{err}");
+    }
+
+    /// Modelos según el programa: claude con los suyos, opencode sin modelo; también se comprueba antes de crear.
+    #[test]
+    fn el_modelo_depende_del_programa_antes_de_crear() {
         let r = rt();
         let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
         let d = daemon_con(st);
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
-        for req in [
-            Request::Propuestas,
-            Request::DecidirPropuesta { id: 1, aprobar: true, resumen: String::new() },
-            Request::ResolverPropuesta { id: 1, creados: vec![], fallidos: vec![] },
-        ] {
-            let err = r.block_on(d.handle(Some(1), req)).unwrap_err().to_string();
-            assert!(err.contains("solo la persona"), "{err}");
-        }
-        let spawn = Request::Spawn {
-            name: "x".into(), cmd: vec!["claude".into()], cwd: None, manager: None, inject: false, rows: 24, cols: 80,
-            workspace: None, worktree: None, orquestador: false, propuesta: Some(1), claude_argv: None,
-        };
-        let err = r.block_on(d.handle(Some(1), spawn)).unwrap_err().to_string();
-        assert!(err.contains("no crea agentes de una propuesta"), "{err}");
-        // La propuesta sigue pendiente: nada se aprobó desde el panel.
-        assert_eq!(d.state.lock().unwrap().pendientes().len(), 1);
-    }
-
-    /// La persona aprueba (sin panel): lo que se va a crear llega entero, y el resultado vuelve al proponente.
-    #[test]
-    fn aprobar_entrega_lo_que_se_crea_y_el_resultado_vuelve_al_proponente() {
-        let r = rt();
-        let mut st = State { epoch: 0, ..State::default() };
-        claude(&mut st, 1, "jefe");
-        let d = daemon_con(st);
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("nuevo".into()), agentes: vec![agente("r1")] })).map(|v| {
-            assert!(v["aviso"].as_str().unwrap().contains("no podrás delegarles"), "proyecto distinto: se avisa");
-        }).unwrap();
-        // Al aprobar hay que devolver la huella de lo que se mostró: la del daemon, aquí.
-        let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
-        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: mostrado })).unwrap();
-        assert_eq!(info["proyecto"], "nuevo");
-        assert_eq!(info["carpeta"], "/proyecto");
-        assert_eq!(info["agentes"][0]["nombre"], "r1");
-        assert_eq!(info["agentes"][0]["modelo"], "sonnet");
-        r.block_on(d.handle(None, Request::ResolverPropuesta { id: 1, creados: vec!["r1".into()], fallidos: vec![] })).unwrap();
-        assert!(avisos_de(&d, 1).iter().any(|t| t == "la persona aprobó tu propuesta: se crearon r1"), "{:?}", avisos_de(&d, 1));
-    }
-
-    #[test]
-    fn rechazar_avisa_al_proponente_y_no_crea_nada() {
-        let r = rt();
-        let mut st = State { epoch: 0, ..State::default() };
-        claude(&mut st, 1, "jefe");
-        let d = daemon_con(st);
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1")] })).unwrap();
-        let info = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false, resumen: String::new() })).unwrap();
-        assert!(info.is_null());
-        assert!(avisos_de(&d, 1).iter().any(|t| t == "la persona rechazó tu propuesta de r1: no se creó nada"), "{:?}", avisos_de(&d, 1));
-        assert!(d.state.lock().unwrap().pendientes().is_empty());
-    }
-}
-
-#[cfg(test)]
-mod huella_tests {
-    use super::fallos_orquestacion_tests::{rt, vivo};
-    use super::tests_fantasmas::daemon_con;
-    use super::*;
-    use galgo_proto::AgentePropuesto;
-
-    /// La aprobación solo crea lo que se mostró: si la propuesta cambió (otra huella), nada se crea y sigue pendiente.
-    #[test]
-    fn aprobar_con_una_huella_distinta_no_crea_nada() {
-        let r = rt();
-        let mut st = State { epoch: 0, ..State::default() };
-        let _j = vivo(&mut st, 1, "jefe", true, Status::Idle);
-        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
-        st.panes.get_mut(&1).unwrap().workspace = Some("plataforma".into());
-        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
-        let d = daemon_con(st);
-        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None, programa: None };
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![a] })).unwrap();
-        let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
-        let err = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: "otra-cosa".into() })).unwrap_err().to_string();
-        assert!(err.contains("cambió desde que la viste"), "{err}");
-        assert_eq!(d.state.lock().unwrap().pendientes().len(), 1, "sigue pendiente, no se creó nada");
-        r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: mostrado })).expect("con la huella mostrada sí");
-    }
-
-    /// El id lleva la época del daemon: tras un reinicio (otra época) no vuelve a salir un id ya visto.
-    #[test]
-    fn los_ids_llevan_la_epoca_del_daemon() {
-        let r = rt();
-        let mut st = State { epoch: 9, ..State::default() };
-        let _j = vivo(&mut st, 1, "jefe", true, Status::Idle);
-        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
-        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
-        let d = daemon_con(st);
-        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None, programa: None };
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("p".into()), agentes: vec![a] })).unwrap();
-        let id = d.state.lock().unwrap().pendientes()[0].id;
-        assert_eq!(id >> 32, 9, "la época va en la parte alta del id");
-    }
-}
-
-#[cfg(test)]
-mod tope_tests {
-    use super::fallos_orquestacion_tests::{rt, vivo};
-    use super::tests_fantasmas::daemon_con;
-    use super::*;
-    use galgo_proto::AgentePropuesto;
-
-    fn agentes(prefijo: &str, n: usize) -> Vec<AgentePropuesto> {
-        (0..n).map(|i| AgentePropuesto { nombre: format!("{prefijo}{i}"), papel: "x".into(), instrucciones: None, modelo: None, programa: None }).collect()
-    }
-
-    /// El tope cuenta las propuestas pendientes: dos proponentes de 4 en el mismo proyecto no pasan de 6.
-    #[test]
-    fn el_tope_cuenta_las_propuestas_pendientes() {
-        let r = rt();
-        let mut st = State { epoch: 0, ..State::default() };
-        for (id, nombre) in [(1u32, "a"), (2u32, "b")] {
-            let _x = vivo(&mut st, id, nombre, true, Status::Idle);
-            st.panes.get_mut(&id).unwrap().cmd = vec!["/bin/claude".into()];
-            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
-            st.panes.get_mut(&id).unwrap().cwd = Some("/proyecto".into());
-        }
-        let d = daemon_con(st);
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: agentes("a-", 4) })).unwrap();
-        let err = r.block_on(d.handle(Some(2), Request::Proponer { proyecto: None, agentes: agentes("b-", 4) })).unwrap_err().to_string();
-        assert!(err.contains("pasaría de 6"), "{err}");
-    }
-
-    /// Al aprobar se vuelve a contar: si mientras tanto aparecen agentes en el proyecto, la aprobación no pasa.
-    #[test]
-    fn aprobar_revalida_el_tope() {
-        let r = rt();
-        let mut st = State { epoch: 0, ..State::default() };
-        let _x = vivo(&mut st, 1, "jefe", true, Status::Idle);
-        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
-        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
-        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
-        let d = daemon_con(st);
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: agentes("a-", 4) })).unwrap();
-        let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
-        // Tres agentes nuevos llegan al proyecto por otra vía (aún sin hook): 1 + 3 + 4 = 8.
-        for id in [10u32, 11, 12] {
-            let _y = vivo(&mut d.state.lock().unwrap(), id, &format!("otro{id}"), false, Status::Idle);
-            let mut st = d.state.lock().unwrap();
-            // Lanzado como claude, aún sin hook: cuenta igual.
-            st.panes.get_mut(&id).unwrap().cmd = vec!["/bin/claude".into()];
-            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
-        }
-        let id = d.state.lock().unwrap().pendientes()[0].id;
-        let err = r.block_on(d.handle(None, Request::DecidirPropuesta { id, aprobar: true, resumen: mostrado })).unwrap_err().to_string();
-        assert!(err.contains("no se aprueba"), "{err}");
-    }
-}
-
-#[cfg(test)]
-mod decision_texto_tests {
-    use super::fallos_orquestacion_tests::{rt, vivo};
-    use super::tests_fantasmas::daemon_con;
-    use super::*;
-    use galgo_proto::AgentePropuesto;
-
-    /// Al rechazar, el proponente recibe la decisión tal cual: sin «falló», sin sufijo de agente, sin id, y su panel no
-    /// queda como fallido.
-    #[test]
-    fn rechazar_dice_la_decision_sin_sufijo_ni_fallo() {
-        let r = rt();
-        let mut st = State { epoch: 0, ..State::default() };
-        let mut rx = vivo(&mut st, 1, "jefe", true, Status::Idle);
-        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
-        st.panes.get_mut(&1).unwrap().workspace = Some("p".into());
-        st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
-        st.panes.get_mut(&1).unwrap().orquestador = true;
-        let d = daemon_con(st);
-        let a = AgentePropuesto { nombre: "revisor".into(), papel: "Revisa código".into(), instrucciones: None, modelo: None, programa: None };
-        r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![a] })).unwrap();
-        r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false, resumen: String::new() })).unwrap();
-        {
-            let st = d.state.lock().unwrap();
-            assert_ne!(st.panes[&1].status, Status::Failed, "el panel no se marca como fallido");
-        }
-        d.try_inject(1);
-        let mut escrito = String::new();
-        while let Ok(b) = rx.try_recv() {
-            escrito.push_str(&String::from_utf8_lossy(&b));
-        }
-        assert!(escrito.contains("[galgo] la persona rechazó tu propuesta de revisor: no se creó nada"), "{escrito:?}");
-        assert!(!escrito.contains("viene de otro agente") && !escrito.contains("falló") && !escrito.contains("#1"), "{escrito:?}");
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1", "claude", Some("gpt-5"))] })).unwrap_err().to_string();
+        assert!(err.contains("modelo no permitido para claude"), "{err}");
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1", "opencode", Some("deepseek"))] })).unwrap_err().to_string();
+        assert!(err.contains("opencode no admite modelo"), "{err}");
     }
 }
 

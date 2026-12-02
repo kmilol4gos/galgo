@@ -243,6 +243,8 @@ pub enum Request {
     },
     /// Propuestas pendientes de decisión (para la GUI).
     Propuestas,
+    /// Equipos creados desde la última vez (para el aviso de la persona). Solo la GUI lo pide.
+    EquiposNuevos,
     /// Lo siguiente que recibe el panel que lo pide (solo PI, cuando está libre): su tarea o sus resultados. El daemon
     /// no escribe nada en su terminal: la extensión lo envía con su propia API.
     Recoger,

@@ -262,6 +262,8 @@ struct App {
     build_daemon: Option<String>,
     /// Reinicio pedido con paneles vivos: (paneles que se cerrarán, de ellos Claude). Espera la confirmación de la persona.
     reinicio_confirmar: Option<(usize, usize)>,
+    /// Equipos que un agente acaba de crear y que la persona aún no ha visto: (creador, nombres, ids de sus paneles).
+    equipos_avisos: Vec<(String, Vec<String>, Vec<u32>)>,
     /// Llegó un aviso mientras había una lectura en vuelo: al volver, se pide otra (el daemon no avisa dos veces del
     /// mismo cambio, así que sin esto la pantalla se quedaría vieja).
     refresh_wanted: bool,
@@ -494,6 +496,9 @@ enum Message {
     MenuElegir(usize),
     ProgramasLeidos(Result<serde_json::Value, String>),
     VersionLeida(Result<serde_json::Value, String>),
+    EquiposLeidos(Result<serde_json::Value, String>),
+    OcultarEquipo,
+    CerrarEquipo,
     PedirReinicio,
     CancelarReinicio,
     ConfirmarReinicio,
@@ -2755,6 +2760,27 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
+        Message::EquiposLeidos(Ok(v)) => {
+            for e in v.as_array().cloned().unwrap_or_default() {
+                let creador = e["creador"].as_str().unwrap_or("").to_string();
+                let nombres: Vec<String> = e["nombres"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                let ids: Vec<u32> = e["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
+                app.equipos_avisos.push((creador, nombres, ids));
+            }
+            Task::none()
+        }
+        Message::EquiposLeidos(Err(_)) => Task::none(),
+        Message::OcultarEquipo => {
+            if !app.equipos_avisos.is_empty() {
+                app.equipos_avisos.remove(0);
+            }
+            Task::none()
+        }
+        Message::CerrarEquipo => {
+            // Cierra los paneles del equipo que se muestra (quitándolos de la lista) y deja el siguiente aviso, si lo hay.
+            let Some((_, _, ids)) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
+            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+        }
         Message::VersionLeida(Ok(v)) => {
             app.build_daemon = Some(v["build"].as_str().unwrap_or("desconocido").to_string());
             Task::none()
@@ -2798,7 +2824,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             // Los programas instalados se piden al arrancar (el selector de un proyecto vacío los necesita), no solo al abrir un menú.
             let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
             let version = if app.build_daemon.is_none() { send_request(Request::Version, Message::VersionLeida) } else { Task::none() };
-            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), cargar_preguntas(), programas, version])
+            let equipos = send_request(Request::EquiposNuevos, Message::EquiposLeidos);
+            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), cargar_preguntas(), programas, version, equipos])
         }
         Message::TareasLeidas(Ok(v)) => {
             if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
@@ -4587,6 +4614,29 @@ pub fn texto_reinicio(paneles: usize, claudes: usize) -> String {
     }
 }
 
+/// Aviso corto y no bloqueante de un equipo creado por un agente: «claude creó planner, impl y rev».
+fn aviso_equipo(app: &App) -> Element<'_, Message> {
+    use iced::widget::{button, row, Space};
+    use iced::Alignment;
+    let Some((creador, nombres, _)) = app.equipos_avisos.first() else {
+        return Space::with_height(0).into();
+    };
+    let lista = match nombres.len() {
+        0 => String::new(),
+        1 => nombres[0].clone(),
+        n => format!("{} y {}", nombres[..n - 1].join(", "), nombres[n - 1]),
+    };
+    let fila = row![
+        text(format!("{creador} creó {lista}")).size(theme::BODY_SIZE).color(theme::TEXT),
+        Space::with_width(Length::Fill),
+        button(text("Cerrar equipo").size(theme::SMALL_SIZE)).on_press(Message::CerrarEquipo).padding([4, 10]),
+        button(text("Ocultar").size(theme::SMALL_SIZE)).on_press(Message::OcultarEquipo).padding([4, 10]),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    container(fila).padding([6, 12]).width(Length::Fill).style(theme::surface(theme::SIDEBAR)).into()
+}
+
 /// La barra permanente de versión: aparece cuando el daemon que corre no es de esta build. Nunca reinicia sola.
 fn aviso_version(app: &App) -> Element<'_, Message> {
     use iced::widget::{button, row, Space};
@@ -4641,6 +4691,7 @@ fn view(app: &App) -> Element<'_, Message> {
     // Una sola fila arriba (pestañas), sobre la barra lateral y el cuerpo.
     let base: Element<'_, Message> = container(column![
         aviso_version(app),
+        aviso_equipo(app),
         chrome::tabs_bar(app),
         if marco().sidebar { row![chrome::sidebar_view(app), main].into() } else { main },
     ])

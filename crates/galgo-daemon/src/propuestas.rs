@@ -11,7 +11,6 @@ pub const MAX_AGENTES_PROYECTO: usize = 6;
 pub const MODELOS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 pub const MAX_PAPEL: usize = 40;
 pub const MAX_INSTRUCCIONES: usize = 2000;
-pub const MAX_PROYECTO: usize = 40;
 /// Tipo del mensaje que recibe el proponente cuando la persona decide: no es un resultado ni un fallo.
 pub const MENSAJE_PROPUESTA: &str = "propuesta";
 /// Espera de un agente tras un rechazo antes de volver a proponer.
@@ -77,23 +76,6 @@ pub fn escritura_mezclada(texto: &str) -> bool {
     let latina = texto.chars().any(|c| c.is_ascii_alphabetic());
     let otra = texto.chars().any(|c| matches!(c, '\u{0370}'..='\u{03FF}' | '\u{0400}'..='\u{04FF}'));
     latina && otra
-}
-
-/// Letras que se parecen a una latina (cirílicas y griegas): para comparar nombres como lo ve una persona.
-fn parecido_latino(c: char) -> char {
-    match c {
-        'а' => 'a', 'е' => 'e', 'о' => 'o', 'р' => 'p', 'с' => 'c', 'у' => 'y', 'х' => 'x', 'і' => 'i', 'ј' => 'j', 'ѕ' => 's',
-        'һ' => 'h', 'ԁ' => 'd', 'ԛ' => 'q', 'ԝ' => 'w', 'ӏ' => 'l', 'ѵ' => 'v', 'А' => 'a', 'Е' => 'e', 'О' => 'o', 'Р' => 'p',
-        'С' => 'c', 'Х' => 'x', 'І' => 'i', 'Ј' => 'j', 'Ѕ' => 's', 'Т' => 't', 'М' => 'm', 'Н' => 'h', 'В' => 'b', 'К' => 'k',
-        'α' => 'a', 'ο' => 'o', 'ρ' => 'p', 'ν' => 'v', 'ι' => 'i', 'κ' => 'k', 'υ' => 'u', 'χ' => 'x', 'τ' => 't', 'ε' => 'e',
-        'Α' => 'a', 'Ο' => 'o', 'Ρ' => 'p', 'Ε' => 'e', 'Τ' => 't', 'Ι' => 'i',
-        otro => otro,
-    }
-}
-
-/// Lo que una persona ve de un nombre: minúsculas y letras parecidas unificadas a latinas.
-pub fn esqueleto(texto: &str) -> String {
-    texto.chars().map(parecido_latino).collect::<String>().to_lowercase()
 }
 
 /// Un texto de una línea: sin saltos ni caracteres de control ni invisibles, con tope de longitud.
@@ -174,6 +156,11 @@ pub fn validar_agentes(agentes: &[AgentePropuesto], ya_existen: &[String], ya_en
 }
 
 /// Un modelo de PI: caracteres seguros, sin espacios y sin empezar por `-` (que sería un flag).
+/// Con qué programa arranca un agente propuesto (claude si no se dice).
+pub fn programa_de(a: &AgentePropuesto) -> &str {
+    a.programa.as_deref().unwrap_or("claude")
+}
+
 pub fn modelo_pi_valido(m: &str) -> bool {
     (1..=64).contains(&m.chars().count())
         && !m.starts_with('-')
@@ -232,51 +219,6 @@ impl Pane {
 impl State {
     /// Registra una propuesta de `from`. Valida todo lo que se crearía; devuelve su id y un aviso si el proyecto no es el
     /// del proponente (en ese caso no podrá delegarles).
-    pub fn proponer(&mut self, from: u32, proyecto: Option<String>, agentes: Vec<AgentePropuesto>) -> Result<(u64, Option<String>)> {
-        let Some(p) = self.panes.get(&from) else { bail!("no encuentro tu panel") };
-        if p.creado_por_propuesta {
-            bail!("un agente creado por una propuesta no puede proponer: solo lo hace un agente que tú creaste");
-        }
-        if !p.es_claude() {
-            bail!("solo Claude puede proponer agentes");
-        }
-        if self.propuestas.iter().any(|q| q.from == from && q.estado == Estado::Pendiente) {
-            bail!("ya tienes una propuesta pendiente de aprobación");
-        }
-        // Tras un rechazo, el mismo agente espera unos minutos antes de volver a proponer: no se empuja por insistencia.
-        if let Some(hasta) = self.enfriamiento.get(&from).filter(|h| std::time::Instant::now() < **h) {
-            let falta = hasta.duration_since(std::time::Instant::now()).as_secs() / 60 + 1;
-            bail!("tu última propuesta fue rechazada: espera {falta} min antes de proponer otra");
-        }
-        let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
-        let proyecto = match proyecto {
-            Some(x) => {
-                let nombre = texto_linea("el proyecto", &x, MAX_PROYECTO)?;
-                if escritura_mezclada(&nombre) {
-                    bail!("el nombre del proyecto mezcla alfabetos (latino con cirílico o griego): escríbelo con un solo alfabeto");
-                }
-                // Un nombre que se lee igual que un proyecto existente (letras parecidas) se rechaza: no se puede confundir.
-                let existentes: Vec<String> = self.panes.values().filter_map(|q| q.workspace.clone()).collect();
-                if let Some(parecido) = existentes.iter().find(|e| *e != &nombre && esqueleto(e) == esqueleto(&nombre)) {
-                    bail!("el proyecto «{nombre}» se parece demasiado a «{parecido}» (letras parecidas): usa otro nombre");
-                }
-                nombre
-            }
-            None => p.workspace.clone().ok_or_else(|| anyhow!("no estás en un proyecto: indica el nombre del proyecto"))?,
-        };
-        let aviso = (p.workspace.as_deref() != Some(proyecto.as_str())).then(|| {
-            "el proyecto no es el tuyo: no podrás delegarles tareas, porque la delegación es dentro de tu propio proyecto".to_string()
-        });
-        let nombre_proponente = p.name.clone();
-        let ya_en_proyecto = self.agentes_del_proyecto(&proyecto);
-        let nombres: Vec<String> = self.panes.values().map(|q| q.name.clone()).collect();
-        let agentes = validar_agentes(&agentes, &nombres, ya_en_proyecto)?;
-        // El id lleva la época del daemon: tras un reinicio no vuelve a salir uno ya visto (ver `State::epoch`).
-        self.next_propuesta += 1;
-        let id = (self.epoch << 32) | self.next_propuesta;
-        self.propuestas.push(Propuesta { id, from, from_name: nombre_proponente, proyecto, carpeta, agentes, estado: Estado::Pendiente });
-        Ok((id, aviso))
-    }
 
     /// Lo que la GUI muestra: las propuestas pendientes.
     pub fn pendientes(&self) -> Vec<PropuestaInfo> {
@@ -449,8 +391,6 @@ mod tests {
         assert!(escritura_mezclada("plataformа"), "la última letra es cirílica");
         assert!(!escritura_mezclada("plataforma"));
         assert!(!escritura_mezclada("проект"), "solo cirílico: no mezcla");
-        assert_eq!(esqueleto("сос"), esqueleto("coc"), "сос (cirílico) se lee como coc");
-        assert_ne!(esqueleto("optica"), esqueleto("optika"));
     }
 
     #[test]
@@ -461,25 +401,6 @@ mod tests {
         assert!(!es_claude_args("less claude/notas.md"));
     }
 
-    #[test]
-    fn tras_un_rechazo_el_agente_espera_antes_de_volver_a_proponer() {
-        use galgo_proto::AgentePropuesto;
-        let mut st = State { epoch: 0, ..State::default() };
-        let mut p = Pane::ghost(1, "jefe".into(), vec!["claude".into()], None, vec![], None, None);
-        p.ghost = false;
-        p.cwd = Some("/proyecto".into());
-        p.workspace = Some("p".into());
-        st.panes.insert(1, p);
-        // Un agente claude: el primer argumento de su línea de órdenes es claude.
-        st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
-        let a = || vec![AgentePropuesto { nombre: "r".into(), papel: "x".into(), instrucciones: None, modelo: None, programa: None }];
-        st.proponer(1, None, a()).unwrap();
-        st.decidir(1, false, "").unwrap();
-        let err = st.proponer(1, None, a()).unwrap_err().to_string();
-        assert!(err.contains("espera") && err.contains("min"), "{err}");
-        st.enfriamiento.insert(1, std::time::Instant::now() - std::time::Duration::from_secs(1));
-        assert!(st.proponer(1, None, a()).is_ok(), "pasada la espera, sí");
-    }
 }
 
 #[cfg(test)]

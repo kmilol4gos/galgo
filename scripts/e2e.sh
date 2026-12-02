@@ -1962,19 +1962,26 @@ sleep 0.3; ! galgo ls | grep -qE "queda148|fuera148"; check "ninguno de los dos 
 galgo stop >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
-echo "162. propuestas de agentes: solo Claude propone; un shell no; lo pendiente se dice"
+echo "162. crear agentes: solo Claude crea, en su proyecto; los rechazos se dicen antes de lanzar nada; no hay galgo_proponer"
 galgo ls >/dev/null 2>&1
 mkdir -p "$TMP/c162/bin"; printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' > "$TMP/c162/bin/claude"; chmod +x "$TMP/c162/bin/claude"
 galgo spawn shell162 --workspace prop162 -- bash --norc >/dev/null
 galgo spawn claude162 --workspace prop162 -- "$TMP/c162/bin/claude" >/dev/null
 sleep 2
-PROP='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"galgo_proponer","arguments":{"agentes":[{"nombre":"rev162","papel":"revisa"}]}}}'
+CREA='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"galgo_crear_agentes","arguments":{"agentes":[{"nombre":"rev162","papel":"revisa"}]}}}'
+AJENO='{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"galgo_crear_agentes","arguments":{"proyecto":"otro162","agentes":[{"nombre":"rev162","papel":"revisa"}]}}}'
+MALO='{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"galgo_crear_agentes","arguments":{"agentes":[{"nombre":"../x","papel":"revisa"}]}}}'
+LISTA='{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}}'
 INI='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-galgo send shell162 "printf '%s\n' '$INI' '$PROP' | GALGO_PANE=shell162 \"$ROOT/target/debug/galgo-mcp\" > $TMP/c162/shell.out" >/dev/null
-galgo send claude162 "printf '%s\n' '$INI' '$PROP' | GALGO_PANE=claude162 \"$ROOT/target/debug/galgo-mcp\" > $TMP/c162/claude.out" >/dev/null
+galgo send shell162 "printf '%s\n' '$INI' '$CREA' | GALGO_PANE=shell162 \"$ROOT/target/debug/galgo-mcp\" > $TMP/c162/shell.out" >/dev/null
+galgo send claude162 "printf '%s\n' '$INI' '$AJENO' '$MALO' '$LISTA' | GALGO_PANE=claude162 \"$ROOT/target/debug/galgo-mcp\" > $TMP/c162/claude.out" >/dev/null
 sleep 4
-grep -q "solo Claude" "$TMP/c162/shell.out"; check "un shell no propone: el daemon lo dice" $?
-grep -q "pendiente de aprobaci" "$TMP/c162/claude.out"; check "Claude propone y queda pendiente de aprobación" $?
+grep -q "solo Claude" "$TMP/c162/shell.out"; check "un shell no crea agentes: el daemon lo dice" $?
+grep -q "proyecto" "$TMP/c162/claude.out" && grep -q "otro162" "$TMP/c162/claude.out"; check "Claude no crea en otro proyecto" $?
+grep -q "nombre" "$TMP/c162/claude.out"; check "un nombre inválido se rechaza" $?
+grep -q '"galgo_crear_agentes"' "$TMP/c162/claude.out" && ! grep -q '"galgo_proponer"' "$TMP/c162/claude.out"; check "tools/list tiene galgo_crear_agentes y no galgo_proponer" $?
+! galgo ls | grep -q "rev162"; check "ningún agente se creó con los rechazos" $?
+galgo kill shell162 --remove >/dev/null 2>&1; galgo kill claude162 --remove >/dev/null 2>&1
 
 echo "163. retomar: la sesión de Claude sobrevive a reiniciar el daemon; el panel queda retomable y nada se lanza solo"
 mkdir -p "$TMP/c163/bin"; printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' > "$TMP/c163/bin/claude"; chmod +x "$TMP/c163/bin/claude"
