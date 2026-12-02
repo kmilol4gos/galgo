@@ -131,7 +131,7 @@ fn area_x() -> f32 {
 
 /// Origen vertical del área de paneles: bajo la fila de pestañas y el margen del marco.
 fn area_y() -> f32 {
-    top_h() + OUTER_PAD
+    top_h() + OUTER_PAD + chrome::PILL_ROW_H
 }
 fn status_h() -> f32 {
     if marco().status { STATUS_H } else { 0.0 }
@@ -4891,7 +4891,7 @@ fn view(app: &App) -> Element<'_, Message> {
     // `terminal_area`) no cambia de alto cuando aparece o desaparece un aviso. Antes, cada aviso encogía el terminal sin que
     // el PTY lo supiera: el corte de filas y los SIGWINCH espurios (informe del revisor, causas 1, 3 y 4).
     // Dos tarjetas flotantes sobre el marco: barra lateral y terminal (con sus chips al pie). Las pestañas van arriba.
-    let tarjeta_principal: Element<'_, Message> = container(main)
+    let tarjeta_principal: Element<'_, Message> = container(column![chrome::pestanas_fila(app), main])
         .width(Length::Fill)
         .height(Length::Fill)
         .clip(true)
@@ -5091,6 +5091,8 @@ fn main() -> iced::Result {
             // la barra de estado, oculta por defecto.
             let flag = |clave: &str| prefs::get(&prefs, clave).and_then(|v| v.as_bool()).unwrap_or(false);
             let barra_por_defecto = prefs::get(&prefs, "sidebar").and_then(|v| v.as_bool()).unwrap_or(true);
+            // Chips bajo el terminal (la barra de estado) se ven por defecto, como en la maqueta.
+            let chips_por_defecto = prefs::get(&prefs, "status").and_then(|v| v.as_bool()).unwrap_or(true);
             // Zoom de letra: el último que se eligió (0 = normal).
             let confianza = prefs::get(&prefs, "team_trust").unwrap_or_else(|| serde_json::json!({}));
             let zoom_guardado = prefs::get(&prefs, "zoom").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -5102,7 +5104,7 @@ fn main() -> iced::Result {
                 sidebar: barra_por_defecto,
                 copia_osc52: prefs::get(&prefs, "osc52_copy").and_then(|v| v.as_bool()).unwrap_or(true),
                 team_trust: confianza,
-                status: flag("status"),
+                status: chips_por_defecto,
                 prefs_path: Some(prefs),
                 ..Default::default()
             };
@@ -5600,6 +5602,22 @@ mod tests {
         app.panes.push(pane_info(2, "otro", Status::Idle));
         app.panes[1].workspace = Some("otro/rama".into());
         assert_eq!(top_h(), TABS_H, "dos carpetas: sigue una sola fila");
+    }
+
+    /// Las filas que el PTY recibe son las que caben en el rectángulo que se dibuja: la última fila entera cabe y la
+    /// siguiente no. Con la barra de estado (chips) encendida y apagada, y varios tamaños de ventana.
+    #[test]
+    fn filas_del_pty_son_las_que_se_dibujan() {
+        for status in [false, true] {
+            for window in [(1200.0, 750.0), (900.0, 650.0), (1100.0, 700.0)] {
+                MARCO.with(|m| m.set(Marco { sidebar: true, status, cabecera: false }));
+                let rect = terminal_area(window, 0.0, 0.0);
+                let filas = grid_in(rect).0 as f32;
+                let primera = leaf_top();
+                assert!(primera + filas * line_h() + LEAF_PAD <= rect.h + 0.5, "{window:?} status={status}: sobran filas en el PTY");
+                assert!(primera + (filas + 1.0) * line_h() + LEAF_PAD > rect.h, "{window:?} status={status}: faltan filas en el PTY");
+            }
+        }
     }
 
     /// El tamaño del PTY (filas y columnas) no depende de los avisos: el de versión nueva no mueve la terminal.

@@ -488,12 +488,21 @@ fn encajar(items: Vec<Item<'_>>, ancho: f32) -> Element<'_, Message> {
     container(fila).width(Length::Fill).clip(true).into()
 }
 
+/// Altura de la fila de píldoras de pestañas, dentro de la tarjeta del terminal (sobre el área de paneles).
+pub const PILL_ROW_H: f32 = 40.0;
+
+/// Fila de píldoras de pestañas: encaja las pestañas en su anchura real y arrastra la ventana por el hueco.
+pub fn pestanas_fila(app: &App) -> Element<'_, Message> {
+    let pestanas = mouse_area(iced::widget::responsive(move |size| encajar(items_de_pestanas(app), size.width)))
+        .on_press(Message::DragWindow);
+    container(pestanas).width(Length::Fill).height(Length::Fixed(PILL_ROW_H)).align_y(Alignment::Center).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 8.0, right: 8.0 }).into()
+}
+
 pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     // Las pestañas ocupan lo que sobra y se encajan con su anchura real (responsive). Los controles de la derecha
     // van fuera de ese hueco: siempre se ven enteros.
-    let pestanas = mouse_area(iced::widget::responsive(move |size| encajar(items_de_pestanas(app), size.width)))
-        .on_press(Message::DragWindow);
-    let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), pestanas]
+    // Las pestañas no van aquí: van en su fila de píldoras, dentro de la tarjeta del terminal (`pestanas_fila`).
+    let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), Space::with_width(Length::Fill)]
         .spacing(4)
         .align_y(Alignment::Center)
         .height(TABS_H);
@@ -786,12 +795,18 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
         }
     }
     right = right.push(text(clock_hm()).size(theme::SMALL_SIZE + 1.0).color(theme::DIM));
-    let bar = row![container(left).clip(true), Space::with_width(Length::Fill), right]
+    // Chips: cada grupo es una píldora sobre la tarjeta del terminal.
+    let bar = row![chip(left.into()), Space::with_width(Length::Fill), chip(right.into())]
         .spacing(12)
         .align_y(Alignment::Center)
         .padding([0, 12])
         .height(STATUS_H - 1.0);
-    column![theme::rule(false), container(bar).width(Length::Fill).style(theme::surface(SIDEBAR))].into()
+    column![container(bar).width(Length::Fill).style(theme::surface(theme::CARD))].into()
+}
+
+/// Una píldora de chip: el grupo de la barra de estado sobre el fondo de la tarjeta.
+fn chip<'a>(c: Element<'a, Message>) -> Element<'a, Message> {
+    container(c).padding([3, 10]).style(theme::card(SIDEBAR)).into()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
