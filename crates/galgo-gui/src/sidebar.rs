@@ -207,6 +207,48 @@ mod tests {
         assert_eq!(provider(&p), "shell");
         assert_eq!(model(&p), None);
     }
+
+
+    /// F2: los agentes van por prioridad («te necesita» > «trabajando» > «libre»), y dentro de cada grupo, en orden
+    /// estable (por id). Cruza proyectos: el orden no depende de la rama.
+    #[test]
+    fn agentes_por_prioridad_y_orden_estable() {
+        let mut v = vec![
+            pane(1, Some("a/main"), Status::Idle),
+            pane(2, Some("b/dev"), Status::Working),
+            pane(3, Some("a/main"), Status::Blocked),
+            pane(4, Some("b/dev"), Status::Idle),
+            pane(5, Some("a/main"), Status::Working),
+            pane(6, Some("c/x"), Status::Blocked),
+        ];
+        for p in v.iter_mut() {
+            p.agent = true;
+        }
+        let orden: Vec<u32> = agents_sorted(&v).into_iter().map(|p| p.id).collect();
+        assert_eq!(orden, vec![3, 6, 2, 5, 1, 4], "te necesita, luego trabajando, luego libre; cada grupo por id");
+        // Estable: volver a ordenar la misma lista da lo mismo.
+        let otra: Vec<u32> = agents_sorted(&v).into_iter().map(|p| p.id).collect();
+        assert_eq!(orden, otra);
+    }
+
+    /// F2: el programa que se muestra es el que se detectó (el proceso real o su marca), no el comando escrito, y nunca
+    /// aparece mezclado («pi · claude») ni repetido.
+    #[test]
+    fn programa_real_detectado_y_sin_repetir() {
+        // Un shell que ejecuta `pi`: el programa detectado es pi, aunque el comando escrito sea el shell.
+        let mut p = pane(1, Some("a/main"), Status::Working);
+        p.cmd = vec!["/bin/zsh".into()];
+        p.programa = Some("pi".into());
+        p.agent = true;
+        assert_eq!(provider(&p), "pi");
+        // Sin programa detectado, el comando dice claude: se muestra claude, una sola vez.
+        let mut q = pane(2, Some("a/main"), Status::Idle);
+        q.cmd = vec!["/usr/local/bin/claude".into()];
+        q.agent = true;
+        assert_eq!(provider(&q), "claude");
+        assert!(!provider(&q).contains('·') && !provider(&p).contains('·'), "nunca «pi · claude» en el proveedor");
+        assert_ne!(provider(&q), q.name, "el proveedor no repite el nombre del agente");
+    }
 }
 
 #[cfg(test)]

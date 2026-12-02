@@ -642,6 +642,10 @@ enum Message {
     SetOsc52(bool),
     /// Elige un workspace por su clave (B4): la barra de sesiones y la paleta no usan posiciones.
     SelectWorkspace(String),
+    /// ⌘n: selecciona el proyecto n-ésimo de la barra (su primer panel). Índice desde 0.
+    SelectProyecto(usize),
+    /// ⌥n: pestaña n-ésima de la fila (antes ⌘n). Índice desde 0.
+    SelectRowAtAlt(usize),
     /// Eco de una tecla: pide solo la pantalla del panel enfocado (B7), sin sondear los demás.
     Echo,
     CloseSettings,
@@ -699,7 +703,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         let n = p.agentes.len();
         items.push(PaletteItem { label: format!("Propuesta · «{}» propone {n} agente{}", p.proponente, if n == 1 { "" } else { "s" }), detail: "propuesta".into(), message: Message::OpenPropuesta(p.id) });
     }
-    let commands: [(&str, &str, Message); 28] = [
+    let commands: [(&str, &str, Message); 30] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -708,6 +712,8 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Equipo: opencode + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(2))),
         ("Equipo: jefe + worker", "", Message::LaunchDuo),
         ("Nueva pestaña en este proyecto", "Cmd+T", Message::NewTab),
+        ("Ir al proyecto 1 (barra lateral)", "Cmd+1 … Cmd+9", Message::SelectProyecto(0)),
+        ("Ir a la pestaña 1 del proyecto", "Opt+1 … Opt+9", Message::SelectRowAtAlt(0)),
         ("Lanzar agente…", "Cmd+Shift+L", Message::OpenLauncher),
         ("Cerrar panel", "Cmd+W", Message::CloseFocused),
         ("Siguiente que necesita atención", "Cmd+Shift+U", Message::NextAttention),
@@ -772,10 +778,6 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         ("=", _) | ("+", _) => Some(Message::Zoom(1)),
         ("-", false) => Some(Message::Zoom(-1)),
         ("0", false) => Some(Message::Zoom(0)),
-        (d, false) => match d.parse::<usize>() {
-            Ok(n @ 1..=9) => Some(Message::SelectRowAt(n - 1)),
-            _ => None,
-        },
         _ => None,
     }
 }
@@ -3264,6 +3266,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::SelectProyecto(i) => {
+            let primero = sidebar::tree(&app.panes).get(i).and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id);
+            match primero {
+                Some(id) => select(app, id),
+                None => Task::none(),
+            }
+        }
+        Message::SelectRowAtAlt(n) => update(app, Message::SelectRowAt(n)),
         Message::SelectWorkspace(key) => match workspace_focus(app, &key) {
             Some(id) => select(app, id),
             None => Task::none(),
@@ -4211,7 +4221,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     return update(app, Message::AbrirMenu(Menu::Contexto(id)));
                 }
             }
-            // Atajos de proyecto (⌘1…⌘9 del agente, ⌘J, Ctrl+Tab, ⌘⌥←/→): solo sin diálogos abiertos.
+            // ⌥1…⌥9: pestaña n de la fila (la fila del proyecto). Solo Opción, sin ⌘.
+            if modifiers.alt() && !modifiers.command() && !modifiers.control() && app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
+                if let Key::Character(c) = &key {
+                    if let Ok(n @ 1..=9) = c.as_str().parse::<usize>() {
+                        return update(app, Message::SelectRowAtAlt(n - 1));
+                    }
+                }
+            }
+            // Atajos de proyecto (⌘1…⌘9 eligen proyecto, ⌘J, Ctrl+Tab, ⌘⌥←/→): solo sin diálogos abiertos.
             if app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
                 if let Some(message) = proyecto::atajo(app, &key, modifiers) {
                     return update(app, message);
@@ -6197,11 +6215,11 @@ mod tests {
         assert!(matches!(shortcut(&k("w"), cmd), Some(Message::CloseFocused)));
         assert!(matches!(shortcut(&k("U"), shift), Some(Message::NextAttention)));
         assert!(matches!(shortcut(&k("l"), shift), Some(Message::OpenLauncher)));
-        assert!(matches!(shortcut(&k("3"), cmd), Some(Message::SelectRowAt(2))));
+        assert!(shortcut(&k("3"), cmd).is_none(), "⌘3 es proyecto (proyecto.rs), no pestaña");
         assert!(matches!(shortcut(&k("{"), cmd | shift), Some(Message::NextTab(-1))), "Cmd+Shift+[ va a la anterior");
         assert!(matches!(shortcut(&k("}"), cmd | shift), Some(Message::NextTab(1))), "Cmd+Shift+] va a la siguiente");
         assert!(matches!(shortcut(&k("0"), cmd), Some(Message::Zoom(0))), "Cmd+0 vuelve al tamaño de letra normal");
-        assert!(shortcut(&k("9"), cmd).is_some());
+        assert!(shortcut(&k("9"), cmd).is_none(), "⌘9 es proyecto (proyecto.rs)");
     }
 
     /// ⌘⇧Enter maximiza el enfocado de un split: ocupa toda el área y se redimensiona a ella; enfocar otro panel

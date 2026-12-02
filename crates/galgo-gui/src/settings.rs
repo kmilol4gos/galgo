@@ -58,11 +58,12 @@ pub fn install_args(agent: &str, apply: bool) -> Vec<String> {
 }
 
 /// Atajos de la ventana, tal como se muestran en la sección Shortcuts.
-pub const SHORTCUTS: [(&str, &str); 14] = [
+pub const SHORTCUTS: [(&str, &str); 15] = [
     ("Cmd+N", "Nuevo proyecto"),
     ("Cmd+T", "Nueva pestaña en el proyecto"),
     ("Cmd+W", "Cerrar el panel enfocado"),
-    ("Cmd+1 … Cmd+9", "Ir al agente n del proyecto"),
+    ("Cmd+1 … Cmd+9", "Ir al proyecto n (barra lateral)"),
+    ("Opt+1 … Opt+9", "Ir a la pestaña n del proyecto"),
     ("Cmd+Shift+U", "Siguiente panel que necesita atención"),
     ("Cmd+Shift+L", "Lanzar agente"),
     ("Cmd+K  ·  Cmd+Shift+P", "Paleta de comandos"),

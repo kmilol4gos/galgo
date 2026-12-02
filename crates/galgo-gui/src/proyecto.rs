@@ -322,9 +322,9 @@ pub fn mover(actual: usize, delta: isize, n: usize) -> usize {
     (actual as isize + delta).rem_euclid(n as isize) as usize
 }
 
-/// Atajos de proyecto (docs/diseno-proyectos.md). Con un proyecto activo, ⌘1…⌘9 eligen su agente; ⌘J salta a quien
-/// espera; Ctrl+Tab vuelve al agente anterior; ⌘⌥←/→ cambian de proyecto. Lo que no es de proyecto devuelve `None` y
-/// sigue su camino (⌘1…⌘9 sin proyecto, cambian de fila de la barra como antes).
+/// Atajos de proyecto. ⌘1…⌘9 eligen el proyecto n-ésimo de la barra lateral (maqueta v2); ⌥1…⌥9 eligen la pestaña
+/// n-ésima de la fila (en la ventana, no aquí). ⌘J salta a quien espera; Ctrl+Tab vuelve al panel anterior; ⌘⌥←/→
+/// cambian de proyecto.
 pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Message> {
     if mods.control() && matches!(key, Key::Named(Named::Tab)) {
         return Some(Message::PanelAnterior);
@@ -342,11 +342,9 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
             if letra == "a" && mods.shift() && !mods.alt() && activa(app).is_some() {
                 return Some(Message::AbrirMenu(Menu::Agregar));
             }
+            // ⌘1…⌘9: proyecto n-ésimo de la barra lateral (con o sin proyecto activo).
             let n: usize = letra.parse().ok()?;
-            let key_activa = activa(app)?;
-            let paneles = paneles_de(app, &key_activa);
-            (!mods.alt() && (1..=9).contains(&n)).then_some(())?;
-            paneles.get(n - 1).map(|p| Message::Select(p.id))
+            (!mods.alt() && (1..=9).contains(&n)).then_some(Message::SelectProyecto(n - 1))
         }
         Key::Named(Named::ArrowLeft) if mods.alt() => Some(Message::ProyectoVecino(-1)),
         Key::Named(Named::ArrowRight) if mods.alt() => Some(Message::ProyectoVecino(1)),
@@ -514,9 +512,9 @@ mod tests {
         app.panes.push(p);
     }
 
-    /// Con un proyecto activo, ⌘n elige el n-ésimo agente del proyecto; sin proyecto, ⌘n no es de proyecto.
+    /// ⌘n elige el proyecto n-ésimo de la barra lateral (con o sin proyecto activo). Ya no elige agente.
     #[test]
-    fn cmd_numero_elige_agente_del_proyecto() {
+    fn cmd_numero_elige_proyecto_de_la_barra() {
         use iced::keyboard::Modifiers;
         let mut app = App::default();
         app.explicit.insert("plataforma".into(), "/tmp/p".into());
@@ -526,10 +524,10 @@ mod tests {
         app.layouts.new_tab("plataforma", 1);
         app.layouts.new_tab("plataforma", 2);
         let tecla = Key::Character("2".into());
-        assert!(matches!(atajo(&app, &tecla, Modifiers::COMMAND), Some(Message::Select(2))));
-        assert!(atajo(&app, &Key::Character("3".into()), Modifiers::COMMAND).is_none(), "fuera del proyecto, no hay agente 3");
+        assert!(matches!(atajo(&app, &tecla, Modifiers::COMMAND), Some(Message::SelectProyecto(1))), "⌘2 es el proyecto 2");
         let sin = App::default();
-        assert!(atajo(&sin, &tecla, Modifiers::COMMAND).is_none(), "sin proyecto, ⌘2 sigue siendo de la barra");
+        assert!(matches!(atajo(&sin, &tecla, Modifiers::COMMAND), Some(Message::SelectProyecto(1))), "también sin proyecto activo"); 
+        assert!(atajo(&app, &tecla, Modifiers::ALT).is_none(), "⌥2 (sin ⌘) lo atiende la ventana: pestaña 2"); 
     }
 
     /// ⌘J salta a quien espera y rota entre varios; Ctrl+Tab vuelve al panel anterior.
