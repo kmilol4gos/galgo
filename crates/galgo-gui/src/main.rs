@@ -4725,10 +4725,23 @@ fn screen_view(snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resa
         let selected = sel.and_then(|s| selected_cols(s, r as u16, snap.cols));
         let sin_cajas = glifos_de_texto(quitar_cajas(runs, r as u16, &mut capa));
         let hits: Vec<(u16, u16, bool)> = resaltes.iter().filter(|h| h.0 as usize == r).map(|h| (h.1, h.2, h.3)).collect();
-        let spans = spans_for_line(&sin_cajas, cursor, selected, &hits);
-        lines = lines.push(
-            rich_text(spans).size(font_size()).font(terminal_font()).line_height(iced::widget::text::LineHeight::Absolute(line_h().into())).wrapping(iced::widget::text::Wrapping::None),
-        );
+        // Caché por fila: la fila se reconstruye solo si cambia su contenido o lo que la pinta (cursor, selección, resaltes,
+        // tamaño de letra). Una tecla cambia una fila; el resto de la pantalla no se vuelve a dar forma de texto.
+        let dep = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            sin_cajas.hash(&mut h);
+            cursor.map(|(c, m)| (c, std::mem::discriminant(&m))).hash(&mut h);
+            selected.hash(&mut h);
+            hits.hash(&mut h);
+            font_size().to_bits().hash(&mut h);
+            line_h().to_bits().hash(&mut h);
+            h.finish()
+        };
+        lines = lines.push(iced::widget::lazy(dep, move |_| {
+            let spans = spans_for_line(&sin_cajas, cursor, selected, &hits);
+            rich_text(spans).size(font_size()).font(terminal_font()).line_height(iced::widget::text::LineHeight::Absolute(line_h().into())).wrapping(iced::widget::text::Wrapping::None)
+        }));
     }
     // Las cajas van encima del texto, en la misma rejilla: cada celda ocupa exactamente cw × lh.
     let (ancho, alto) = (snap.cols as f32 * cell_w(), snap.lines.len() as f32 * line_h());

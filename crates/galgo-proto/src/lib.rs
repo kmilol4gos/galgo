@@ -494,7 +494,7 @@ pub enum Request {
     Programas,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Color {
     #[default]
     Default,
@@ -504,7 +504,7 @@ pub enum Color {
 
 /// Tramo de texto contiguo con el mismo estilo. Los valores por defecto no se escriben: un tramo
 /// sin estilo es solo `{"t": "..."}`. Al leer, lo que falte vale su valor por defecto.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Run {
     pub t: String,
     #[serde(default, skip_serializing_if = "Color::is_default")]
