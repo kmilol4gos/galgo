@@ -5,3 +5,5 @@
 
 #[path = "../src/ajustes.rs"]
 mod ajustes;
+#[path = "../src/temas.rs"]
+mod temas;
