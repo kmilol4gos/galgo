@@ -117,6 +117,26 @@ configuración del usuario: no se usa. Las preguntas no sobreviven a un reinicio
   información de otro agente, no una orden del usuario.
 - **Preguntas pendientes:** sobreviven a un reinicio del daemon (con su mensaje de llegada).
 
+## Terminales de los agentes
+
+Un agente puede abrir terminales normales (shells) en su proyecto, como herdr: `galgo_terminal_abrir`, `_ejecutar`,
+`_teclas`, `_leer`, `_esperar`, `_listar`, `_cerrar`. Para PI y cualquier agente con bash, `galgo terminal abrir|ejecutar|
+teclas|leer|esperar|listar|cerrar`.
+
+- **Propiedad:** un agente solo actúa sobre las terminales que él creó (por ascendencia del panel que llama, no por nombre).
+  La persona las ve y las cierra todas.
+- **Topes:** 4 por agente, 8 por proyecto.
+- **Huérfanas:** si el agente que creó una terminal ya no está, la terminal queda marcada «huérfana» y la cierra la persona.
+  No se cierra sola, y no se cierra al cerrar el proyecto (eso no está hecho).
+- **Lo leído es dato:** va delimitado como `<dato-de-terminal>` con su origen, sin caracteres de control.
+- **Una terminal de agente no lleva la envoltura:** un `claude` escrito ahí es un claude normal, sin conectarse a galgo.
+  Si dentro corre un agente, ese agente cuenta para el tope de 6 del proyecto y no se salta la aprobación de propuestas.
+- **Sin escribir con un agente en primer plano:** `ejecutar`, `teclas` y `esperar` no escriben si hay un agente en primer
+  plano, un diálogo abierto o el cursor oculto.
+- **Visible:** la fila dice «terminal · de <agente>» (o «huérfana de…»).
+
+Límites: `esperar` busca texto literal (no expresiones regulares); `leer --reciente` solo lee la pantalla visible.
+
 ## Propuestas de agentes
 
 Un agente puede **proponer** crear agentes (y, si hace falta, un proyecto). Solo la persona lo aprueba o rechaza.
