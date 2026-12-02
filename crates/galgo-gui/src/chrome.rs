@@ -103,6 +103,41 @@ pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
     (who, theme::DIM)
 }
 
+/// Carril de íconos (ventanas de 900 px o menos): inicial de cada proyecto y, debajo, la insignia de cada agente con
+/// su anillo de estado. Un clic selecciona; el texto completo vuelve al ensanchar la ventana.
+fn rail_view(app: &App) -> Element<'_, Message> {
+    let mut col = column![].spacing(8).align_x(Alignment::Center);
+    for project in sidebar::tree(&app.panes) {
+        let inicial = project.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
+        let mut b = theme::btn(container(text(inicial).size(theme::BODY_SIZE).color(TEXT)).width(Length::Fixed(34.0)).height(Length::Fixed(34.0)).align_x(Alignment::Center).align_y(Alignment::Center))
+            .padding(0)
+            .style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() });
+        if let Some(id) = primero {
+            b = b.on_press(Message::Select(id));
+        }
+        col = col.push(b);
+    }
+    col = col.push(Space::with_height(6));
+    for pane in sidebar::agents_sorted(&app.panes).into_iter().filter(|p| p.agent) {
+        let provider = sidebar::provider(pane);
+        let color = theme::status_color(pane.status);
+        let anillo = container(badge(&provider))
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(26.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style { border: Border { color, width: 2.0, radius: 13.0.into() }, ..Default::default() });
+        col = col.push(theme::btn(anillo).padding(0).style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() }).on_press(Message::Select(pane.id)));
+    }
+    container(scrollable(container(col).padding([8, 0]).width(Length::Fill)).height(Length::Fill))
+        .width(Length::Fixed(RAIL_W - 1.0))
+        .height(Length::Fill)
+        .clip(true)
+        .style(theme::card(SIDEBAR))
+        .into()
+}
+
 /// Carpeta bajo el nombre del proyecto: la ruta con ~ si cabe; si es larga, «~/…/carpeta» (solo la final).
 pub fn carpeta_de_proyecto(cwd: &str) -> String {
     let corta = tilde(cwd);
@@ -343,6 +378,9 @@ pub fn clock_hm() -> String {
 }
 
 pub fn sidebar_view(app: &App) -> Element<'_, Message> {
+    if marco().rail {
+        return rail_view(app);
+    }
     let search = theme::btn(
         row![text("Buscar agente o acción").size(theme::SMALL_SIZE + 1.0).color(theme::DIM), Space::with_width(Length::Fill), theme::keycap("⌘K")]
             .align_y(Alignment::Center),

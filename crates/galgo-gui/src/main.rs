@@ -49,6 +49,9 @@ use std::sync::{mpsc, OnceLock};
 
 const FONT_SIZE: f32 = 14.0;
 const SIDEBAR_W: f32 = 248.0;
+/// Carril de íconos de la barra lateral (ventanas de RAIL_MAX_W px o menos).
+const RAIL_W: f32 = 56.0;
+const RAIL_MAX_W: f32 = 900.0;
 
 /// Paso de zoom de la fuente del terminal (Cmd+= / Cmd+- / Cmd+0): 0 es el tamaño base. Global porque la geometría
 /// (celdas, filas, ratón) se calcula en funciones puras que no reciben la app.
@@ -101,6 +104,8 @@ fn leaf_top() -> f32 {
 #[derive(Clone, Copy)]
 struct Marco {
     sidebar: bool,
+    /// Ventana de 900 px o menos: la barra lateral se queda en un carril de íconos (F4).
+    rail: bool,
     status: bool,
     /// La cabecera del panel se ve (hay splits en la pestaña visible, o un panel maximizado).
     cabecera: bool,
@@ -108,14 +113,20 @@ struct Marco {
 // Por hilo: la app entera (update y view) corre en el hilo principal, y cada prueba tiene el suyo, así que las
 // pruebas en paralelo no se pisan la geometría.
 thread_local! {
-    static MARCO: std::cell::Cell<Marco> = const { std::cell::Cell::new(Marco { sidebar: false, status: false, cabecera: false }) };
+    static MARCO: std::cell::Cell<Marco> = const { std::cell::Cell::new(Marco { sidebar: false, rail: false, status: false, cabecera: false }) };
 }
 
 fn marco() -> Marco {
     MARCO.with(|m| m.get())
 }
 fn sidebar_w() -> f32 {
-    if marco().sidebar { SIDEBAR_W + CARD_GAP } else { 0.0 }
+    if marco().rail {
+        RAIL_W + CARD_GAP
+    } else if marco().sidebar {
+        SIDEBAR_W + CARD_GAP
+    } else {
+        0.0
+    }
 }
 
 /// Margen exterior del marco: las tarjetas (barra y terminal) no tocan el borde de la ventana.
@@ -151,7 +162,7 @@ fn term_origin() -> (f32, f32) {
 /// Geometría del marco que corresponde al estado de la app (función pura, para probarla).
 fn marco_para(app: &App) -> Marco {
     let dividida = focus_key(app).and_then(|k| app.layouts.active_tab(&k)).is_some_and(|t| matches!(t.root, layout::Node::Split { .. }));
-    Marco { sidebar: app.sidebar, status: app.status, cabecera: dividida || maximized(app).is_some() }
+    Marco { sidebar: app.sidebar, rail: app.sidebar && app.window.0 <= RAIL_MAX_W, status: app.status, cabecera: dividida || maximized(app).is_some() }
 }
 
 /// Fija la geometría del marco según el estado de la app.
@@ -690,7 +701,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     if proyecto::activa(app).is_some_and(|k| proyecto::paneles_de(app, &k).iter().any(|p| p.retomable)) {
         items.push(PaletteItem { label: "Retomar todos los agentes de este proyecto".into(), detail: "sesiones de Claude tras un reinicio".into(), message: Message::RetomarProyecto });
     }
-    let commands: [(&str, &str, Message); 30] = [
+    let commands: [(&str, &str, Message); 31] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -708,7 +719,8 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Lanzar Claude aquí", "", Message::Launch(launch::Agent::Claude)),
         ("Lanzar Codex aquí", "", Message::Launch(launch::Agent::Codex)),
         ("Lanzar PI aquí", "", Message::Launch(launch::Agent::Pi)),
-        ("Limpiar la pantalla", "Cmd+K", Message::ClearScreen),
+        ("Limpiar la pantalla", "Cmd+Shift+K", Message::ClearScreen),
+        ("Ajustes…", "Cmd+,", Message::OpenSettings),
         ("Mostrar u ocultar la barra lateral", "Cmd+B", Message::ToggleSidebar),
         ("Mostrar u ocultar la barra de estado", "Cmd+/", Message::ToggleStatus),
         ("Dividir a la derecha", "Cmd+D", Message::SplitFocused(true)),
@@ -744,7 +756,8 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         ("p", true) => Some(Message::OpenPalette),
         ("j", true) => Some(Message::OpenQuien),
         ("r", true) => Some(Message::RetomarFocused),
-        ("k", false) => Some(Message::ClearScreen),
+        ("k", false) => Some(Message::OpenPalette),
+        ("k", true) => Some(Message::ClearScreen),
         (",", false) => Some(Message::OpenSettings),
         ("n", true) => Some(Message::OpenNewNamedWorkspace),
         ("a", true) => Some(Message::AbrirMenu(Menu::Agregar)),
@@ -4824,7 +4837,7 @@ fn view(app: &App) -> Element<'_, Message> {
         .into();
     let cuerpo_tarjetas: Element<'_, Message> = if marco().sidebar {
         let barra = container(chrome::sidebar_view(app))
-            .width(Length::Fixed(SIDEBAR_W))
+            .width(Length::Fixed(if marco().rail { RAIL_W } else { SIDEBAR_W }))
             .height(Length::Fill)
             .clip(true)
             .style(theme::card(theme::SIDEBAR));
@@ -5531,7 +5544,7 @@ mod tests {
     fn filas_del_pty_son_las_que_se_dibujan() {
         for status in [false, true] {
             for window in [(1200.0, 750.0), (900.0, 650.0), (1100.0, 700.0)] {
-                MARCO.with(|m| m.set(Marco { sidebar: true, status, cabecera: false }));
+                MARCO.with(|m| m.set(Marco { sidebar: true, rail: false, status, cabecera: false }));
                 let rect = terminal_area(window, 0.0, 0.0);
                 let filas = grid_in(rect).0 as f32;
                 let primera = leaf_top();
@@ -6547,7 +6560,8 @@ mod tests {
     #[test]
     fn atajos_de_la_paleta() {
         let k = Key::Character("k".into());
-        assert!(matches!(shortcut(&k, keyboard::Modifiers::COMMAND), Some(Message::ClearScreen)));
+        assert!(matches!(shortcut(&k, keyboard::Modifiers::COMMAND), Some(Message::OpenPalette)), "⌘K abre la paleta (F4)");
+        assert!(matches!(shortcut(&k, keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT), Some(Message::ClearScreen)), "⌘⇧K limpia la pantalla");
         let p = Key::Character("p".into());
         assert!(matches!(shortcut(&p, keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT), Some(Message::OpenPalette)));
         let p = Key::Character("P".into());
@@ -6767,6 +6781,20 @@ mod tests {
         assert!(app.resaltes_equipo.is_some(), "un fin viejo no apaga el resalte");
         let _ = update(&mut app, Message::FinResalte(t1));
         assert!(app.resaltes_equipo.is_none(), "el fin del resalte vigente lo apaga");
+    }
+
+    /// F4: a 900 px o menos la barra lateral es un carril de íconos (y su ancho lo usa el terminal); por encima, la barra completa.
+    #[test]
+    fn a_900_px_la_barra_es_un_carril() {
+        let mut app = App { sidebar: true, window: (900.0, 650.0), ..Default::default() };
+        assert!(marco_para(&app).rail, "900 px: carril");
+        app.window = (901.0, 650.0);
+        assert!(!marco_para(&app).rail, "901 px: barra completa");
+        app.window = (1200.0, 750.0);
+        assert!(!marco_para(&app).rail);
+        app.sidebar = false;
+        app.window = (800.0, 600.0);
+        assert!(!marco_para(&app).rail, "⌘B oculta la barra también en el carril");
     }
 
     /// r13 M5: Cmd+1 vuelve a la pestaña activa del workspace, no a su primer panel.
