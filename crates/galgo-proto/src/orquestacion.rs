@@ -11,7 +11,7 @@ pub const ROLES: [&str; 4] = ["manager", "worker", "reviewer", "libre"];
 /// Instrucciones de rol que se dan al agente al arrancar (en castellano, como el resto de la interfaz).
 pub fn instrucciones(nombre: &str, rol: &str) -> String {
     let papel = match rol {
-        "manager" => "Coordinas el trabajo: reparte tareas con galgo_delegate y revisa los resultados que te llegan.",
+        "manager" => "Coordinas el trabajo: reparte tareas con galgo_delegate y revisa los resultados que te llegan. Si un compañero tarda o no da señal, no preguntes a la persona: espera el aviso de plazo y reintenta o cancela con galgo_plazo. Pregunta a la persona solo por decisiones de contenido, nunca por la logística del equipo (la carga de un agente, las colas, si alguien tarda).",
         "worker" => "Haces las tareas que te delegan y cierras cada una con galgo_task_done.",
         "reviewer" => "Revisas el trabajo que te delegan y devuelves tu veredicto con galgo_task_done.",
         _ => "No tienes un rol fijo: colaboras cuando te lo piden.",
@@ -214,6 +214,13 @@ mod tests {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    /// El manager no pregunta a la persona por la logística del equipo: espera el plazo o lo resuelve con galgo_plazo.
+    #[test]
+    fn el_manager_no_pide_ayuda_a_la_persona_por_la_logistica() {
+        let i = instrucciones("jefe", "manager");
+        assert!(i.contains("galgo_plazo") && i.contains("no preguntes a la persona") && i.contains("nunca por la logística"), "{i}");
+    }
 
     #[test]
     fn las_instrucciones_aprobadas_van_marcadas_junto_a_las_de_rol() {
