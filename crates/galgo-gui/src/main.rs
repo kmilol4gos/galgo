@@ -9,6 +9,9 @@ use theme::{BG, MUTED, SIDEBAR, TEXT};
 
 use std::path::Path;
 
+mod ajustes;
+mod fuentes;
+mod temas;
 mod attention;
 mod cajas;
 mod chrome;
@@ -168,6 +171,18 @@ fn marco_para(app: &App) -> Marco {
 /// Fija la geometría del marco según el estado de la app.
 fn sync_chrome(app: &App) {
     MARCO.with(|m| m.set(marco_para(app)));
+}
+
+/// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
+fn guardar_ajustes(app: &mut App) {
+    // Los tests nunca escriben en ~/.galgo: esta función solo actúa en la app real.
+    if cfg!(test) {
+        return;
+    }
+    let Some(ruta) = ajustes::ruta_por_defecto() else { return };
+    if let Err(e) = ajustes::guardar(&ruta, &app.ajustes) {
+        app.error = Some(format!("no se guardaron los ajustes: {e}"));
+    }
 }
 
 /// Guarda una preferencia de la GUI junto al socket (si hay dónde guardarla). Un fallo no detiene la app.
@@ -425,6 +440,8 @@ struct App {
     prefs_path: Option<std::path::PathBuf>,
     /// Ajustes abiertos: la sección elegida, y la salida de la CLI por agente (estado de hooks y planes).
     settings: Option<settings::Section>,
+    /// Ajustes del usuario (~/.galgo/ajustes.toml), cargados al arrancar. Tema y fuente se eligen en Ajustes y se guardan.
+    ajustes: ajustes::Ajustes,
     hooks_output: std::collections::HashMap<String, String>,
     /// Plan de hooks (`--dry-run`) pendiente de «Aplicar», por agente. Sin plan no se escribe nada (A1).
     hooks_plan: std::collections::HashMap<String, String>,
@@ -623,6 +640,8 @@ enum Message {
     ClosePalette,
     /// «Quién me necesita»: abre o cierra la vista; ↑↓ eligen (índice); Enter va al agente elegido.
     OpenQuien,
+    /// Ajustes > Interfaz: elige el tema (id de temas::incluidos) y lo guarda en ajustes.toml.
+    AjustesTema(String),
     /// ⌘⇧M: abre o cierra el mapa del equipo.
     ToggleMapa,
     /// Un clic en el mapa: selecciona el agente y cierra el mapa.
@@ -3132,6 +3151,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.palette = None;
             Task::none()
         }
+        Message::AjustesTema(id) => {
+            app.ajustes.tema.nombre = id;
+            guardar_ajustes(app);
+            Task::none()
+        }
         Message::ToggleMapa => {
             app.mapa = !app.mapa;
             Task::none()
@@ -3232,6 +3256,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if let Some(path) = &app.prefs_path {
                 let _ = fonts::save(path, choice.as_deref());
             }
+            // La misma elección queda en ajustes.toml (tema y fuente del usuario en un solo archivo).
+            app.ajustes.terminal.fuente = family.to_string();
+            guardar_ajustes(app);
             Task::none()
         }
         Message::DragWindow => {
@@ -5039,6 +5066,8 @@ fn main() -> iced::Result {
             let installed: Vec<&'static str> = fonts::detect(&fonts::font_dirs());
             let elegida = fonts::load(&prefs).and_then(|name| fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == name).filter(|f| installed.contains(f)));
             fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
+            // Ajustes del usuario: un archivo ausente o roto da los valores por defecto (sin pánico).
+            let ajustes_cargados = ajustes::ruta_por_defecto().map(|r| ajustes::cargar(&r).0).unwrap_or_default();
             // Barra lateral y barra de estado: como se dejaron. La barra lateral se ve por defecto (maqueta v2: dos tarjetas);
             // la barra de estado, oculta por defecto.
             let flag = |clave: &str| prefs::get(&prefs, clave).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -5050,6 +5079,7 @@ fn main() -> iced::Result {
             let zoom_guardado = prefs::get(&prefs, "zoom").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             ZOOM.store(zoom_guardado.clamp(ZOOM_MIN, ZOOM_MAX), std::sync::atomic::Ordering::Relaxed);
             let app = App {
+                ajustes: ajustes_cargados,
                 window: (1100.0, 700.0),
                 focused: true,
                 font_installed: installed,

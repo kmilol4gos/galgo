@@ -1174,8 +1174,19 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
                 .push(kv("Recientes".into(), "junto al socket (gui-recientes.json)".into()));
         }
         settings::Section::Interface => {
+            // Temas incluidos y del usuario (temas.rs): el elegido se marca y se guarda en ajustes.toml.
+            col = col.push(text("Tema").size(theme::SMALL_SIZE + 1.0).color(theme::DIM));
+            for tema in crate::temas::incluidos() {
+                let elegido = tema.id == app.ajustes.tema.nombre;
+                col = col.push(
+                    theme::btn(text(format!("{}{}", if elegido { "● " } else { "   " }, tema.nombre)).size(theme::BODY_SIZE).color(if elegido { TEXT } else { theme::TEXT_SOFT }))
+                        .padding([4, 10])
+                        .width(Length::Fill)
+                        .style(theme::row(elegido))
+                        .on_press(Message::AjustesTema(tema.id.clone())),
+                );
+            }
             col = col
-                .push(kv("Tema".into(), "cálido, oscuro".into()))
                 .push(kv("Fuente".into(), "monoespaciada en toda la interfaz".into()))
                 .push(kv("Barra de título".into(), "transparente; sesiones arriba".into()));
         }
