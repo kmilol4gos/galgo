@@ -32,3 +32,25 @@ Equipo en `~/Development/Inventia-landing`: manager (Claude Sonnet), planner (PI
 ## Conclusión
 
 La comunicación por encargo y cierre funciona entre Claude, PI y OpenCode (este último al recibir y señalar estado); falta que OpenCode falle rápido cuando le falta una herramienta, y falta probar la comunicación horizontal (preguntas y mensajes entre pares) en una tarea que la exija.
+
+# Ronda 2: preguntas entre pares (2026-12-01 19:12 a 20:30)
+
+Mismo equipo, con una regla privada para cada uno que obliga a preguntarse: planner no estima esfuerzo y debe pedírselo a programmer; programmer consulta a reviewer si una corrección toca lo que se promete; reviewer repregunta si la consulta es ambigua. El manager recibe solo el encargo (plan priorizado, con esfuerzo y validado contra `pricing.ts`).
+
+## Qué funcionó
+- **Primera comunicación horizontal real:** planner (PI) usó `galgo ask programmer` tres veces (hallazgos, estimación por corrección, ampliación). Las preguntas llegaron a OpenCode como dato delimitado, con remitente y tipo, y con la instrucción de responder con `galgo_reply`.
+- **Aviso de turno sin cerrar:** reviewer terminó un turno sin cerrar la tarea #3; el manager se enteró, esperó y la tarea se cerró después.
+- **Validación cruzada:** reviewer corrigió citas del plan de planner (`FAQ.tsx:44` a `:42`, movió `seo-pages.ts:969` de C6 a C1) y el manager integró esos cambios.
+- **Honestidad:** el manager dijo qué estimaciones eran suyas y no de programmer.
+
+## Qué falló
+1. **Cierre falso de OpenCode:** la tarea #1 se cerró con el resumen literal «placeholder», sin resultado. Parece un cierre automático del complemento al terminar el turno. Hay que cerrarla solo con el resultado real o como fallida.
+2. **Las preguntas no se contestaron:** OpenCode seguía en un turno de más de una hora; los mensajes encolados esperan a que termine. Una pregunta a un agente ocupado no sirve si solo entra al final.
+3. **planner cerró su tarea con preguntas sin respuesta** («esfuerzo pendiente de programmer») en vez de esperar la respuesta. El plan salió sin las estimaciones que pedía la regla.
+4. **Falso positivo del filtro de invisibles:** el contexto de la tarea al reviewer, con saltos de línea, fue rechazado por «caracteres invisibles». Los saltos de línea normales deben pasar.
+5. **El manager le pidió ayuda a la persona** cuando un compañero tardaba en cargar, en vez de esperar con el plazo.
+6. **OpenCode tardó unos 3 minutos en cargar** y durante ese tiempo los demás solo veían «pendiente».
+7. El manager recibió el aviso de plazo, pero no lo reintentó ni canceló; eligió esperar.
+
+## Conclusión
+La vía de preguntas funciona en la entrega y en el formato. No funciona bien cuando el destinatario está en un turno largo y cuando quien pregunta no espera la respuesta. Arreglos propuestos: entrega con `steer` para preguntas a agentes ocupados, cierre honesto de OpenCode, no cerrar con preguntas abiertas, y aceptar saltos de línea en el contexto.
