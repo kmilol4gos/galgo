@@ -103,6 +103,16 @@ pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
     (who, theme::DIM)
 }
 
+/// Carpeta bajo el nombre del proyecto: la ruta con ~ si cabe; si es larga, «~/…/carpeta» (solo la final).
+pub fn carpeta_de_proyecto(cwd: &str) -> String {
+    let corta = tilde(cwd);
+    if corta.chars().count() <= 26 {
+        return corta;
+    }
+    let final_ = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd);
+    format!("~/…/{final_}")
+}
+
 /// Nombre del programa tal como se lee (maqueta): nunca se parte ni se achica.
 pub fn programa_visible(provider: &str) -> &str {
     match provider {
@@ -209,7 +219,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             .first()
             .and_then(|w| w.panes.first())
             .and_then(|p| p.cwd.as_deref())
-            .map(tilde)
+            .map(|c| carpeta_de_proyecto(c))
             .unwrap_or_default();
         let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
         let activo = seleccionado.as_deref() == Some(project.name.as_str());
@@ -1449,6 +1459,18 @@ mod barra_tests_f2 {
         assert!(corto.ends_with('…'));
         assert_eq!(corto.chars().count(), 18);
         assert_eq!(sidebar::recortar("coordinador", 18), "coordinador");
+    }
+}
+
+#[cfg(test)]
+mod carpeta_proyecto_tests {
+    use super::*;
+
+    /// Captura: bajo el proyecto no sale la ruta entera (/private/tmp/…), sino la carpeta final.
+    #[test]
+    fn carpeta_de_proyecto_corta_rutas_largas() {
+        assert_eq!(carpeta_de_proyecto("/private/tmp/claude-501/x/scratchpad/f2fix/proy/nexo"), "~/…/nexo");
+        assert_eq!(carpeta_de_proyecto("/Users/x/dev/nexo"), "/Users/x/dev/nexo");
     }
 }
 
