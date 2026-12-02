@@ -294,21 +294,22 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
 }
 
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
+/// Altura fija de la fila del equipo (lo que ocupa la primera línea de la vista de proyecto).
+const TEAM_ROW_H: f32 = 52.0;
+/// Hueco fijo bajo la terminal para el pie del encargo (vacío si no hay encargo). Así el tamaño de la terminal no depende
+/// de encargos ni de avisos: solo de la ventana y de la fila del equipo.
+pub const PIE_H: f32 = 40.0;
+
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
-    let equipo = 52.0 + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
+    let equipo = TEAM_ROW_H + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
     // Solo el «+ Agregar» ocupa filas; el contextual flota sobre la barra y no mueve nada.
     let menu = match app.menu {
         Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
         _ => 0.0,
     };
-    // Aviso de la terminal visible (una línea con borde) y de los otros paneles; el pie del encargo, si lo hay.
-    let aviso = match (aviso_visible(app, key).is_some(), aviso_otros(app, key).is_some()) {
-        (true, true) => 72.0,
-        (true, false) => 40.0,
-        (false, true) => 30.0,
-        (false, false) => 0.0,
-    };
+    // Los avisos van superpuestos y el pie del encargo en su hueco fijo (PIE_H): ninguno mueve el tamaño de la terminal.
+    let aviso = 0.0;
     let pie = if encargo_pie(app, key).is_some() { 34.0 } else { 0.0 };
     equipo + menu + aviso + pie
 }
@@ -382,7 +383,7 @@ pub fn ancho_columna() -> f32 {
 
 /// Cuadrícula (filas, columnas) de la terminal de un proyecto: el PTY se dimensiona a la columna, no a la pestaña.
 pub fn grid(app: &App, key: &str) -> (u16, u16) {
-    let rect = terminal_area(app.window, alto_cabecera(app, key), 0.0);
+    let rect = terminal_area(app.window, alto_cabecera(app, key), PIE_H);
     let ancho = (rect.w - 2.0 * MARGEN_COLUMNA).min(ancho_columna()).max(0.0);
     let filas = ((rect.h - 2.0 * LEAF_PAD) / line_h()).floor().max(5.0) as u16;
     let cols = (ancho / cell_w()).floor().max(20.0) as u16;
@@ -411,15 +412,24 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     if let Some(f) = fila_equipo(app, key) {
         pila = pila.push(f);
     }
-    if let Some(a) = aviso(app, key) {
-        pila = pila.push(a);
-    }
     // Sin margen horizontal: el texto de la terminal empieza en el mismo borde que la fila y el aviso.
     pila = pila.push(container(terminal(app)).padding(iced::Padding { top: LEAF_PAD, bottom: LEAF_PAD, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));
-    if let Some(pie) = encargo_pie(app, key) {
-        pila = pila.push(pie);
-    }
-    let columna = container(pila).max_width(ancho_columna()).height(Length::Fill);
+    // Pie del encargo en un hueco fijo de PIE_H (vacío si no hay encargo abierto): nunca mueve la terminal.
+    let pie: Element<'a, Message> = match encargo_pie(app, key) {
+        Some(p) => container(p).width(Length::Fill).height(Length::Fixed(PIE_H)).into(),
+        None => Space::with_height(PIE_H).into(),
+    };
+    pila = pila.push(pie);
+    let columna: Element<'a, Message> = container(pila).max_width(ancho_columna()).height(Length::Fill).into();
+    // Los avisos se superponen bajo la fila del equipo: no empujan nada.
+    let columna: Element<'a, Message> = match aviso(app, key) {
+        Some(a) => iced::widget::stack(vec![
+            columna,
+            container(a).width(Length::Fill).height(Length::Fill).padding(iced::Padding { top: TEAM_ROW_H, right: 0.0, bottom: 0.0, left: 0.0 }).into(),
+        ])
+        .into(),
+        None => columna,
+    };
     container(columna)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -623,9 +633,11 @@ mod tests {
         app.panes.push(p);
         app.selected = Some(1);
         let sin_aviso = alto_cabecera(&app, "prueba");
+        let grid_sin_aviso = grid(&app, "prueba");
         assert!(aviso_visible(&app, "prueba").is_none(), "trabajando: sin aviso");
         app.panes[0].status = Status::Blocked;
         assert!(aviso_visible(&app, "prueba").is_some(), "el aviso sale para el panel visible");
-        assert!(alto_cabecera(&app, "prueba") > sin_aviso, "la terminal deja su altura al aviso");
+        assert_eq!(alto_cabecera(&app, "prueba"), sin_aviso, "el aviso se superpone: no reserva altura a la terminal");
+        assert_eq!(grid(&app, "prueba"), grid_sin_aviso, "ni el PTY cambia de filas con el aviso");
     }
 }

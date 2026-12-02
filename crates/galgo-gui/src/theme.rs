@@ -147,7 +147,22 @@ pub fn surface(color: Color) -> impl Fn(&Theme) -> container::Style {
 }
 
 /// Fondo del área de terminales: el mismo tono cálido que el chrome (`BG`), así el panel se funde con su marco.
-pub const TERM_BG: Color = BG;
+pub const TERM_BG: Color = CARD;
+/// Marco de la ventana (la maqueta v2: `--frame`). Las tarjetas flotan sobre él.
+pub const FRAME: Color = Color::from_rgb(0.141, 0.129, 0.114);
+/// Tarjeta del terminal (la maqueta v2: `--surface`).
+pub const CARD: Color = Color::from_rgb(0.196, 0.180, 0.157);
+/// Radio de las tarjetas flotantes (barra izquierda y terminal).
+pub const RADIUS_CARD: f32 = 14.0;
+/// Fondo de una tarjeta redondeada, sin borde: el tono la separa del marco.
+pub fn card(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        text_color: Some(TEXT),
+        border: Border { radius: RADIUS_CARD.into(), ..Default::default() },
+        ..Default::default()
+    }
+}
 /// Radio del panel del terminal y de las píldoras de pestaña.
 pub const RADIUS_PANEL: f32 = 12.0;
 /// Superficie elevada: paleta, lanzador y diálogos que flotan sobre el terminal.

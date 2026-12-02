@@ -116,7 +116,22 @@ fn marco() -> Marco {
     MARCO.with(|m| m.get())
 }
 fn sidebar_w() -> f32 {
-    if marco().sidebar { SIDEBAR_W } else { 0.0 }
+    if marco().sidebar { SIDEBAR_W + CARD_GAP } else { 0.0 }
+}
+
+/// Margen exterior del marco: las tarjetas (barra y terminal) no tocan el borde de la ventana.
+const OUTER_PAD: f32 = 10.0;
+/// Hueco entre las dos tarjetas.
+const CARD_GAP: f32 = 10.0;
+
+/// Origen horizontal del área de paneles (dentro de la tarjeta del terminal).
+fn area_x() -> f32 {
+    OUTER_PAD + sidebar_w()
+}
+
+/// Origen vertical del área de paneles: bajo la fila de pestañas y el margen del marco.
+fn area_y() -> f32 {
+    top_h() + OUTER_PAD
 }
 fn status_h() -> f32 {
     if marco().status { STATUS_H } else { 0.0 }
@@ -131,7 +146,7 @@ const LINE_H: f32 = 18.0;
 const CELL_W: f32 = 8.43; // Menlo: 0,602 em
 
 fn term_origin() -> (f32, f32) {
-    (sidebar_w() + LEAF_PAD, top_h() + leaf_top())
+    (area_x() + LEAF_PAD, area_y() + leaf_top())
 }
 
 /// Geometría del marco que corresponde al estado de la app (función pura, para probarla).
@@ -1752,6 +1767,8 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     }
     app.selected = Some(id);
     app.layouts.focus(id);
+    // Al cambiar de pestaña se redimensionan a la vez todos los paneles visibles de ella (no uno por tick).
+    resize_if_needed(app);
     app.equipo_extra = false;
     app.snap = app.others.get(&id).cloned();
     app.snap_gen = app.snap.as_ref().map(|s| s.gen);
@@ -1775,9 +1792,14 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
 /// `extra_top` y `extra_bottom` quedan para franjas futuras; hoy nada cambia la geometría (errores, uso y
 /// confirmaciones van en la barra de estado), así el terminal no salta de tamaño.
 fn terminal_area(window: (f32, f32), extra_top: f32, extra_bottom: f32) -> layout::Rect {
-    let x = sidebar_w();
-    let y = top_h() + extra_top;
-    layout::Rect { x, y, w: (window.0 - x).max(0.0), h: (window.1 - y - status_h() - extra_bottom).max(0.0) }
+    let x = area_x();
+    let y = area_y() + extra_top;
+    layout::Rect {
+        x,
+        y,
+        w: (window.0 - x - OUTER_PAD).max(0.0),
+        h: (window.1 - y - status_h() - OUTER_PAD - extra_bottom).max(0.0),
+    }
 }
 
 /// Cuadrícula de texto que cabe en un rectángulo de panel (con su margen interior).
@@ -4798,15 +4820,41 @@ fn view(app: &App) -> Element<'_, Message> {
         col.into()
     };
     // Una sola fila arriba (pestañas), sobre la barra lateral y el cuerpo.
-    let base: Element<'_, Message> = container(column![
-        aviso_version(app),
-        aviso_equipo(app),
+    // Los avisos van SUPERPUESTOS bajo las pestañas, no apilados: así el cuerpo (y el terminal, cuyo tamaño de PTY sale de
+    // `terminal_area`) no cambia de alto cuando aparece o desaparece un aviso. Antes, cada aviso encogía el terminal sin que
+    // el PTY lo supiera: el corte de filas y los SIGWINCH espurios (informe del revisor, causas 1, 3 y 4).
+    // Dos tarjetas flotantes sobre el marco: barra lateral y terminal (con sus chips al pie). Las pestañas van arriba.
+    let tarjeta_principal: Element<'_, Message> = container(main)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .style(theme::card(theme::CARD))
+        .into();
+    let cuerpo_tarjetas: Element<'_, Message> = if marco().sidebar {
+        let barra = container(chrome::sidebar_view(app))
+            .width(Length::Fixed(SIDEBAR_W))
+            .height(Length::Fill)
+            .clip(true)
+            .style(theme::card(theme::SIDEBAR));
+        row![barra, tarjeta_principal].spacing(CARD_GAP).into()
+    } else {
+        tarjeta_principal
+    };
+    let cuerpo = column![
         chrome::tabs_bar(app),
-        if marco().sidebar { row![chrome::sidebar_view(app), main].into() } else { main },
+        container(cuerpo_tarjetas)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(OUTER_PAD),
+    ];
+    let avisos = container(column![aviso_version(app), aviso_equipo(app)])
+        .width(Length::Fill)
+        .padding(iced::Padding { top: area_y(), right: 0.0, bottom: 0.0, left: 0.0 })
+        .align_y(iced::alignment::Vertical::Top);
+    let base: Element<'_, Message> = stack(vec![
+        container(cuerpo).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::FRAME)).into(),
+        container(avisos).width(Length::Fill).height(Length::Fill).into(),
     ])
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(theme::surface(BG))
     .into();
     let base = aviso_sobre(app, base);
     let base = chrome::menu_contexto_overlay(app, base);
@@ -4972,8 +5020,10 @@ fn main() -> iced::Result {
             let installed: Vec<&'static str> = fonts::detect(&fonts::font_dirs());
             let elegida = fonts::load(&prefs).and_then(|name| fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == name).filter(|f| installed.contains(f)));
             fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
-            // Barra lateral y barra de estado: como se dejaron (por defecto, ocultas).
+            // Barra lateral y barra de estado: como se dejaron. La barra lateral se ve por defecto (maqueta v2: dos tarjetas);
+            // la barra de estado, oculta por defecto.
             let flag = |clave: &str| prefs::get(&prefs, clave).and_then(|v| v.as_bool()).unwrap_or(false);
+            let barra_por_defecto = prefs::get(&prefs, "sidebar").and_then(|v| v.as_bool()).unwrap_or(true);
             // Zoom de letra: el último que se eligió (0 = normal).
             let confianza = prefs::get(&prefs, "team_trust").unwrap_or_else(|| serde_json::json!({}));
             let zoom_guardado = prefs::get(&prefs, "zoom").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -4982,7 +5032,7 @@ fn main() -> iced::Result {
                 window: (1100.0, 700.0),
                 focused: true,
                 font_installed: installed,
-                sidebar: flag("sidebar"),
+                sidebar: barra_por_defecto,
                 copia_osc52: prefs::get(&prefs, "osc52_copy").and_then(|v| v.as_bool()).unwrap_or(true),
                 team_trust: confianza,
                 status: flag("status"),
@@ -4995,6 +5045,11 @@ fn main() -> iced::Result {
             let simbolos = iced::font::load(std::borrow::Cow::Borrowed(SYMBOLS_FONT)).map(|_| Message::Echo);
             (app, Task::batch([load_panes(), load_limits(), simbolos]))
         })
+}
+
+#[cfg(test)]
+fn aviso_version_visible_para_test(app: &App) -> bool {
+    app.build_daemon.as_deref().is_some_and(|b| b != galgo_proto::build_actual())
 }
 
 #[cfg(test)]
@@ -5478,6 +5533,16 @@ mod tests {
         app.panes.push(pane_info(2, "otro", Status::Idle));
         app.panes[1].workspace = Some("otro/rama".into());
         assert_eq!(top_h(), TABS_H, "dos carpetas: sigue una sola fila");
+    }
+
+    /// El tamaño del PTY (filas y columnas) no depende de los avisos: el de versión nueva no mueve la terminal.
+    #[test]
+    fn el_tamano_del_pty_no_depende_de_los_avisos() {
+        let mut app = App { window: (1200.0, 750.0), ..Default::default() };
+        let sin_aviso = (terminal_area_for(&app), grid_for(app.window));
+        app.build_daemon = Some("build-distinta".into());
+        assert!(aviso_version_visible_para_test(&app), "el aviso de versión sale");
+        assert_eq!((terminal_area_for(&app), grid_for(app.window)), sin_aviso, "pero no cambia la terminal ni su PTY");
     }
 
     /// Un aviso que llega durante una lectura en vuelo deja otra pendiente, que se pide al volver la primera.
