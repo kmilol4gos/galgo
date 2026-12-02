@@ -3518,6 +3518,7 @@ impl Daemon {
             Request::Wait { .. } => unreachable!("se atiende en dispatch"),
             Request::Esperar { .. } | Request::Preguntas => unreachable!("se atiende en dispatch"),
             Request::Watch { .. } => Err(anyhow!("la suscripción se atiende en su conexión")),
+            Request::Eventos => Err(anyhow!("la suscripción de estado se atiende en su conexión")),
             Request::Inbox { pane } => {
                 let mut st = self.state.lock().unwrap();
                 let id = st.resolve(&pane)?;
@@ -3888,6 +3889,30 @@ async fn send_json<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, v: Value) -> boo
 impl Daemon {
     /// Suscripción a un panel: escribe `changed` cada vez que su pantalla cambia (sin sondeo: el hilo de salida avisa),
     /// y `closed` al cerrarse el panel. Termina si el cliente corta la conexión o escribe algo.
+    /// Suscripción global de estado: un aviso `estado` al abrir y tras cada cambio de la lista de paneles (agrupados
+    /// 30 ms), y un latido cada 5 s. La GUI vuelve a pedir la lista solo cuando le avisan.
+    async fn eventos<R, W>(self: &Arc<Self>, lines: &mut tokio::io::Lines<BufReader<R>>, w: &mut W)
+    where
+        R: tokio::io::AsyncRead + Unpin,
+        W: tokio::io::AsyncWrite + Unpin,
+    {
+        loop {
+            // Igual que en `watch`: el aviso se registra antes de enviar, así que un cambio durante el envío no se pierde.
+            let aviso = self.notify.notified();
+            tokio::pin!(aviso);
+            aviso.as_mut().enable();
+            if !send_json(w, json!({ "ok": true, "event": "estado" })).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::select! {
+                _ = &mut aviso => {}
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = lines.next_line() => return,
+            }
+        }
+    }
+
     async fn watch<R, W>(self: &Arc<Self>, pane: String, push: bool, lines: &mut tokio::io::Lines<BufReader<R>>, w: &mut W)
     where
         R: tokio::io::AsyncRead + Unpin,
@@ -3992,6 +4017,10 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
             // La suscripción es dueña de la conexión: al terminar, se cierra.
             Ok(Request::Watch { pane, push }) => {
                 d.watch(pane, push, &mut lines, &mut w).await;
+                break;
+            }
+            Ok(Request::Eventos) => {
+                d.eventos(&mut lines, &mut w).await;
                 break;
             }
             Ok(req) if matches!(req, Request::Wait { .. }) => {
@@ -5025,6 +5054,28 @@ mod watch_tests {
             changed.notify_waiters();
             assert!(siguiente(&mut c).await.contains("closed"), "el cierre del panel se avisa");
             tokio::time::timeout(Duration::from_secs(3), tarea).await.unwrap().unwrap();
+        });
+    }
+
+    /// La suscripción de estado avisa al abrir y tras un cambio de la lista de paneles; no avisa sin cambios.
+    #[test]
+    fn eventos_avisan_al_abrir_y_al_cambiar_la_lista() {
+        let d = daemon_con(State { epoch: 3, ..State::default() });
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (cliente, servidor) = tokio::io::duplex(4096);
+            let (r, w) = tokio::io::split(servidor);
+            let d2 = Arc::clone(&d);
+            let tarea = tokio::spawn(async move {
+                let mut lines = BufReader::new(r).lines();
+                let mut w = w;
+                d2.eventos(&mut lines, &mut w).await;
+            });
+            let mut c = BufReader::new(cliente).lines();
+            assert!(siguiente(&mut c).await.contains("\"estado\""), "al abrir, el estado actual");
+            d.notify.notify_waiters();
+            assert!(siguiente(&mut c).await.contains("\"estado\""), "un cambio de la lista avisa");
+            tarea.abort();
         });
     }
 

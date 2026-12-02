@@ -275,6 +275,9 @@ pub enum Request {
     /// Suscripción empujada a un panel: la conexión se queda abierta y el daemon escribe una línea
     /// `{"ok":true,"event":"changed","gen":N}` cada vez que cambia su pantalla (y `"closed"` al terminar el panel).
     /// El cliente pide el `Snapshot` cuando le avisan; no hace falta sondear. Cerrar la conexión la termina.
+    /// Suscripción global: el daemon escribe `{"ok":true,"event":"estado"}` al abrirla y cada vez que cambia algo de la
+    /// lista de paneles (crear, cerrar, estado, proyecto). Sin cambios, un latido cada 5 s. Sustituye al sondeo de la GUI.
+    Eventos,
     Watch {
         pane: String,
         /// Con `true`, cada aviso trae también el snapshot de la vista en vivo (`"snap"`): un solo viaje por cambio.

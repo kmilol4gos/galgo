@@ -588,6 +588,8 @@ enum Message {
     FocusDir(layout::Dir),
     /// Pantalla de un panel visible sin el foco.
     OtherScreen(u32, Result<ScreenReply, String>),
+    /// Un panel visible sin foco cambió (suscripción `Watch` sin vista): se pide su pantalla.
+    OtherChanged(u32),
     /// Paleta de comandos (C): abrir/cerrar, buscar, mover el resaltado, ejecutar (por índice de resultado).
     OpenPalette,
     ClosePalette,
@@ -2039,6 +2041,79 @@ fn leer_aviso(linea: &str) -> Aviso {
     }
 }
 
+/// Paneles visibles sin foco que tienen su suscripción (no se incluye los que ya se piden, para no repetirlos).
+fn otros_ids_suscritos(app: &App) -> Vec<u32> {
+    let Some(key) = focus_key(app) else { return Vec::new() };
+    let Some(tab) = app.layouts.active_tab(&key) else { return Vec::new() };
+    tab.root.ids().into_iter().filter(|id| Some(*id) != app.selected).collect()
+}
+
+/// Suscripción de un panel sin foco: reintenta como `watch_stream`, pero cada cambio es solo `OtherChanged`.
+fn otro_stream(pane: u32) -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(16, move |mut salida| async move {
+        loop {
+            if matches!(otro_once(pane, &mut salida).await, WatchEnd::Cerrado) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+}
+
+async fn otro_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<Message>) -> WatchEnd {
+    use iced::futures::SinkExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Ok(stream) = tokio::net::UnixStream::connect(galgo_proto::socket_path()).await else {
+        return WatchEnd::Cayo;
+    };
+    let (r, mut w) = stream.into_split();
+    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string(), push: false }).unwrap_or_default() + "\n";
+    if w.write_all(pedido.as_bytes()).await.is_err() {
+        return WatchEnd::Cayo;
+    }
+    let mut lineas = tokio::io::BufReader::new(r).lines();
+    loop {
+        let linea = match lineas.next_line().await {
+            Ok(Some(linea)) => linea,
+            _ => return WatchEnd::Cayo,
+        };
+        match leer_aviso(&linea) {
+            Aviso::Cambio(_) | Aviso::Vista(_) => {
+                if salida.send(Message::OtherChanged(pane)).await.is_err() {
+                    return WatchEnd::Cerrado;
+                }
+            }
+            // Al abrir, el daemon manda también el estado actual como un cambio: así se pide la primera pantalla.
+            Aviso::Inicio => {}
+            Aviso::Cerrado => return WatchEnd::Cerrado,
+            Aviso::Fallo => return WatchEnd::Cayo,
+        }
+    }
+}
+
+/// Suscripción de estado: el daemon avisa cuando cambia la lista de paneles; cada aviso relee la lista.
+fn estado_stream() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(16, move |mut salida| async move {
+        loop {
+            use iced::futures::SinkExt;
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            if let Ok(stream) = tokio::net::UnixStream::connect(galgo_proto::socket_path()).await {
+                let (r, mut w) = stream.into_split();
+                let pedido = serde_json::to_string(&Request::Eventos).unwrap_or_default() + "\n";
+                if w.write_all(pedido.as_bytes()).await.is_ok() {
+                    let mut lineas = tokio::io::BufReader::new(r).lines();
+                    while let Ok(Some(linea)) = lineas.next_line().await {
+                        if serde_json::from_str::<serde_json::Value>(&linea).ok().and_then(|v| v["event"].as_str().map(String::from)).as_deref() == Some("estado") && salida.send(Message::TickList).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+}
+
 /// Una conexión de suscripción: pide `Watch` y reenvía cada aviso de cambio a la app.
 async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<Message>) -> WatchEnd {
     use iced::futures::SinkExt;
@@ -2719,10 +2794,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 }
                 _ => Task::none(),
             };
-            // Un panel visible sin el foco se sondea por turnos: uno por tick, sin tocar su tamaño.
-            let ids = otros_visibles(app);
-            let other_task = cargar_otros(app, ids);
-            Task::batch([focus_task, other_task])
+            // Los paneles sin foco avisan por su suscripción (`OtherChanged`): aquí no se sondean.
+            Task::batch([focus_task])
+        }
+        Message::OtherChanged(id) => {
+            if app.others_loading.contains(&id) {
+                return Task::none();
+            }
+            app.others_loading.insert(id);
+            load_other(id, app.others_gen.get(&id).copied())
         }
         Message::OtherScreen(id, result) => {
             app.others_loading.remove(&id);
@@ -4858,14 +4938,21 @@ fn main() -> iced::Result {
         // Rex: fuente monoespaciada en toda la interfaz, no solo en el terminal.
         .default_font(theme::UI_FONT)
         .subscription(|app: &App| Subscription::batch([
-            // Latido de 250 ms: paneles visibles sin foco y redimensiones. El panel enfocado no se sondea.
-            iced::time::every(Duration::from_millis(250)).map(|_| Message::TickScreen),
+            // Respaldo cada 2 s (errores de envío, panel enfocado si su suscripción cae). Sin cambios no hay más vistas.
+            iced::time::every(Duration::from_secs(2)).map(|_| Message::TickScreen),
+            // Un redimensionado pendiente se asienta con un reloj corto; sin redimensionados pendientes no hay reloj.
+            if app.resize_pendiente.is_empty() { Subscription::none() } else { iced::time::every(Duration::from_millis(60)).map(|_| Message::TickScreen) },
+            // Paneles visibles sin foco: cada uno avisa de sus cambios (sin vista empujada), y se pide solo entonces.
+            Subscription::batch(otros_ids_suscritos(app).into_iter().map(|id| Subscription::run_with_id(("otro", id), otro_stream(id)))),
             // Suscripción al panel enfocado: el daemon avisa cuando su pantalla cambia (sin sondeo).
             match app.selected {
                 Some(id) => Subscription::run_with_id(id, watch_stream(id)),
                 None => Subscription::none(),
             },
-            iced::time::every(Duration::from_secs(1)).map(|_| Message::TickList),
+            // La lista de paneles se relee cuando el daemon avisa de un cambio (y con su latido de 5 s).
+            Subscription::run_with_id("estado", estado_stream()),
+            // Cambios de tamaño de la ventana: redimensiona los paneles en el acto.
+            iced::window::resize_events().map(|_| Message::TickScreen),
             event::listen_with(|event, status, _id| reenviar_evento(event, status)),
         ]))
         // Barra de título integrada: transparente y sin título, con el contenido bajo ella (Rex).
