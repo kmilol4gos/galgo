@@ -477,6 +477,31 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
+    // `stop` dice qué versión detiene.
+    if matches!(cli.cmd, Cmd::Stop) {
+        let info = request(&Request::Version).ok().filter(|r| r.ok).map(|r| r.data);
+        request(&req)?;
+        match info {
+            Some(d) => println!("galgod {} (build {}) detenido", d["version"].as_str().unwrap_or("?"), d["build"].as_str().unwrap_or("?")),
+            None => println!("daemon detenido (versión anterior, sin identificador)"),
+        }
+        return Ok(());
+    }
+    // Un comando normal avisa si el daemon que atiende no es de esta build (p. ej. uno autoarrancado de otra instalación).
+    if !matches!(cli.cmd, Cmd::Hook { .. } | Cmd::Envolver { .. } | Cmd::PanelAgente { .. } | Cmd::EsperarEntrega | Cmd::Statusline { .. }) {
+        match request(&Request::Version) {
+            Ok(r) if r.ok => {
+                let build = r.data["build"].as_str().unwrap_or("?").to_string();
+                if build != galgo_proto::build_actual() {
+                    eprintln!("aviso: el daemon corre la build {build}; esta galgo es la {}. Reinicia galgo desde la app o con `galgo stop`.", galgo_proto::build_actual());
+                }
+            }
+            // Sin daemon que arrancar, el error lo dirá el propio comando; aquí solo se avisa de un daemon que responde sin versión.
+            Ok(_) => eprintln!("aviso: el daemon es anterior a esta galgo (no conoce su versión). Reinicia galgo desde la app o con `galgo stop`."),
+            Err(_) => {}
+        }
+    }
+
     let resp = request(&req)?;
     if !resp.ok {
         bail!("{}", resp.error.unwrap_or_else(|| "error desconocido".into()));

@@ -258,6 +258,10 @@ struct App {
     error: Option<String>,
     loading: bool,
     listing: bool,
+    /// Build del daemon que atiende (None hasta preguntarlo; «anterior» si no conoce la petición de versión).
+    build_daemon: Option<String>,
+    /// Reinicio pedido con paneles vivos: (paneles que se cerrarán, de ellos Claude). Espera la confirmación de la persona.
+    reinicio_confirmar: Option<(usize, usize)>,
     /// Llegó un aviso mientras había una lectura en vuelo: al volver, se pide otra (el daemon no avisa dos veces del
     /// mismo cambio, así que sin esto la pantalla se quedaría vieja).
     refresh_wanted: bool,
@@ -489,6 +493,11 @@ enum Message {
     MenuMover(isize),
     MenuElegir(usize),
     ProgramasLeidos(Result<serde_json::Value, String>),
+    VersionLeida(Result<serde_json::Value, String>),
+    PedirReinicio,
+    CancelarReinicio,
+    ConfirmarReinicio,
+    ReinicioHecho,
     AgregarAgente(String),
     /// Menú contextual de un panel: renombrar su papel, moverlo a otro proyecto (con su pestaña), o cerrarlo.
     RenombrarPapel(u32),
@@ -2746,11 +2755,50 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
+        Message::VersionLeida(Ok(v)) => {
+            app.build_daemon = Some(v["build"].as_str().unwrap_or("desconocido").to_string());
+            Task::none()
+        }
+        // Un daemon anterior no conoce la petición: se trata como una versión distinta de esta app.
+        Message::VersionLeida(Err(_)) => {
+            app.build_daemon = Some("anterior".into());
+            Task::none()
+        }
+        Message::PedirReinicio => {
+            let vivos: Vec<&PaneInfo> = app.panes.iter().filter(|p| p.status != Status::Exited).collect();
+            let claudes = vivos.iter().filter(|p| p.cmd.iter().any(|c| c.rsplit('/').next() == Some("claude"))).count();
+            if vivos.is_empty() {
+                // Sin paneles vivos no hay nada que perder: se reinicia sin preguntar.
+                update(app, Message::ConfirmarReinicio)
+            } else {
+                app.reinicio_confirmar = Some((vivos.len(), claudes));
+                Task::none()
+            }
+        }
+        Message::CancelarReinicio => {
+            app.reinicio_confirmar = None;
+            Task::none()
+        }
+        Message::ConfirmarReinicio => {
+            app.reinicio_confirmar = None;
+            // Solo aquí se detiene el daemon: lo pidió la persona. La siguiente conexión arranca el de esta app.
+            Task::perform(
+                async { tokio::task::spawn_blocking(|| { let _ = request(Request::Shutdown); std::thread::sleep(Duration::from_millis(700)); }).await.map_err(|e| e.to_string()) },
+                |_| Message::ReinicioHecho,
+            )
+        }
+        Message::ReinicioHecho => {
+            app.build_daemon = None;
+            app.panes.clear();
+            app.listing = false;
+            Task::none()
+        }
         Message::TickList if !app.listing => {
             app.listing = true;
             // Los programas instalados se piden al arrancar (el selector de un proyecto vacío los necesita), no solo al abrir un menú.
             let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
-            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), cargar_preguntas(), programas])
+            let version = if app.build_daemon.is_none() { send_request(Request::Version, Message::VersionLeida) } else { Task::none() };
+            Task::batch([load_panes(), load_limits(), propuestas_ui::cargar(), cargar_tareas(), cargar_preguntas(), programas, version])
         }
         Message::TareasLeidas(Ok(v)) => {
             if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
@@ -4530,6 +4578,43 @@ fn screen_view(snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resa
     iced::widget::Stack::with_children(vec![lines.into(), dibujo.into()]).into()
 }
 
+/// Texto de lo que se pierde al reiniciar con paneles vivos.
+pub fn texto_reinicio(paneles: usize, claudes: usize) -> String {
+    if claudes == 0 {
+        format!("Se cerrarán {paneles} terminal{}.", if paneles == 1 { "" } else { "es" })
+    } else {
+        format!("Se cerrarán {paneles} terminal{} ({claudes} de ellas Claude): los Claude se pueden retomar después con ⌘⇧R.", if paneles == 1 { "" } else { "es" })
+    }
+}
+
+/// La barra permanente de versión: aparece cuando el daemon que corre no es de esta build. Nunca reinicia sola.
+fn aviso_version(app: &App) -> Element<'_, Message> {
+    use iced::widget::{button, row, Space};
+    use iced::Alignment;
+    let distinto = app.build_daemon.as_deref().is_some_and(|b| b != galgo_proto::build_actual());
+    if !distinto {
+        return Space::with_height(0).into();
+    }
+    let mut fila = row![
+        text("Hay una versión nueva de galgo.").size(theme::BODY_SIZE).color(theme::TEXT),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    match app.reinicio_confirmar {
+        Some((paneles, claudes)) => {
+            fila = fila.push(text(texto_reinicio(paneles, claudes)).size(theme::SMALL_SIZE).color(theme::BLOCKED));
+            fila = fila.push(Space::with_width(Length::Fill));
+            fila = fila.push(button(text("Cancelar").size(theme::SMALL_SIZE)).on_press(Message::CancelarReinicio).padding([4, 10]));
+            fila = fila.push(button(text("Reiniciar ahora").size(theme::SMALL_SIZE)).on_press(Message::ConfirmarReinicio).padding([4, 10]));
+        }
+        None => {
+            fila = fila.push(Space::with_width(Length::Fill));
+            fila = fila.push(button(text("Reiniciar").size(theme::SMALL_SIZE)).on_press(Message::PedirReinicio).padding([4, 10]));
+        }
+    }
+    container(fila).padding([6, 12]).width(Length::Fill).style(theme::surface(theme::SIDEBAR)).into()
+}
+
 fn view(app: &App) -> Element<'_, Message> {
     traza_una_vez(0, "primera vista (la ventana dibuja)");
     if app.snap.is_some() {
@@ -4555,6 +4640,7 @@ fn view(app: &App) -> Element<'_, Message> {
     };
     // Una sola fila arriba (pestañas), sobre la barra lateral y el cuerpo.
     let base: Element<'_, Message> = container(column![
+        aviso_version(app),
         chrome::tabs_bar(app),
         if marco().sidebar { row![chrome::sidebar_view(app), main].into() } else { main },
     ])
@@ -7377,5 +7463,30 @@ mod nuevo_proyecto_flujo_tests {
         let mut otra = App::default();
         let _ = update(&mut otra, Message::Propuestas(Err("otro error cualquiera".into())));
         assert!(otra.error.is_none(), "otros errores no cambian el aviso");
+    }
+
+    /// Reiniciar con paneles vivos pide confirmación y dice qué se pierde; sin paneles, no pregunta.
+    #[test]
+    fn el_reinicio_pregunta_si_hay_paneles_vivos() {
+        assert!(texto_reinicio(3, 1).contains("3 terminales") && texto_reinicio(3, 1).contains("1 de ellas Claude") && texto_reinicio(3, 1).contains("⌘⇧R"));
+        assert!(texto_reinicio(1, 0).contains("1 terminal.") && !texto_reinicio(1, 0).contains("Claude"));
+        let mut con = App::default();
+        let mut claude = tests::pane_info(1, "claude", Status::Idle);
+        claude.cmd = vec!["claude".into()];
+        con.panes.push(claude);
+        let _ = update(&mut con, Message::PedirReinicio);
+        assert_eq!(con.reinicio_confirmar, Some((1, 1)), "con paneles vivos (uno Claude), se pide confirmación");
+        let mut vacio = App::default();
+        let _ = update(&mut vacio, Message::PedirReinicio);
+        assert!(vacio.reinicio_confirmar.is_none(), "sin paneles, no se pregunta");
+    }
+
+    /// Un daemon que no conoce la petición de versión se toma por otra versión: el aviso aparece.
+    #[test]
+    fn un_daemon_anterior_se_toma_por_otra_version() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::VersionLeida(Err("petición desconocida".into())));
+        assert_eq!(app.build_daemon.as_deref(), Some("anterior"));
+        assert!(app.build_daemon.as_deref() != Some(galgo_proto::build_actual()));
     }
 }

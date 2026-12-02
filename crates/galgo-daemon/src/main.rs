@@ -3565,6 +3565,7 @@ impl Daemon {
             }
             Request::Kill { pane, remove: false, .. } => self.kill_pane(&pane).await,
             Request::Kill { pane, remove: true, descartar } => self.close_pane(&pane, descartar).await,
+            Request::Version => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "build": galgo_proto::build_actual() })),
             Request::Shutdown => {
                 let socket = self.socket.clone();
                 let me = Arc::clone(self);

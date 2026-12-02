@@ -3,6 +3,13 @@
 //! Transporte: socket Unix, un JSON por línea. Cada solicitud recibe una respuesta.
 
 pub mod client;
+
+/// Identificador de build: un hash del código fuente de galgo-proto, calculado al compilar (`build.rs`). Lo comparten la
+/// CLI, el daemon y la GUI de un mismo código; un código distinto da otro identificador.
+pub fn build_actual() -> &'static str {
+    env!("GALGO_BUILD_ID")
+}
+
 pub mod opencode;
 pub mod orquestacion;
 
@@ -338,6 +345,8 @@ pub enum Request {
         #[serde(default)]
         ok: bool,
     },
+    /// Versión y build del daemon. Un daemon anterior no la conoce: el cliente lo toma por «anterior».
+    Version,
     /// Estado de OpenCode que informa su plugin: los MCP sin sesión (o fallidos) y si la TUI está en otra sesión de la persona.
     EstadoOpenCode {
         #[serde(default)]
@@ -811,5 +820,16 @@ mod watch_proto_tests {
     fn watch_se_lee_del_protocolo() {
         let req: Request = serde_json::from_str(r#"{"op":"watch","pane":"3"}"#).unwrap();
         assert!(matches!(req, Request::Watch { ref pane } if pane == "3"));
+    }
+}
+
+#[cfg(test)]
+mod build_tests {
+    /// El identificador de build es de 16 cifras hexadecimales y es el mismo en todo el código de galgo.
+    #[test]
+    fn el_build_es_un_hash_hexadecimal_de_16_cifras() {
+        let b = super::build_actual();
+        assert_eq!(b.len(), 16);
+        assert!(b.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }
