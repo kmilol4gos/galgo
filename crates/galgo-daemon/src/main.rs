@@ -1916,9 +1916,18 @@ fn is_session_marker(key: &str) -> bool {
         "CLAUDE_CODE_CHILD_NOTES_DIR",
         "CLAUDE_CODE_SSE_PORT",
     ];
-    // Todas las variables de herdr describen el panel de herdr donde nació el daemon.
-    const PREFIJOS: [&str; 6] = ["HERDR_", "ITERM_", "KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_"];
-    EXACT.contains(&key) || PREFIJOS.iter().any(|p| key.starts_with(p))
+    // Todas las variables de herdr describen el panel de herdr donde nació el daemon; las de rex, el multiplexor de rex.
+    // Las de galgo (GALGO_PANE, GALGO_PANE_NAME…) son de otro panel: el lanzamiento vuelve a poner las suyas.
+    const PREFIJOS: [&str; 9] = ["HERDR_", "REX_", "ITERM_", "KITTY_", "WEZTERM_", "GHOSTTY_", "ALACRITTY_", "GALGO_PANE", "GALGO_BIN"];
+    if EXACT.contains(&key) || PREFIJOS.iter().any(|p| key.starts_with(p)) {
+        return true;
+    }
+    // Lo demás de CLAUDE_CODE_* son sesión e internos de Claude Code: se quitan. Lo que es credencial o configuración del
+    // usuario (tokens, claves, OAuth, el proveedor, límites, modelo) se conserva.
+    if key.starts_with("CLAUDE_CODE_") {
+        return !["TOKEN", "KEY", "OAUTH", "USE_", "MAX_", "CONFIG", "MODEL"].iter().any(|c| key.contains(c));
+    }
+    false
 }
 
 fn to_response(res: Result<Value>) -> Response {
@@ -4254,7 +4263,11 @@ mod tests_sesion {
         for k in ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_MESSAGING_TOKEN", "HERDR_PANE_ID", "HERDR_ENV", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERMINFO", "TMUX", "ITERM_SESSION_ID", "KITTY_WINDOW_ID", "WEZTERM_PANE"] {
             assert!(is_session_marker(k), "{k} debe quitarse");
         }
-        for k in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "HOME", "PATH", "GALGO_DEBUG", "COLORTERM", "LANG", "CLAUDE_EFFORT", "TERMINFO_DIRS"] {
+        // El entorno del daemon arrastra variables de la sesión que lo lanzó: se quitan para que el panel no herede esa sesión.
+        for k in ["REX_BLOCK", "REX_SERVER", "CLAUDE_CODE_NUEVA_SESION", "GALGO_PANE", "GALGO_PANE_NAME", "GALGO_BIN", "HERDR_ENV"] {
+            assert!(is_session_marker(k), "{k} debe quitarse del entorno de los paneles");
+        }
+        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CLAUDE_CODE_MODEL", "HOME", "PATH", "LANG", "TERM", "SHELL", "GALGO_ENVOLTURA", "GALGO_CONECTAR", "ZDOTDIR", "GALGO_DEBUG", "COLORTERM", "LANG", "CLAUDE_EFFORT", "TERMINFO_DIRS"] {
             assert!(!is_session_marker(k), "{k} debe conservarse");
         }
     }
