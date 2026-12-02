@@ -270,6 +270,8 @@ mod tests {
         PaneInfo {
             id: 3,
             mcp_sin_sesion: vec![],
+            propietario: None,
+            huerfana: false,
             name: name.into(),
             status: Status::Working,
             manager: None,

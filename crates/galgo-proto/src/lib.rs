@@ -345,6 +345,40 @@ pub enum Request {
         #[serde(default)]
         vista_ocupada: bool,
     },
+    /// Terminales de un agente: solo las que él creó (propiedad por ascendencia). Son shells normales, no agentes.
+    TerminalAbrir {
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        comando: Option<String>,
+        #[serde(default)]
+        etiqueta: Option<String>,
+    },
+    TerminalEjecutar {
+        id: u32,
+        texto: String,
+    },
+    TerminalTeclas {
+        id: u32,
+        teclas: Vec<String>,
+    },
+    TerminalLeer {
+        id: u32,
+        #[serde(default)]
+        lineas: Option<usize>,
+        #[serde(default)]
+        reciente: bool,
+    },
+    TerminalEsperar {
+        id: u32,
+        texto: String,
+        #[serde(default)]
+        timeout_secs: Option<u64>,
+    },
+    TerminalListar,
+    TerminalCerrar {
+        id: u32,
+    },
     /// El panel que llama se marca (o deja de marcarse) como orquestado: lo usa la envoltura de `claude` escrito a mano.
     PanelAgente {
         activo: bool,
@@ -581,6 +615,12 @@ pub struct PaneInfo {
     pub id: u32,
     pub name: String,
     pub status: Status,
+    /// Si es una terminal creada por un agente: su nombre. Ausente en paneles normales.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propietario: Option<String>,
+    /// La terminal de un agente que ya no existe: se conserva para que la persona la cierre.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub huerfana: bool,
     /// MCP del agente sin sesión o fallidos (solo OpenCode informa esto).
     #[serde(default)]
     pub mcp_sin_sesion: Vec<String>,
@@ -712,7 +752,7 @@ mod tests_grupos {
 
     fn pane(id: u32, name: &str, ws: Option<&str>) -> PaneInfo {
         PaneInfo {
-            mcp_sin_sesion: vec![],
+            mcp_sin_sesion: vec![], propietario: None, huerfana: false,
             id,
             name: name.into(),
             status: Status::Idle,

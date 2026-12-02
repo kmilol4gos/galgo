@@ -5,6 +5,7 @@ mod envoltura;
 mod peer;
 mod persist;
 mod plazos;
+mod terminales;
 mod propuestas;
 mod retomar;
 mod usage;
@@ -141,6 +142,9 @@ struct Pane {
     orquestado_visto: bool,
     /// Lo creó una propuesta aprobada por la persona: no puede proponer a su vez.
     creado_por_propuesta: bool,
+    /// Terminal creada por un agente (`galgo_terminal_abrir`): quién la creó, y si su creador ya no está.
+    propietario: Option<u32>,
+    huerfana: bool,
     /// Es PI (llega su hook). PI no tiene símbolo de prompt ni cursor: nunca se le escribe en la terminal; lo pide él.
     es_pi: bool,
     /// Es OpenCode (llega su plugin de TUI). Como PI, lo que recibe lo pide él: nunca se pega en su terminal (su prompt
@@ -364,6 +368,8 @@ impl Pane {
             cierre_pedido: false,
             orquestado_visto: false,
             creado_por_propuesta: false,
+            propietario: None,
+            huerfana: false,
             es_pi: false,
             es_opencode: false,
             espera_desde: None,
@@ -1308,6 +1314,8 @@ impl State {
             name: p.name.clone(),
             status: p.status,
             mcp_sin_sesion: self.mcp_sin_sesion.get(&p.id).cloned().unwrap_or_default(),
+            propietario: p.propietario.and_then(|o| self.panes.get(&o)).map(|o| o.name.clone()),
+            huerfana: p.huerfana,
             manager: p.manager.and_then(|m| self.panes.get(&m)).map(|m| m.name.clone()),
             cmd: p.cmd.clone(),
             unacked: p.inbox.iter().filter(|m| !m.acked).count(),
@@ -1932,6 +1940,7 @@ impl Daemon {
         rows: u16,
         cols: u16,
         workspace: Option<String>,
+        propietario: Option<u32>,
     ) -> Result<(u32, usize)> {
         check_size(rows, cols)?;
         // El workspace llega ya resuelto: el explícito, o el que deduce git fuera de este hilo (`handle`).
@@ -1995,7 +2004,8 @@ impl Daemon {
         builder.env("GALGO_SOCKET", self.socket.as_os_str());
         // Un zsh de panel carga la envoltura de los agentes (ver `envoltura.rs`): claude, pi y opencode escritos a mano
         // arrancan con la integración de galgo. Sin tocar ningún archivo del usuario.
-        if std::env::var("GALGO_ENVOLTURA").as_deref() != Ok("0") && envoltura::es_zsh(&cmd[0]) {
+        // Una terminal de un agente no lleva la envoltura: si alguien escribe `claude` ahí, es un claude normal.
+        if propietario.is_none() && std::env::var("GALGO_ENVOLTURA").as_deref() != Ok("0") && envoltura::es_zsh(&cmd[0]) {
             let galgo = galgo_ejecutable();
             let runtime = self.socket.parent().unwrap_or(std::path::Path::new("."));
             match envoltura::escribir(runtime, id, &galgo) {
@@ -2043,6 +2053,7 @@ impl Daemon {
 
         let pane = Pane {
             id,
+            propietario,
             name: name.clone(),
             cmd,
             status: Status::Idle,
@@ -2075,6 +2086,7 @@ impl Daemon {
             cierre_pedido: false,
             orquestado_visto: false,
             creado_por_propuesta: false,
+            huerfana: false,
             es_pi: false,
             es_opencode: false,
             espera_desde: None,
@@ -2559,7 +2571,7 @@ impl Daemon {
                         (cwd, workspace)
                     }
                 };
-                let (id, inherited) = self.spawn_pane(name, cmd, cwd, manager, inject, rows, cols, workspace)?;
+                let (id, inherited) = self.spawn_pane(name, cmd, cwd, manager, inject, rows, cols, workspace, None)?;
                 let mut st = self.state.lock().unwrap();
                 if let Some(p) = st.panes.get_mut(&id) {
                     p.orquestador = orquestador;
@@ -3249,6 +3261,116 @@ impl Daemon {
                 st.touch();
                 Ok(json!({ "orquestado": activo }))
             }
+            Request::TerminalAbrir { cwd, comando, etiqueta } => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente abre terminales"))?;
+                let (ws, dir) = {
+                    let st = self.state.lock().unwrap();
+                    let p = st.panes.get(&dueno).ok_or_else(|| anyhow!("tu panel ya no existe"))?;
+                    (p.workspace.clone(), cwd.filter(|c| !c.trim().is_empty()).or_else(|| p.cwd_vivo()))
+                };
+                self.state.lock().unwrap().puede_abrir_terminal(dueno, ws.as_deref())?;
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+                let cmd = match comando.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                    Some(c) => {
+                        if c.chars().any(|ch| ch.is_control()) {
+                            bail!("el comando no puede tener saltos de línea ni caracteres de control");
+                        }
+                        vec![shell.clone(), "-i".into(), "-c".into(), format!("{c}; exec {shell} -i")]
+                    }
+                    None => vec![shell.clone(), "-i".into()],
+                };
+                let nombre = match etiqueta.map(|e| e.trim().to_string()).filter(|e| !e.is_empty()) {
+                    Some(e) => e,
+                    None => format!("terminal-{}", self.state.lock().unwrap().next_pane + 1),
+                };
+                let (id, _) = self.spawn_pane(nombre, cmd, dir, None, false, 40, 140, ws, Some(dueno))?;
+                self.notify.notify_waiters();
+                Ok(json!({ "id": id, "estado": "abierta", "nota": "una terminal normal, no un agente: no lleva la conexión de galgo" }))
+            }
+            Request::TerminalEjecutar { id, texto } => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente usa sus terminales"))?;
+                if texto.chars().any(|c| c.is_control()) {
+                    bail!("el texto no puede tener caracteres de control: usa teclas para los controles");
+                }
+                let mut st = self.state.lock().unwrap();
+                st.terminal_propia(dueno, id)?;
+                st.terminal_libre(id)?;
+                let p = st.panes.get(&id).unwrap();
+                let mut bytes = texto.into_bytes();
+                bytes.push(b'\r');
+                p.input.try_send(bytes).map_err(|_| anyhow!("la terminal {id} no acepta texto ahora"))?;
+                Ok(json!({ "ok": true }))
+            }
+            Request::TerminalTeclas { id, teclas } => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente usa sus terminales"))?;
+                let mut bytes = Vec::new();
+                for t in &teclas {
+                    bytes.extend_from_slice(terminales::tecla_bytes(t).ok_or_else(|| anyhow!("tecla desconocida: {t} (enter, esc, tab, backspace, space, ctrl+c, ctrl+d, ctrl+z, ctrl+l, up, down, left, right)"))?);
+                }
+                let mut st = self.state.lock().unwrap();
+                st.terminal_propia(dueno, id)?;
+                st.terminal_libre(id)?;
+                st.panes.get(&id).unwrap().input.try_send(bytes).map_err(|_| anyhow!("la terminal {id} no acepta teclas ahora"))?;
+                Ok(json!({ "ok": true }))
+            }
+            Request::TerminalLeer { id, lineas, reciente } => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente lee sus terminales"))?;
+                let (texto, origen) = {
+                    let st = self.state.lock().unwrap();
+                    st.terminal_propia(dueno, id)?;
+                    let p = st.panes.get(&id).unwrap();
+                    let todo = p.screen.lock().unwrap().screen().contents();
+                    let n = lineas.unwrap_or(40).min(terminales::MAX_LINEAS);
+                    let v: Vec<&str> = todo.lines().collect();
+                    let cola = v[v.len().saturating_sub(n)..].join("\n");
+                    (cola, format!("terminal {} ({})", p.name, if reciente { "reciente" } else { "visible" }))
+                };
+                Ok(json!({ "texto": terminales::delimitar(id, &origen, if reciente { "reciente" } else { "visible" }, texto.trim_end()) }))
+            }
+            Request::TerminalEsperar { id, texto, timeout_secs } => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente espera en sus terminales"))?;
+                if texto.is_empty() {
+                    bail!("falta el texto a esperar");
+                }
+                self.state.lock().unwrap().terminal_propia(dueno, id)?;
+                let limite = std::time::Duration::from_secs(timeout_secs.unwrap_or(30).min(120));
+                let inicio = std::time::Instant::now();
+                loop {
+                    let (aparece, todo, nombre) = {
+                        let st = self.state.lock().unwrap();
+                        let p = st.panes.get(&id).ok_or_else(|| anyhow!("la terminal {id} ya no existe"))?;
+                        let todo = p.screen.lock().unwrap().screen().contents();
+                        (todo.contains(&texto), todo, p.name.clone())
+                    };
+                    if aparece {
+                        return Ok(json!({ "encontrado": true, "texto": terminales::delimitar(id, &format!("terminal {nombre} (visible)"), "visible", todo.trim_end()) }));
+                    }
+                    if inicio.elapsed() >= limite {
+                        bail!("no apareció «{texto}» en {} s", limite.as_secs());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+            Request::TerminalListar => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente lista sus terminales"))?;
+                let st = self.state.lock().unwrap();
+                let v: Vec<Value> = st
+                    .panes
+                    .values()
+                    .filter(|p| p.propietario == Some(dueno))
+                    .map(|p| {
+                        let todo = p.screen.lock().unwrap().screen().contents();
+                        let ultima = todo.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                        json!({ "id": p.id, "nombre": p.name, "estado": p.status, "huerfana": p.huerfana, "ultima_linea": terminales::texto_sin_controles(&ultima) })
+                    })
+                    .collect();
+                Ok(json!({ "terminales": v }))
+            }
+            Request::TerminalCerrar { id } => {
+                let dueno = sender.ok_or_else(|| anyhow!("solo un agente cierra sus terminales"))?;
+                self.state.lock().unwrap().terminal_propia(dueno, id)?;
+                self.kill_pane(&id.to_string()).await
+            }
             Request::Retirar => {
                 let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede retirar sus encargos"))?;
                 let ids = self.state.lock().unwrap().retirar.remove(&id).unwrap_or_default();
@@ -3590,6 +3712,7 @@ impl Daemon {
         let antes = st.version;
         st.sellar_estados(unix_ahora());
         st.revisar_orquestadores();
+        st.marcar_huerfanas();
         st.vencer_plazos(unix_ahora());
         let ids: Vec<u32> = st.panes.keys().copied().collect();
         for id in ids {

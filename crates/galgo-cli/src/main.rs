@@ -198,6 +198,12 @@ enum Cmd {
         #[arg(long, env = "GALGO_PANE")]
         pane: Option<String>,
     },
+    /// Terminales de un agente (como herdr): abrir una shell normal en tu proyecto, escribir, leer y cerrarla. Solo las que
+    /// abriste tú. Para PI y cualquier agente con bash; los agentes de galgo con MCP usan galgo_terminal_*.
+    Terminal {
+        #[command(subcommand)]
+        action: TerminalCmd,
+    },
     /// Plazo vencido de una tarea o pregunta que pediste: reintentarla (vuelve a entregarse) o cancelarla.
     Plazo {
         /// `tarea` o `pregunta`.
@@ -230,6 +236,52 @@ enum Cmd {
         #[command(subcommand)]
         action: WorktreeCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum TerminalCmd {
+    /// Abre una terminal normal (no un agente) en el proyecto. Imprime su id.
+    Abrir {
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Un comando que correr al abrir (la shell queda después).
+        #[arg(long)]
+        comando: Option<String>,
+        #[arg(long)]
+        etiqueta: Option<String>,
+    },
+    /// Escribe texto en la terminal y pulsa Enter. Solo con la shell libre.
+    Ejecutar {
+        id: u32,
+        #[arg(required = true, num_args = 1..)]
+        texto: Vec<String>,
+    },
+    /// Pulsa teclas con nombre: enter, esc, tab, backspace, space, ctrl+c, ctrl+d, ctrl+z, ctrl+l, up, down, left, right.
+    Teclas {
+        id: u32,
+        #[arg(required = true, num_args = 1..)]
+        teclas: Vec<String>,
+    },
+    /// Lee lo que muestra la terminal (delimitado como dato).
+    Leer {
+        id: u32,
+        #[arg(long)]
+        lineas: Option<usize>,
+        #[arg(long)]
+        reciente: bool,
+    },
+    /// Espera a que aparezca un texto en la terminal (hasta `--timeout` segundos, 30 por defecto).
+    Esperar {
+        id: u32,
+        #[arg(required = true, num_args = 1..)]
+        texto: Vec<String>,
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Lista las terminales que abriste.
+    Listar,
+    /// Cierra una terminal que abriste.
+    Cerrar { id: u32 },
 }
 
 #[derive(Subcommand)]
@@ -389,6 +441,15 @@ fn run() -> Result<()> {
         Cmd::Message { to, texto } => Request::Comunicar { to: to.clone(), kind: "mensaje".into(), texto: texto.join(" "), responde_a: None },
         Cmd::Tasks { all, pane } => Request::Tasks { pane: if *all { None } else { pane.clone() } },
         Cmd::Plazo { kind, id, accion } => Request::Plazo { kind: kind.clone(), id: *id, accion: accion.clone() },
+        Cmd::Terminal { action } => match action {
+            TerminalCmd::Abrir { cwd, comando, etiqueta } => Request::TerminalAbrir { cwd: cwd.clone(), comando: comando.clone(), etiqueta: etiqueta.clone() },
+            TerminalCmd::Ejecutar { id, texto } => Request::TerminalEjecutar { id: *id, texto: texto.join(" ") },
+            TerminalCmd::Teclas { id, teclas } => Request::TerminalTeclas { id: *id, teclas: teclas.clone() },
+            TerminalCmd::Leer { id, lineas, reciente } => Request::TerminalLeer { id: *id, lineas: *lineas, reciente: *reciente },
+            TerminalCmd::Esperar { id, texto, timeout } => Request::TerminalEsperar { id: *id, texto: texto.join(" "), timeout_secs: *timeout },
+            TerminalCmd::Listar => Request::TerminalListar,
+            TerminalCmd::Cerrar { id } => Request::TerminalCerrar { id: *id },
+        },
         Cmd::Task { action: TaskCmd::Done { id, summary, fail } } => {
             Request::TaskDone { id: *id, summary: summary.join(" "), ok: !fail }
         }
@@ -566,6 +627,20 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
                 println!("enviado a {}", data["enviado_a"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
             }
         }
+        Cmd::Terminal { action } => match action {
+            TerminalCmd::Abrir { .. } => println!("terminal #{}: abierta (una terminal normal, no un agente)", data["id"].as_u64().unwrap_or(0)),
+            TerminalCmd::Leer { .. } | TerminalCmd::Esperar { .. } => println!("{}", data["texto"].as_str().unwrap_or("")),
+            TerminalCmd::Listar => {
+                let v = data["terminales"].as_array().cloned().unwrap_or_default();
+                if v.is_empty() {
+                    println!("sin terminales tuyas");
+                }
+                for t in v {
+                    println!("#{} {} [{}]{} · {}", t["id"], t["nombre"].as_str().unwrap_or(""), t["estado"].as_str().unwrap_or(""), if t["huerfana"].as_bool() == Some(true) { " huérfana" } else { "" }, t["ultima_linea"].as_str().unwrap_or(""));
+                }
+            }
+            _ => println!("hecho"),
+        },
         Cmd::Delegate { .. } | Cmd::Task { .. } => {
             let id = data["id"].as_u64();
             match id {
