@@ -369,9 +369,13 @@ pub enum Request {
         #[serde(default)]
         reciente: bool,
     },
+    /// Espera a un texto (literal, o expresión regular con `regex`). Sin texto, espera a que la shell esté libre: vuelve el prompt.
     TerminalEsperar {
         id: u32,
-        texto: String,
+        #[serde(default)]
+        texto: Option<String>,
+        #[serde(default)]
+        regex: bool,
         #[serde(default)]
         timeout_secs: Option<u64>,
     },

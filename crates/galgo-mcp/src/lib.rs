@@ -323,7 +323,7 @@ fn build_request(name: &str, args: &Value, env: &Env) -> Result<Request, String>
             lineas: opt_u64(args, "lineas").map(|n| n as usize),
             reciente: opt_bool(args, "reciente").unwrap_or(false),
         }),
-        "galgo_terminal_esperar" => Ok(Request::TerminalEsperar { id: u64_arg(args, "id")? as u32, texto: str_arg(args, "texto")?, timeout_secs: opt_u64(args, "timeout") }),
+        "galgo_terminal_esperar" => Ok(Request::TerminalEsperar { id: u64_arg(args, "id")? as u32, texto: opt_str(args, "texto"), regex: opt_bool(args, "regex").unwrap_or(false), timeout_secs: opt_u64(args, "timeout") }),
         "galgo_terminal_listar" => Ok(Request::TerminalListar),
         "galgo_terminal_cerrar" => Ok(Request::TerminalCerrar { id: u64_arg(args, "id")? as u32 }),
         "galgo_plazo" => {
@@ -539,9 +539,9 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "galgo_terminal_esperar",
-            "Espera a que aparezca un texto en una terminal tuya (hasta el tiempo indicado, 30 s por defecto y 120 como máximo). Devuelve lo que se ve, delimitado como dato.",
-            json!({ "id": { "type": "integer" }, "texto": { "type": "string" }, "timeout": { "type": "integer" } }),
-            &["id", "texto"],
+            "Espera en una terminal tuya (30 s por defecto, 120 como máximo) a que aparezca un texto (o una expresión regular con regex=true). Sin texto, espera a que la shell vuelva a estar libre (el prompt). Devuelve lo que se ve, delimitado como dato.",
+            json!({ "id": { "type": "integer" }, "texto": { "type": "string" }, "regex": { "type": "boolean" }, "timeout": { "type": "integer" } }),
+            &["id"],
         ),
         tool("galgo_terminal_listar", "Lista las terminales que abriste tú, con su estado y su última línea.", json!({}), &[]),
         tool(

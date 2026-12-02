@@ -15,6 +15,21 @@ pub const TOPE_POR_PROYECTO: usize = 8;
 /// Lo máximo que se lee de una vez (líneas).
 pub const MAX_LINEAS: usize = 500;
 
+/// El prompt de la shell está a la vista: el cursor visible y una línea de prompt en la posición del cursor.
+pub fn prompt_visible(p: &Pane) -> bool {
+    let s = p.screen.lock().unwrap();
+    super::prompt_libre_de(s.screen())
+}
+
+/// ¿Coincide la pantalla con el patrón? Un patrón mal escrito es un error, no un «no».
+pub fn coincide(pantalla: &str, patron: &str, regex: bool) -> Result<bool> {
+    if regex {
+        Ok(regex::Regex::new(patron).map_err(|e| anyhow!("expresión regular no válida: {e}"))?.is_match(pantalla))
+    } else {
+        Ok(pantalla.contains(patron))
+    }
+}
+
 /// Teclas con nombre para `teclas`. Ninguna es texto libre: solo estas secuencias.
 pub fn tecla_bytes(nombre: &str) -> Option<&'static [u8]> {
     Some(match nombre.to_ascii_lowercase().as_str() {
@@ -212,5 +227,20 @@ mod tests {
         assert!(st.terminal_libre(10).is_ok(), "shell libre");
         st.panes.get_mut(&10).unwrap().status = Status::Blocked;
         assert!(st.terminal_libre(10).is_err(), "diálogo abierto");
+    }
+}
+
+#[cfg(test)]
+mod espera_tests {
+    use super::coincide;
+
+    /// La espera busca un texto literal, o una expresión regular; un patrón mal escrito es un error, no un «no aparece».
+    #[test]
+    fn la_espera_busca_literal_o_regex_y_un_patron_roto_falla() {
+        let pantalla = "build ok\nfile-42.txt";
+        assert!(coincide(pantalla, "build ok", false).unwrap());
+        assert!(!coincide(pantalla, "build.*", false).unwrap(), "literal: sin regex no coincide");
+        assert!(coincide(pantalla, r"file-\d+\.txt", true).unwrap());
+        assert!(coincide(pantalla, "[", true).is_err(), "patrón roto: error");
     }
 }

@@ -20,5 +20,6 @@ galgo-usage = { version = "0.1.0", path = "../galgo-usage" }
 portable-pty = "0.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
+regex = "1.13.2"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 vt100 = "0.18.1"

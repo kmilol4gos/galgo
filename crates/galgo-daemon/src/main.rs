@@ -3327,26 +3327,40 @@ impl Daemon {
                 };
                 Ok(json!({ "texto": terminales::delimitar(id, &origen, if reciente { "reciente" } else { "visible" }, texto.trim_end()) }))
             }
-            Request::TerminalEsperar { id, texto, timeout_secs } => {
+            Request::TerminalEsperar { id, texto, regex, timeout_secs } => {
                 let dueno = sender.ok_or_else(|| anyhow!("solo un agente espera en sus terminales"))?;
-                if texto.is_empty() {
-                    bail!("falta el texto a esperar");
-                }
                 self.state.lock().unwrap().terminal_propia(dueno, id)?;
                 let limite = std::time::Duration::from_secs(timeout_secs.unwrap_or(30).min(120));
                 let inicio = std::time::Instant::now();
+                // Con texto: aparece en la pantalla. Sin texto: la shell vuelve a estar libre (vuelve el prompt). Como el
+                // comando de antes puede no haber empezado, primero se da un momento a que el prompt desaparezca.
+                if matches!(&texto, Some(t) if t.is_empty()) {
+                    bail!("el texto a esperar no puede estar vacío (sin texto espera a que vuelva el prompt)");
+                }
+                if let (Some(t), true) = (&texto, regex) {
+                    terminales::coincide("", t, true)?; // valida el patrón antes de esperar
+                }
+                let mut vio_ocupada = false;
                 loop {
-                    let (aparece, todo, nombre) = {
+                    let (cumple, todo, nombre) = {
                         let st = self.state.lock().unwrap();
                         let p = st.panes.get(&id).ok_or_else(|| anyhow!("la terminal {id} ya no existe"))?;
                         let todo = p.screen.lock().unwrap().screen().contents();
-                        (todo.contains(&texto), todo, p.name.clone())
+                        let cumple = match &texto {
+                            Some(t) => terminales::coincide(&todo, t, regex)?,
+                            None => {
+                                let libre = st.terminal_libre(id).is_ok() && terminales::prompt_visible(p);
+                                if !libre { vio_ocupada = true; }
+                                libre && (vio_ocupada || inicio.elapsed() >= std::time::Duration::from_secs(2))
+                            }
+                        };
+                        (cumple, todo, p.name.clone())
                     };
-                    if aparece {
+                    if cumple {
                         return Ok(json!({ "encontrado": true, "texto": terminales::delimitar(id, &format!("terminal {nombre} (visible)"), "visible", todo.trim_end()) }));
                     }
                     if inicio.elapsed() >= limite {
-                        bail!("no apareció «{texto}» en {} s", limite.as_secs());
+                        bail!("no se cumplió la espera en {} s", limite.as_secs());
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 }
@@ -3369,7 +3383,8 @@ impl Daemon {
             Request::TerminalCerrar { id } => {
                 let dueno = sender.ok_or_else(|| anyhow!("solo un agente cierra sus terminales"))?;
                 self.state.lock().unwrap().terminal_propia(dueno, id)?;
-                self.kill_pane(&id.to_string()).await
+                // Como cerrar un panel: se quita del listado (un resultado pendiente lo impide, y se dice).
+                self.close_pane(&id.to_string(), false).await
             }
             Request::Retirar => {
                 let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede retirar sus encargos"))?;
@@ -3652,6 +3667,11 @@ impl Daemon {
             if p.cwd.as_deref().is_some_and(|c| c.contains("/.galgo/worktrees/")) {
                 return Ok(json!({ "kept": p.name }));
             }
+        }
+        // Las terminales que abrió este agente se cierran con él (al cerrar el proyecto, o al quitarlo).
+        let hijas: Vec<String> = self.state.lock().unwrap().panes.values().filter(|p| p.propietario == Some(id)).map(|p| p.id.to_string()).collect();
+        for h in hijas {
+            let _ = Box::pin(self.close_pane(&h, false)).await;
         }
         Ok(self.forget(&key, true, descartar)?.unwrap_or_else(|| json!({})))
     }

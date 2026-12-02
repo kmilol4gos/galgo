@@ -270,11 +270,13 @@ enum TerminalCmd {
         #[arg(long)]
         reciente: bool,
     },
-    /// Espera a que aparezca un texto en la terminal (hasta `--timeout` segundos, 30 por defecto).
+    /// Espera en la terminal a que aparezca un texto (o una expresión regular con `--regex`). Sin texto, espera a que la
+    /// shell vuelva a estar libre (el prompt). `--timeout` en segundos (30 por defecto, 120 como máximo).
     Esperar {
         id: u32,
-        #[arg(required = true, num_args = 1..)]
         texto: Vec<String>,
+        #[arg(long)]
+        regex: bool,
         #[arg(long)]
         timeout: Option<u64>,
     },
@@ -446,7 +448,12 @@ fn run() -> Result<()> {
             TerminalCmd::Ejecutar { id, texto } => Request::TerminalEjecutar { id: *id, texto: texto.join(" ") },
             TerminalCmd::Teclas { id, teclas } => Request::TerminalTeclas { id: *id, teclas: teclas.clone() },
             TerminalCmd::Leer { id, lineas, reciente } => Request::TerminalLeer { id: *id, lineas: *lineas, reciente: *reciente },
-            TerminalCmd::Esperar { id, texto, timeout } => Request::TerminalEsperar { id: *id, texto: texto.join(" "), timeout_secs: *timeout },
+            TerminalCmd::Esperar { id, texto, regex, timeout } => Request::TerminalEsperar {
+                id: *id,
+                texto: (!texto.is_empty()).then(|| texto.join(" ")),
+                regex: *regex,
+                timeout_secs: *timeout,
+            },
             TerminalCmd::Listar => Request::TerminalListar,
             TerminalCmd::Cerrar { id } => Request::TerminalCerrar { id: *id },
         },
