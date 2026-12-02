@@ -60,8 +60,6 @@ pub fn paso() -> Option<Task<Message>> {
         "paleta" => Task::done(Message::PaletteRun(resto.trim().parse().unwrap_or(0))),
         "buscar" => Task::done(Message::PaletteQuery(resto.to_string())),
         "agregar" => Task::done(Message::AbrirMenu(Menu::Agregar)),
-        "propuesta" => Task::done(Message::AbrirPrimeraPropuesta),
-        "rechazar" => Task::done(Message::DecidirAbierta(false)),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);
             let mut guion = GUION.lock().unwrap();
