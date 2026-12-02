@@ -16,6 +16,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
 ttf-parser = "0.20"
+# Enumerar las fuentes monoespaciadas instaladas (src/fuentes.rs). Ya venía compilada dentro de iced (cosmic-text).
+fontdb = { version = "0.16", default-features = false, features = ["std", "fs", "memmap"] }
 unicode-width = "0.2"
 toml = "0.8"
 sha2 = "=0.10.8"
