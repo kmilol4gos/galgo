@@ -1161,6 +1161,14 @@ fn kv<'a>(label: String, value: String) -> Element<'a, Message> {
 
 /// Contenido de una sección de ajustes.
 fn settings_content(app: &App, section: settings::Section) -> Element<'_, Message> {
+    // Las cuatro secciones principales viven en `ajustes_ui` (F6).
+    match section {
+        settings::Section::Terminal => return crate::ajustes_ui::terminal(app),
+        settings::Section::Temas => return crate::ajustes_ui::temas(app),
+        settings::Section::Interface => return crate::ajustes_ui::interfaz(app),
+        settings::Section::Shortcuts => return crate::ajustes_ui::atajos(),
+        _ => {}
+    }
     let mut col = column![text(section.label()).size(theme::BODY_SIZE + 1.0).color(theme::texto())].spacing(8.0);
     match section {
         settings::Section::General => {
@@ -1173,54 +1181,7 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
                 .push(kv("Socket".into(), galgo_proto::socket_path().display().to_string()))
                 .push(kv("Recientes".into(), "junto al socket (gui-recientes.json)".into()));
         }
-        settings::Section::Interface => {
-            // Temas incluidos y del usuario (temas.rs): el elegido se marca y se guarda en ajustes.toml.
-            col = col.push(text("Tema").size(theme::SMALL_SIZE + 1.0).color(theme::apagado()));
-            for tema in crate::temas::incluidos() {
-                let elegido = tema.id == app.ajustes.tema.nombre;
-                col = col.push(
-                    theme::btn(text(format!("{}{}", if elegido { "● " } else { "   " }, tema.nombre)).size(theme::BODY_SIZE).color(if elegido { theme::texto() } else { theme::texto_suave() }))
-                        .padding([4, 10])
-                        .width(Length::Fill)
-                        .style(theme::row(elegido))
-                        .on_press(Message::AjustesTema(tema.id.clone())),
-                );
-            }
-            col = col
-                .push(kv("Fuente".into(), "monoespaciada en toda la interfaz".into()))
-                .push(kv("Barra de título".into(), "transparente; sesiones arriba".into()));
-        }
-        settings::Section::Terminal => {
-            col = col
-                .push(kv("Fuente del terminal".into(), fonts::current().into()))
-                .push(kv("Historial".into(), "el del daemon (scrollback)".into()))
-                .push(kv("Selección".into(), "por celda, con copia en el portapapeles".into()));
-            // Elegir fuente: «Automática» (la primera Nerd Font instalada) o una de las detectadas.
-            let mut opciones = row![theme::btn_secondary(text("Automática").size(theme::SMALL_SIZE)).padding([4, 10]).on_press(Message::SetTerminalFont(None))].spacing(8.0);
-            for familia in &app.font_installed {
-                opciones = opciones.push(
-                    theme::btn_secondary(text(familia.to_string()).size(theme::SMALL_SIZE)).padding([4, 10]).on_press(Message::SetTerminalFont(Some(familia.to_string()))),
-                );
-            }
-            col = col.push(text("Fuente que se usa en los paneles:").size(theme::SMALL_SIZE).color(theme::apagado())).push(opciones);
-            // Copia desde programas (OSC 52): un programa puede copiar al portapapeles con una secuencia especial.
-            col = col
-                .push(kv("Copiar desde programas".into(), "un programa puede copiar al portapapeles (OSC 52), con aviso".into()))
-                .push(row![
-                    enabled_btn("Activada", !app.copia_osc52, Message::SetOsc52(true)),
-                    enabled_btn("Desactivada", app.copia_osc52, Message::SetOsc52(false)),
-                ]
-                .spacing(8.0));
-        }
-        settings::Section::Shortcuts => {
-            for (keys, what) in settings::SHORTCUTS {
-                col = col.push(row![
-                    container(text(keys).size(theme::SMALL_SIZE + 1.0).color(theme::apagado())).width(Length::Fixed(190.0)),
-                    text(what).size(theme::SMALL_SIZE + 1.0).color(theme::texto()),
-                ]
-                .spacing(8));
-            }
-        }
+        settings::Section::Temas | settings::Section::Terminal | settings::Section::Interface | settings::Section::Shortcuts => {}
         settings::Section::Integrations => {
             let destino = match settings::hooks_binary() {
                 Ok(bin) => format!("Los hooks apuntarán a: {bin}"),
@@ -1288,17 +1249,24 @@ fn enabled_btn<'a>(label: &'a str, enabled: bool, message: Message) -> Element<'
 
 /// Panel de ajustes: barra de secciones a la izquierda, contenido a la derecha. Cmd+, lo abre; Esc lo cierra.
 pub fn settings_panel(app: &App) -> Element<'_, Message> {
-    let current = app.settings.unwrap_or(settings::Section::General);
-    let mut nav = column![].spacing(2);
-    for s in settings::Section::ALL {
+    let current = app.settings.unwrap_or(settings::Section::Terminal);
+    // Lista lateral (F6): las cuatro secciones principales y, debajo, «Avanzado».
+    let item = |s: settings::Section| -> Element<'_, Message> {
         let on = s == current;
-        nav = nav.push(
-            theme::btn(container(text(s.label()).size(theme::BODY_SIZE).color(if on { theme::texto() } else { theme::apagado() })).padding([6, 10]))
-                .width(Length::Fill)
-                .padding(0)
-                .on_press(Message::SettingsSection(s))
-                .style(theme::row(on)),
-        );
+        theme::btn(container(text(s.label()).size(theme::BODY_SIZE).color(if on { theme::texto() } else { theme::apagado() })).padding([6, 10]))
+            .width(Length::Fill)
+            .padding(0)
+            .on_press(Message::SettingsSection(s))
+            .style(theme::row(on))
+            .into()
+    };
+    let mut nav = column![].spacing(2);
+    for s in settings::Section::PRINCIPALES {
+        nav = nav.push(item(s));
+    }
+    nav = nav.push(Space::with_height(10)).push(text("Avanzado").size(theme::SMALL_SIZE).color(theme::apagado()));
+    for s in settings::Section::AVANZADO {
+        nav = nav.push(item(s));
     }
     let header = row![
         text("Ajustes").size(theme::TITLE_SIZE).color(theme::texto()),

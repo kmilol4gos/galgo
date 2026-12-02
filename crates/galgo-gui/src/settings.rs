@@ -7,6 +7,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     General,
+    Temas,
     Interface,
     Terminal,
     Shortcuts,
@@ -17,23 +18,31 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 8] = [
-        Section::General,
-        Section::Interface,
+    pub const ALL: [Section; 9] = [
         Section::Terminal,
+        Section::Temas,
+        Section::Interface,
         Section::Shortcuts,
+        Section::General,
         Section::Integrations,
         Section::Notifications,
         Section::Usage,
         Section::Developer,
     ];
 
+    /// Las cuatro secciones de la lista lateral (F6): lo que la persona cambia a diario.
+    pub const PRINCIPALES: [Section; 4] = [Section::Terminal, Section::Temas, Section::Interface, Section::Shortcuts];
+
+    /// El resto, bajo «Avanzado»: integraciones, notificaciones, uso y desarrollo.
+    pub const AVANZADO: [Section; 5] = [Section::General, Section::Integrations, Section::Notifications, Section::Usage, Section::Developer];
+
     pub fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Interface => "Interface",
+            Section::Temas => "Temas",
+            Section::Interface => "Interfaz",
             Section::Terminal => "Terminal",
-            Section::Shortcuts => "Shortcuts",
+            Section::Shortcuts => "Atajos",
             Section::Integrations => "Integrations",
             Section::Notifications => "Notifications",
             Section::Usage => "Usage",
@@ -121,6 +130,16 @@ pub fn run_galgo(args: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F6: la lista lateral muestra cuatro secciones principales; el resto va bajo «Avanzado», sin repetirse.
+    #[test]
+    fn principales_y_avanzado_cubren_todas_las_secciones() {
+        assert_eq!(Section::PRINCIPALES.len(), 4);
+        let mut todas: Vec<Section> = Section::PRINCIPALES.iter().chain(Section::AVANZADO.iter()).copied().collect();
+        todas.sort_by_key(|s| s.label());
+        todas.dedup();
+        assert_eq!(todas.len(), Section::ALL.len());
+    }
 
     #[test]
     fn secciones_con_nombres_unicos() {

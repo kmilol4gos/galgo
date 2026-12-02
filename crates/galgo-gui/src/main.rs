@@ -9,6 +9,7 @@ use std::time::Duration;
 use std::path::Path;
 
 mod ajustes;
+mod ajustes_ui;
 mod fuentes;
 mod temas;
 mod attention;
@@ -62,11 +63,25 @@ const ZOOM_MIN: i32 = -5;
 const ZOOM_MAX: i32 = 12;
 
 /// (tamaño de letra, alto de línea, ancho de celda) para un paso de zoom: proporcionales a los de base.
+thread_local! {
+    /// Tamaño (pt) y altura de línea de Ajustes > Terminal. Por defecto, los de siempre.
+    static TERM_PREFS: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((FONT_SIZE, 1.3)) };
+    /// Parpadeo del cursor (Ajustes > Terminal). Apagado, el cursor queda fijo.
+    static CURSOR_PARPADEO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Fija el tamaño y la altura de línea del terminal; el cambio llega a la métrica de celda y a la rejilla.
+fn set_term_prefs(tamano: f32, altura: f32) {
+    TERM_PREFS.with(|c| c.set((tamano, altura)));
+}
+
 fn metrics_for(zoom: i32) -> (f32, f32, f32) {
-    let size = FONT_SIZE + zoom as f32;
+    let (tamano, altura) = TERM_PREFS.with(|c| c.get());
+    let size = tamano + zoom as f32;
     // Punto 3: el alto de línea y el ancho de celda salen de la fuente en uso, no de constantes de Menlo.
+    // La altura de Ajustes escala la del tipo; 1,3 (el valor por defecto) deja la medida de siempre.
     let (cell_em, line_em) = fonts::metrics();
-    ((size), (size * line_em).round(), size * cell_em)
+    (size, (size * line_em * altura / 1.3).round(), size * cell_em)
 }
 
 fn zoom() -> i32 {
@@ -170,6 +185,12 @@ fn marco_para(app: &App) -> Marco {
 /// Fija la geometría del marco según el estado de la app.
 fn sync_chrome(app: &App) {
     MARCO.with(|m| m.set(marco_para(app)));
+}
+
+/// Aplica el tamaño y la altura de Ajustes al terminal: la métrica nueva y la rejilla recalculada (PTY incluido).
+fn aplicar_terminal(app: &mut App) {
+    set_term_prefs(app.ajustes.terminal.tamano, app.ajustes.terminal.altura_linea);
+    resize_if_needed(app);
 }
 
 /// Pone en vigor el tema y el acento de los ajustes: la paleta activa se reemplaza y la interfaz se repinta.
@@ -645,6 +666,17 @@ enum Message {
     ClosePalette,
     /// «Quién me necesita»: abre o cierra la vista; ↑↓ eligen (índice); Enter va al agente elegido.
     OpenQuien,
+    /// Ajustes > Terminal: tamaño (en pt, delta), altura de línea (delta), fuente en vivo, ligaduras, cursor.
+    AjustesTamano(f32),
+    AjustesAltura(f32),
+    AjustesFuente(String),
+    AjustesLigaduras(bool),
+    AjustesCursorEstilo(String),
+    AjustesParpadeo(bool),
+    /// Ajustes > Temas: acento del tema activo. Ajustes > Interfaz: densidad y reducir movimiento.
+    AjustesAcento(String),
+    AjustesDensidad(String),
+    AjustesReducir(bool),
     /// Ajustes > Interfaz: elige el tema (id de temas::incluidos) y lo guarda en ajustes.toml.
     AjustesTema(String),
     /// ⌘⇧M: abre o cierra el mapa del equipo.
@@ -3162,6 +3194,68 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             guardar_ajustes(app);
             Task::none()
         }
+        Message::AjustesTamano(d) => {
+            app.ajustes.terminal.tamano = (app.ajustes.terminal.tamano + d).clamp(ajustes::TAMANO_MIN, ajustes::TAMANO_MAX);
+            aplicar_terminal(app);
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesAltura(d) => {
+            let nueva = ((app.ajustes.terminal.altura_linea + d) * 100.0).round() / 100.0;
+            app.ajustes.terminal.altura_linea = nueva.clamp(ajustes::ALTURA_MIN, ajustes::ALTURA_MAX);
+            aplicar_terminal(app);
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesFuente(familia) => {
+            // En vivo: la fuente nueva se mide y la rejilla y el PTY se recalculan (aplicar_terminal).
+            if let Some(nombre) = fuentes::instaladas().iter().find(|f| **f == familia) {
+                fonts::set_current(nombre.as_str());
+                if let Some(path) = &app.prefs_path {
+                    let _ = fonts::save(path, Some(nombre.as_str()));
+                }
+                app.ajustes.terminal.fuente = familia;
+                aplicar_terminal(app);
+                guardar_ajustes(app);
+            }
+            Task::none()
+        }
+        Message::AjustesLigaduras(b) => {
+            app.ajustes.terminal.ligaduras = b;
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesCursorEstilo(clave) => {
+            if let Some(c) = ajustes::CursorEstilo::desde_clave(&clave) {
+                app.ajustes.terminal.cursor_estilo = c;
+                guardar_ajustes(app);
+            }
+            Task::none()
+        }
+        Message::AjustesParpadeo(b) => {
+            app.ajustes.terminal.cursor_parpadeo = b;
+            CURSOR_PARPADEO.with(|c| c.set(b));
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesAcento(id) => {
+            app.ajustes.tema.acento = Some(id);
+            aplicar_tema_de_ajustes(&app.ajustes);
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesDensidad(clave) => {
+            if let Some(d) = ajustes::Densidad::desde_clave(&clave) {
+                app.ajustes.interfaz.densidad = d;
+                guardar_ajustes(app);
+            }
+            Task::none()
+        }
+        Message::AjustesReducir(b) => {
+            app.ajustes.interfaz.reducir_movimiento = b;
+            guardar_ajustes(app);
+            Task::none()
+        }
         Message::ToggleMapa => {
             app.mapa = !app.mapa;
             Task::none()
@@ -4727,7 +4821,7 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
     let visible = live
         && match style {
             CursorStyle::Off => false,
-            CursorStyle::Blink => blink_on(),
+            CursorStyle::Blink => !CURSOR_PARPADEO.with(|c| c.get()) || blink_on(),
             CursorStyle::Idle => true,
         };
     let mark = if style == CursorStyle::Idle { Mark::CursorIdle } else { Mark::Cursor };
@@ -5072,11 +5166,16 @@ fn main() -> iced::Result {
             let prefs = galgo_proto::socket_path().parent().unwrap_or(std::path::Path::new(".")).join("gui-prefs.json");
             // Fuente: la elección guardada si la hay y sigue instalada; si no, la automática (Nerd Font o Menlo).
             let installed: Vec<&'static str> = fonts::detect(&fonts::font_dirs());
-            let elegida = fonts::load(&prefs).and_then(|name| fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == name).filter(|f| installed.contains(f)));
+            // Una fuente elegida en Ajustes (de la lista de instaladas) también sobrevive al reinicio.
+            let elegida = fonts::load(&prefs).and_then(|name| {
+                fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == name).filter(|f| installed.contains(f)).or_else(|| fuentes::instaladas().iter().find(|f| **f == name).map(|f| f.as_str()))
+            });
             fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
             // Ajustes del usuario: un archivo ausente o roto da los valores por defecto (sin pánico).
             let ajustes_cargados = ajustes::ruta_por_defecto().map(|r| ajustes::cargar(&r).0).unwrap_or_default();
             aplicar_tema_de_ajustes(&ajustes_cargados);
+            set_term_prefs(ajustes_cargados.terminal.tamano, ajustes_cargados.terminal.altura_linea);
+            CURSOR_PARPADEO.with(|c| c.set(ajustes_cargados.terminal.cursor_parpadeo));
             // Barra lateral y barra de estado: como se dejaron. La barra lateral se ve por defecto (maqueta v2: dos tarjetas);
             // la barra de estado, oculta por defecto.
             let flag = |clave: &str| prefs::get(&prefs, clave).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -6852,6 +6951,34 @@ mod tests {
         app.sidebar = false;
         app.window = (800.0, 600.0);
         assert!(!marco_para(&app).rail, "⌘B oculta la barra también en el carril");
+    }
+
+    /// F6 (3): tamaño y altura se acotan y, al cambiar, la rejilla (filas y columnas del PTY) se recalcula.
+    #[test]
+    fn ajustes_de_terminal_se_acotan_y_recalculan_la_rejilla() {
+        let mut app = App { window: (1200.0, 750.0), ..Default::default() };
+        let g0 = grid_for(app.window);
+        let _ = update(&mut app, Message::AjustesTamano(6.0));
+        assert_eq!(app.ajustes.terminal.tamano, 20.0);
+        let g1 = grid_for(app.window);
+        assert!(g1.0 < g0.0 && g1.1 < g0.1, "letra mayor: menos filas y columnas ({g0:?} → {g1:?})");
+        let _ = update(&mut app, Message::AjustesTamano(100.0));
+        assert_eq!(app.ajustes.terminal.tamano, ajustes::TAMANO_MAX, "el tamaño se acota");
+        let _ = update(&mut app, Message::AjustesAltura(10.0));
+        assert_eq!(app.ajustes.terminal.altura_linea, ajustes::ALTURA_MAX, "la altura se acota");
+        // Volver al tamaño por defecto deja la rejilla de siempre.
+        let _ = update(&mut app, Message::AjustesTamano(-100.0));
+        assert_eq!(app.ajustes.terminal.tamano, ajustes::TAMANO_MIN);
+    }
+
+    /// F6 (1, 2): el acento elegido llega a la paleta activa (el color de énfasis del tema).
+    #[test]
+    fn acento_elegido_cambia_el_acento_de_la_paleta() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::AjustesAcento("coral".into()));
+        assert_eq!(app.ajustes.tema.acento.as_deref(), Some("coral"));
+        let esperado = temas::elegir(&temas::incluidos(), &app.ajustes.tema.nombre, Some("coral"));
+        assert_eq!(theme::acento(), theme::Paleta::de_tema(&esperado).acento);
     }
 
     /// r13 M5: Cmd+1 vuelve a la pestaña activa del workspace, no a su primer panel.
