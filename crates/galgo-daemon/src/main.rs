@@ -4267,7 +4267,8 @@ fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
             if cell.is_wide_continuation() {
                 continue;
             }
-            let t = if cell.has_contents() { cell.contents().to_string() } else { " ".to_string() };
+            // Sin un String por celda: el texto de la celda se presta y solo se copia al crear una tira nueva.
+            let t: &str = if cell.has_contents() { cell.contents() } else { " " };
             let (fg, bg) = (conv_color(cell.fgcolor()), conv_color(cell.bgcolor()));
             let (bold, italic, underline, inverse) =
                 (cell.bold(), cell.italic(), cell.underline(), cell.inverse());
@@ -4284,9 +4285,9 @@ fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
                         && l.strike == strike
                         && l.blink == blink =>
                 {
-                    l.t.push_str(&t)
+                    l.t.push_str(t)
                 }
-                _ => runs.push(Run { t, fg, bg, bold, italic, underline, inverse, dim, strike, blink }),
+                _ => runs.push(Run { t: t.to_string(), fg, bg, bold, italic, underline, inverse, dim, strike, blink }),
             }
         }
         lines.push(runs);
