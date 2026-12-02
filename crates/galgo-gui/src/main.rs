@@ -201,8 +201,8 @@ fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes) {
 
 /// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
 fn guardar_ajustes(app: &mut App) {
-    // Los tests nunca escriben en ~/.galgo: esta función solo actúa en la app real.
-    if cfg!(test) {
+    // Los tests y la GUI de pruebas nunca escriben en ~/.galgo: esta función solo actúa en la app real.
+    if cfg!(any(test, feature = "pruebas")) {
         return;
     }
     let Some(ruta) = ajustes::ruta_por_defecto() else { return };

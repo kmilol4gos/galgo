@@ -13,7 +13,7 @@
 //!   esperar 8               no hace nada durante 8 pasos
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
 
-use crate::{Menu, Message};
+use crate::{settings, Menu, Message};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::{Event, Size, Task};
 use std::collections::VecDeque;
@@ -60,6 +60,18 @@ pub fn paso() -> Option<Task<Message>> {
         "paleta" => Task::done(Message::PaletteRun(resto.trim().parse().unwrap_or(0))),
         "buscar" => Task::done(Message::PaletteQuery(resto.to_string())),
         "agregar" => Task::done(Message::AbrirMenu(Menu::Agregar)),
+        // Capturas de F6: abrir Ajustes en una sección, elegir tema por id y abrir el mapa del equipo.
+        "ajustes" => {
+            let seccion = match resto.trim() {
+                "temas" => settings::Section::Temas,
+                "interfaz" => settings::Section::Interface,
+                "atajos" => settings::Section::Shortcuts,
+                _ => settings::Section::Terminal,
+            };
+            Task::batch([Task::done(Message::OpenSettings), Task::done(Message::SettingsSection(seccion))])
+        }
+        "tema" => Task::done(Message::AjustesTema(resto.trim().to_string())),
+        "mapa" => Task::done(Message::ToggleMapa),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);
             let mut guion = GUION.lock().unwrap();
