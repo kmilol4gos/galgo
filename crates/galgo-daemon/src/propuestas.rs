@@ -149,18 +149,35 @@ pub fn validar_agentes(agentes: &[AgentePropuesto], ya_existen: &[String], ya_en
             bail!("ya hay un panel llamado {}", a.nombre);
         }
         let papel = texto_linea(&format!("el papel de {}", a.nombre), &a.papel, MAX_PAPEL)?;
-        let modelo = match a.modelo.as_deref() {
-            None => None,
-            Some(m) if MODELOS.contains(&m) => Some(m.to_string()),
-            Some(m) => bail!("modelo no permitido: {m} (opus, sonnet, haiku o fable)"),
+        let programa = match a.programa.as_deref().unwrap_or("claude") {
+            p @ ("claude" | "pi" | "opencode") => p.to_string(),
+            otro => bail!("programa no permitido: {otro} (claude, pi u opencode)"),
+        };
+        let modelo = match (programa.as_str(), a.modelo.as_deref()) {
+            (_, None) => None,
+            ("claude", Some(m)) if MODELOS.contains(&m) => Some(m.to_string()),
+            ("claude", Some(m)) => bail!("modelo no permitido para claude: {m} (opus, sonnet, haiku o fable)"),
+            // PI acepta el nombre de su modelo (p. ej. `openai/gpt-…`): solo un conjunto seguro de caracteres, sin ser un flag.
+            ("pi", Some(m)) if modelo_pi_valido(m) => Some(m.to_string()),
+            ("pi", Some(m)) => bail!("modelo no válido para pi: {m:?} (letras, cifras y . _ : / -, sin empezar por -)"),
+            // OpenCode no tiene flag de modelo en su comando: el modelo se elige en su propia configuración.
+            ("opencode", Some(_)) => bail!("opencode no admite modelo en su comando: se elige en su configuración (quita modelo)"),
+            _ => bail!("modelo no permitido"),
         };
         let instrucciones = match a.instrucciones.as_deref() {
             None => None,
             Some(t) => Some(texto_instrucciones(&format!("las instrucciones de {}", a.nombre), t, MAX_INSTRUCCIONES)?),
         };
-        limpios.push(AgentePropuesto { nombre: a.nombre.clone(), papel, instrucciones, modelo });
+        limpios.push(AgentePropuesto { nombre: a.nombre.clone(), papel, instrucciones, modelo, programa: Some(programa) });
     }
     Ok(limpios)
+}
+
+/// Un modelo de PI: caracteres seguros, sin espacios y sin empezar por `-` (que sería un flag).
+pub fn modelo_pi_valido(m: &str) -> bool {
+    (1..=64).contains(&m.chars().count())
+        && !m.starts_with('-')
+        && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
 }
 
 /// Es claude el programa que corre: el primer argumento de la línea de órdenes (no un argumento que se llame «claude»).
@@ -357,7 +374,7 @@ mod tests {
     use super::*;
 
     fn agente(nombre: &str) -> AgentePropuesto {
-        AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: None }
+        AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: None, programa: None }
     }
 
     #[test]
@@ -455,12 +472,41 @@ mod tests {
         st.panes.insert(1, p);
         // Un agente claude: el primer argumento de su línea de órdenes es claude.
         st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
-        let a = || vec![AgentePropuesto { nombre: "r".into(), papel: "x".into(), instrucciones: None, modelo: None }];
+        let a = || vec![AgentePropuesto { nombre: "r".into(), papel: "x".into(), instrucciones: None, modelo: None, programa: None }];
         st.proponer(1, None, a()).unwrap();
         st.decidir(1, false, "").unwrap();
         let err = st.proponer(1, None, a()).unwrap_err().to_string();
         assert!(err.contains("espera") && err.contains("min"), "{err}");
         st.enfriamiento.insert(1, std::time::Instant::now() - std::time::Duration::from_secs(1));
         assert!(st.proponer(1, None, a()).is_ok(), "pasada la espera, sí");
+    }
+}
+
+#[cfg(test)]
+mod programa_tests {
+    use super::*;
+
+    fn ag(nombre: &str, programa: Option<&str>, modelo: Option<&str>) -> AgentePropuesto {
+        AgentePropuesto { nombre: nombre.into(), papel: "revisa".into(), instrucciones: None, modelo: modelo.map(String::from), programa: programa.map(String::from) }
+    }
+
+    /// Claude por defecto; PI con su modelo (sin flags); OpenCode sin modelo; otros programas fuera.
+    #[test]
+    fn el_programa_decide_que_modelo_vale() {
+        let ok = validar_agentes(&[ag("a", None, Some("opus")), ag("b", Some("pi"), Some("openai/gpt-5")), ag("c", Some("opencode"), None)], &[], 0).unwrap();
+        assert_eq!(ok[0].programa.as_deref(), Some("claude"));
+        assert_eq!(ok[1].programa.as_deref(), Some("pi"));
+        assert!(validar_agentes(&[ag("a", Some("claude"), Some("gpt-5"))], &[], 0).is_err(), "claude solo con sus modelos");
+        assert!(validar_agentes(&[ag("a", Some("pi"), Some("--yolo"))], &[], 0).is_err(), "un modelo de PI no puede ser un flag");
+        assert!(validar_agentes(&[ag("a", Some("pi"), Some("a b"))], &[], 0).is_err(), "sin espacios");
+        assert!(validar_agentes(&[ag("a", Some("opencode"), Some("deepseek"))], &[], 0).is_err(), "OpenCode no admite modelo aquí");
+        assert!(validar_agentes(&[ag("a", Some("bash"), None)], &[], 0).is_err(), "solo claude, pi y opencode");
+    }
+
+    /// El tope de seis agentes por proyecto vale también con agentes de otros programas.
+    #[test]
+    fn el_tope_de_seis_vale_para_todos_los_programas() {
+        let siete: Vec<AgentePropuesto> = (0..7).map(|i| ag(&format!("x{i}"), Some(if i % 2 == 0 { "pi" } else { "opencode" }), None)).collect();
+        assert!(validar_agentes(&siete, &[], 0).is_err());
     }
 }

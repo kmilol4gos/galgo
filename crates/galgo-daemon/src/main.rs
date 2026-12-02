@@ -1,6 +1,7 @@
 //! galgod: daemon que posee los PTYs, el estado de pantalla y la entrega de mensajes entre agentes.
 
 mod cwd;
+mod envoltura;
 mod peer;
 mod persist;
 mod plazos;
@@ -573,6 +574,16 @@ const MAX_CLOSED_TASKS: usize = 200;
 
 /// Ruta de la CLI `galgo` que está junto a este daemon (el instalador las deja en el mismo directorio), entre comillas
 /// simples para que cualquier shell la lea tal cual. Si no está ahí, `galgo` a secas (lo que haya en el PATH).
+/// Ruta de la CLI de galgo junto a este daemon (sin comillas): la que usan los envoltorios de los paneles.
+fn galgo_ejecutable() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("galgo")))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "galgo".into())
+}
+
 fn ruta_galgo_en(dir: Option<&std::path::Path>) -> String {
     let candidato = dir.map(|d| d.join("galgo")).filter(|p| p.is_file());
     match candidato {
@@ -1982,6 +1993,20 @@ impl Daemon {
         builder.env("GALGO_PANE", id.to_string());
         builder.env("GALGO_PANE_NAME", &name);
         builder.env("GALGO_SOCKET", self.socket.as_os_str());
+        // Un zsh de panel carga la envoltura de los agentes (ver `envoltura.rs`): claude, pi y opencode escritos a mano
+        // arrancan con la integración de galgo. Sin tocar ningún archivo del usuario.
+        if std::env::var("GALGO_ENVOLTURA").as_deref() != Ok("0") && envoltura::es_zsh(&cmd[0]) {
+            let galgo = galgo_ejecutable();
+            let runtime = self.socket.parent().unwrap_or(std::path::Path::new("."));
+            match envoltura::escribir(runtime, id, &galgo) {
+                Ok(dir) => {
+                    builder.env("ZDOTDIR", dir);
+                    builder.env("GALGO_ZDOTDIR_USUARIO", std::env::var("ZDOTDIR").unwrap_or_default());
+                    builder.env("GALGO_BIN", galgo);
+                }
+                Err(e) => eprintln!("galgod: no pude preparar la envoltura del panel {name}: {e}"),
+            }
+        }
         let mut child = pair
             .slave
             .spawn_command(builder)
@@ -3214,6 +3239,15 @@ impl Daemon {
                 st.mcp_sin_sesion.insert(id, mcp_sin_sesion);
                 if vista_ocupada { st.vista_ocupada.insert(id); } else { st.vista_ocupada.remove(&id); }
                 Ok(json!({}))
+            }
+            Request::PanelAgente { activo } => {
+                let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede marcarse: esta llamada no viene de ninguno"))?;
+                let mut st = self.state.lock().unwrap();
+                let p = st.panes.get_mut(&id).ok_or_else(|| anyhow!("el panel {id} ya no existe"))?;
+                p.orquestador = activo;
+                p.orquestado_visto = false;
+                st.touch();
+                Ok(json!({ "orquestado": activo }))
             }
             Request::Retirar => {
                 let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo puede retirar sus encargos"))?;
@@ -5858,7 +5892,7 @@ mod propuestas_flujo_tests {
     use galgo_proto::AgentePropuesto;
 
     fn agente(nombre: &str) -> AgentePropuesto {
-        AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: Some("sonnet".into()) }
+        AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: Some("sonnet".into()), programa: None }
     }
 
     /// Un Claude en el proyecto «plataforma», con carpeta.
@@ -5978,7 +6012,7 @@ mod huella_tests {
         st.panes.get_mut(&1).unwrap().workspace = Some("plataforma".into());
         st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
         let d = daemon_con(st);
-        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None };
+        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None, programa: None };
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![a] })).unwrap();
         let mostrado = d.state.lock().unwrap().pendientes()[0].resumen.clone();
         let err = r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: true, resumen: "otra-cosa".into() })).unwrap_err().to_string();
@@ -5996,7 +6030,7 @@ mod huella_tests {
         st.panes.get_mut(&1).unwrap().cmd = vec!["/bin/claude".into()];
         st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
         let d = daemon_con(st);
-        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None };
+        let a = AgentePropuesto { nombre: "r1".into(), papel: "revisa".into(), instrucciones: None, modelo: None, programa: None };
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: Some("p".into()), agentes: vec![a] })).unwrap();
         let id = d.state.lock().unwrap().pendientes()[0].id;
         assert_eq!(id >> 32, 9, "la época va en la parte alta del id");
@@ -6011,7 +6045,7 @@ mod tope_tests {
     use galgo_proto::AgentePropuesto;
 
     fn agentes(prefijo: &str, n: usize) -> Vec<AgentePropuesto> {
-        (0..n).map(|i| AgentePropuesto { nombre: format!("{prefijo}{i}"), papel: "x".into(), instrucciones: None, modelo: None }).collect()
+        (0..n).map(|i| AgentePropuesto { nombre: format!("{prefijo}{i}"), papel: "x".into(), instrucciones: None, modelo: None, programa: None }).collect()
     }
 
     /// El tope cuenta las propuestas pendientes: dos proponentes de 4 en el mismo proyecto no pasan de 6.
@@ -6076,7 +6110,7 @@ mod decision_texto_tests {
         st.panes.get_mut(&1).unwrap().cwd = Some("/proyecto".into());
         st.panes.get_mut(&1).unwrap().orquestador = true;
         let d = daemon_con(st);
-        let a = AgentePropuesto { nombre: "revisor".into(), papel: "Revisa código".into(), instrucciones: None, modelo: None };
+        let a = AgentePropuesto { nombre: "revisor".into(), papel: "Revisa código".into(), instrucciones: None, modelo: None, programa: None };
         r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![a] })).unwrap();
         r.block_on(d.handle(None, Request::DecidirPropuesta { id: 1, aprobar: false, resumen: String::new() })).unwrap();
         {

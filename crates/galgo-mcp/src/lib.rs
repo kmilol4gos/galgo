@@ -380,7 +380,8 @@ pub fn tool_definitions() -> Vec<Value> {
                             "nombre": { "type": "string", "description": "Letras, cifras, - y _ (hasta 32). Sin repetir ni chocar con un panel existente." },
                             "papel": { "type": "string", "description": "Lo que hace, en una línea (hasta 40)." },
                             "instrucciones": { "type": "string", "description": "Instrucciones completas (hasta 2000 caracteres)." },
-                            "modelo": { "type": "string", "enum": ["opus", "sonnet", "haiku", "fable"] }
+                            "programa": { "type": "string", "enum": ["claude", "pi", "opencode"], "description": "Con qué arranca. Por defecto, claude. OpenCode y PI se arrancan con la integración de galgo." },
+                            "modelo": { "type": "string", "description": "Solo con claude (opus, sonnet, haiku o fable) o pi (su nombre de modelo). OpenCode no admite modelo aquí." }
                         },
                         "required": ["nombre", "papel"],
                         "additionalProperties": false

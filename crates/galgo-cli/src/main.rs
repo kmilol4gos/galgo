@@ -121,6 +121,17 @@ enum Cmd {
     Programas,
     /// Lo invoca el agente en cada evento (lee el JSON del evento por stdin). No imprime nada.
     Hook { agent: claude::Agent },
+    /// (Interno, lo usan las funciones claude/pi/opencode del panel.) Imprime, una por línea, la línea de arranque de un
+    /// agente con la integración de galgo (MCP, rol libre, hooks).
+    #[command(hide = true)]
+    Envolver {
+        prog: String,
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// (Interno.) Marca el panel como orquestado (`on`) mientras corre un agente que se arrancó a mano, y lo quita (`off`).
+    #[command(hide = true)]
+    PanelAgente { activo: String },
     /// Statusline de Claude con métricas y comando previo encadenado.
     Statusline {
         agent: claude::Agent,
@@ -297,6 +308,27 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Hook { agent } => std::process::exit(claude::run_hook(*agent)),
+        Cmd::Envolver { prog, args } => {
+            let mut cmd = vec![prog.clone()];
+            cmd.extend(args.iter().cloned());
+            let name = std::env::var("GALGO_PANE_NAME").map_err(|_| anyhow::anyhow!("fuera de un panel de galgo"))?;
+            let argv = if prog == "pi" { cmd.clone() } else { orquestacion_argv(&cmd, &name, "libre")? };
+            for a in &argv {
+                if a.contains('\n') {
+                    bail!("un argumento de arranque tiene saltos de línea: no se puede envolver");
+                }
+                println!("{a}");
+            }
+            return Ok(());
+        }
+        Cmd::PanelAgente { activo } => {
+            let activo = match activo.as_str() {
+                "on" => true,
+                "off" => false,
+                otro => bail!("uso: panel-agente on|off (no {otro:?})"),
+            };
+            return request(&Request::PanelAgente { activo }).map(|_| ());
+        }
         Cmd::Statusline { agent: claude::Agent::Claude, backup } => std::process::exit(statusline::run(backup.as_deref())),
         Cmd::Statusline { .. } => bail!("statusline solo está disponible para Claude"),
         Cmd::Hooks { action } => return claude::hooks_command(action),
@@ -368,7 +400,7 @@ fn run() -> Result<()> {
             };
             Request::Worktree { pane: pane.clone(), action, confirm }
         }
-        Cmd::Hook { .. } | Cmd::Statusline { .. } | Cmd::Hooks { .. } | Cmd::Env { .. } | Cmd::Skill { .. } | Cmd::Usage(_) => unreachable!("se atienden antes"),
+        Cmd::Hook { .. } | Cmd::Envolver { .. } | Cmd::PanelAgente { .. } | Cmd::Statusline { .. } | Cmd::Hooks { .. } | Cmd::Env { .. } | Cmd::Skill { .. } | Cmd::Usage(_) => unreachable!("se atienden antes"),
     };
 
     // `stop` no necesita arrancar un daemon que no existe.

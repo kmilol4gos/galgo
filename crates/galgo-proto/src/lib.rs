@@ -168,6 +168,9 @@ pub struct AgentePropuesto {
     pub instrucciones: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modelo: Option<String>,
+    /// Con qué programa arranca: `claude` (por defecto), `pi` u `opencode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub programa: Option<String>,
 }
 
 /// Una propuesta pendiente tal como la ve la GUI (y la respuesta de `DecidirPropuesta` al aprobarla).
@@ -341,6 +344,10 @@ pub enum Request {
         mcp_sin_sesion: Vec<String>,
         #[serde(default)]
         vista_ocupada: bool,
+    },
+    /// El panel que llama se marca (o deja de marcarse) como orquestado: lo usa la envoltura de `claude` escrito a mano.
+    PanelAgente {
+        activo: bool,
     },
     /// Encargos cancelados que OpenCode debe retirar de su cola (el plugin los pide, y se entregan una vez).
     Retirar,
