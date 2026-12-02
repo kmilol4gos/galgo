@@ -261,6 +261,7 @@ dependencies = [
  "galgo-usage",
  "libc",
  "portable-pty",
+ "regex",
  "serde",
  "serde_json",
  "tokio",
