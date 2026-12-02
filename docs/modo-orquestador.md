@@ -137,6 +137,25 @@ teclas|leer|esperar|listar|cerrar`.
 
 Límites: `esperar` busca texto literal (no expresiones regulares); `leer --reciente` solo lee la pantalla visible.
 
+## Entorno de los paneles
+
+Un panel no hereda la sesión que lanzó al daemon (un terminal, un multiplexor o Claude Code). Se quitan del entorno heredado:
+
+- Los marcadores de terminal y multiplexor de la lista fija (`TERM_PROGRAM`, `TMUX`, `TMUX_PANE`, `WT_SESSION`, `ITERM_*`, `KITTY_*`,
+  `WEZTERM_*`, `GHOSTTY_*`, `ALACRITTY_*`…).
+- Las de herdr (`HERDR_*`) y rex (`REX_*`).
+- Las de sesión de Claude Code: `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_*` salvo las de credencial o configuración (`*TOKEN*`,
+  `*KEY*`, `*OAUTH*`, `*USE_*` como Bedrock o Vertex, `*MAX_*`, `*CONFIG*`, `*MODEL*`).
+- Las de galgo de otro panel (`GALGO_PANE*`, `GALGO_BIN`): el lanzamiento pone las suyas.
+
+Se conservan: `HOME`, `PATH`, `LANG`, `TERM` (galgo lo fija), `SHELL`, `ZDOTDIR`, `ANTHROPIC_*`, las credenciales
+(`CLAUDE_CODE_OAUTH_TOKEN`…) y lo que el usuario puso (`GALGO_ENVOLTURA`, `GALGO_CONECTAR`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`…).
+Código: `is_session_marker` en `crates/galgo-daemon/src/main.rs`.
+
+La GUI se reconoce como la persona si es un `galgo-gui` (nombre exacto) en la carpeta del daemon, en `~/.galgo/bin`, o en
+`~/Applications/galgo.app/Contents/MacOS` o `/Applications/galgo.app/Contents/MacOS` (rutas resueltas, enlaces seguidos).
+Si el daemon la toma por otro programa, la ventana lo dice.
+
 ## Propuestas de agentes
 
 Un agente puede **proponer** crear agentes (y, si hace falta, un proyecto). Solo la persona lo aprueba o rechaza.

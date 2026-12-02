@@ -2400,6 +2400,9 @@ fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
     Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
 }
 
+/// Lo que la ventana dice cuando el daemon la toma por otro programa (p. ej. un galgo-gui fuera de las carpetas de instalación).
+pub const TEXTO_PERSONA_NO_RECONOCIDA: &str = "galgo no reconoce esta ventana como la persona: reinicia galgo desde la app para que el daemon la acepte";
+
 fn update(app: &mut App, message: Message) -> Task<Message> {
     // Modo de prueba: cada tic ejecuta una línea del guion, además de lo habitual.
     #[cfg(feature = "pruebas")]
@@ -2934,7 +2937,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.propuestas = lista;
             Task::none()
         }
-        Message::Propuestas(Err(_)) => Task::none(),
+        Message::Propuestas(Err(e)) => {
+            // El daemon no reconoce esta ventana como la persona: sin aviso, las propuestas no aparecerían nunca.
+            if e.contains("solo la interfaz de galgo") {
+                app.error = Some(TEXTO_PERSONA_NO_RECONOCIDA.into());
+            }
+            Task::none()
+        }
         Message::OpenPropuesta(id) => {
             app.propuesta_abierta = Some(id);
             Task::none()
@@ -7357,5 +7366,16 @@ mod nuevo_proyecto_flujo_tests {
         app.proyecto_nuevo = Some("plataforma".into());
         let _ = update(&mut app, Message::PrimerAgenteElegir(5));
         assert!(app.spawn_size.is_none());
+    }
+
+    /// Si el daemon rechaza esta ventana como persona, la ventana lo dice (no falla en silencio).
+    #[test]
+    fn el_rechazo_de_persona_se_muestra() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::Propuestas(Err("solo la interfaz de galgo decide las propuestas de agentes".into())));
+        assert_eq!(app.error.as_deref(), Some(TEXTO_PERSONA_NO_RECONOCIDA));
+        let mut otra = App::default();
+        let _ = update(&mut otra, Message::Propuestas(Err("otro error cualquiera".into())));
+        assert!(otra.error.is_none(), "otros errores no cambian el aviso");
     }
 }
