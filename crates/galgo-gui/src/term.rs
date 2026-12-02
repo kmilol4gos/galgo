@@ -4,8 +4,13 @@ use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::Color;
 
 /// Texto y fondo del terminal: los del tema cálido (el mismo fondo que el chrome).
-pub const DEFAULT_FG: Color = Color::from_rgb(0.925, 0.890, 0.824);
-pub const DEFAULT_BG: Color = crate::theme::TERM_BG;
+/// Texto y fondo por defecto del terminal: los de la paleta activa (cambian con el tema).
+pub fn default_fg() -> Color {
+    crate::theme::paleta().term_fg
+}
+pub fn default_bg() -> Color {
+    crate::theme::paleta().term_bg
+}
 
 /// Colores ANSI 0-15 en tonos tierra y ámbar, a juego con el tema (p10k en Rex sale en tan/ámbar, no en azul
 /// xterm). Negro y blanco quedan legibles sobre el fondo cálido; los colores 16-255 no cambian.
@@ -36,6 +41,8 @@ pub fn idx(i: u8) -> (u8, u8, u8) {
 pub fn color(c: C) -> Option<Color> {
     let (r, g, b) = match c {
         C::Default => return None,
+        // Los 16 ANSI básicos los da el tema; el resto de la paleta xterm no cambia.
+        C::Idx(i) if i < 16 => return Some(crate::theme::paleta().ansi[i as usize]),
         C::Idx(i) => idx(i),
         C::Rgb(r, g, b) => (r, g, b),
     };

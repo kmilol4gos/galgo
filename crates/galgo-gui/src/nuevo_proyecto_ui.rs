@@ -15,19 +15,19 @@ fn campo<'a>(valor: &str, enfocado: bool, placeholder: &str) -> Element<'a, Mess
     let vacio = valor.is_empty();
     let mut fila = row![].spacing(1).align_y(iced::Alignment::Center);
     if vacio {
-        fila = fila.push(text(placeholder.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::MUTED));
+        fila = fila.push(text(placeholder.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::apagado()));
     } else {
-        fila = fila.push(text(valor.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::TEXT));
+        fila = fila.push(text(valor.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::texto()));
     }
     if enfocado {
-        fila = fila.push(container(Space::new(Length::Fixed(2.0), Length::Fixed(16.0))).style(theme::surface(theme::ACCENT)));
+        fila = fila.push(container(Space::new(Length::Fixed(2.0), Length::Fixed(16.0))).style(theme::surface(theme::acento())));
     }
     container(fila)
         .padding([8, 10])
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(iced::Background::Color(theme::BG)),
-            border: iced::Border { color: if enfocado { theme::ACCENT } else { theme::BORDER }, width: 1.0, radius: theme::RADIUS.into() },
+            background: Some(iced::Background::Color(theme::fondo())),
+            border: iced::Border { color: if enfocado { theme::acento() } else { theme::borde() }, width: 1.0, radius: theme::RADIUS.into() },
             ..Default::default()
         })
         .into()
@@ -48,41 +48,41 @@ fn recientes(app: &App, home: &std::path::Path) -> Vec<(String, String)> {
 
 pub fn panel<'a>(app: &'a App, b: &proyecto_nuevo::Borrador) -> Element<'a, Message> {
     let home = std::path::PathBuf::from(home_dir());
-    let nombre = button(column![text("Nombre").size(theme::SMALL_SIZE).color(theme::MUTED), campo(&b.nombre, !b.en_carpeta, "Nombre del proyecto")].spacing(4))
+    let nombre = button(column![text("Nombre").size(theme::SMALL_SIZE).color(theme::apagado()), campo(&b.nombre, !b.en_carpeta, "Nombre del proyecto")].spacing(4))
         .on_press(Message::NuevoProyectoFoco(false))
         .padding(0)
         .style(theme::flat);
     let carpeta_campo = campo(&b.carpeta, b.en_carpeta, "Carpeta donde trabajarán los agentes");
-    let mut carpeta = column![text("Carpeta donde trabajarán los agentes").size(theme::SMALL_SIZE).color(theme::MUTED), carpeta_campo].spacing(4);
+    let mut carpeta = column![text("Carpeta donde trabajarán los agentes").size(theme::SMALL_SIZE).color(theme::apagado()), carpeta_campo].spacing(4);
     // Lo que el campo de carpeta dice: el error de crear, o el aviso de la carpeta personal, siempre con texto.
     if let Some(e) = b.error.as_deref() {
-        carpeta = carpeta.push(text(format!("Error · {e}")).size(theme::SMALL_SIZE).color(theme::FAILED));
+        carpeta = carpeta.push(text(format!("Error · {e}")).size(theme::SMALL_SIZE).color(theme::fallido()));
     } else if let Ok(ruta) = proyecto_nuevo::validar(&b.carpeta, &home) {
         if proyecto_nuevo::es_personal(&ruta, &home) {
-            carpeta = carpeta.push(text("Aviso · Es tu carpeta personal: los agentes podrán tocar todos tus archivos.").size(theme::SMALL_SIZE).color(theme::BLOCKED));
+            carpeta = carpeta.push(text("Aviso · Es tu carpeta personal: los agentes podrán tocar todos tus archivos.").size(theme::SMALL_SIZE).color(theme::bloqueado()));
         }
     }
     let lista = recientes(app, &home);
-    let chips = lista.into_iter().fold(row![text("Recientes").size(theme::SMALL_SIZE).color(theme::MUTED)].spacing(8).align_y(iced::Alignment::Center), |fila, (etiqueta, ruta)| {
+    let chips = lista.into_iter().fold(row![text("Recientes").size(theme::SMALL_SIZE).color(theme::apagado())].spacing(8).align_y(iced::Alignment::Center), |fila, (etiqueta, ruta)| {
         fila.push(
-            button(text(etiqueta).size(theme::SMALL_SIZE + 1.0).font(theme::MONO).color(theme::TEXT_SOFT))
+            button(text(etiqueta).size(theme::SMALL_SIZE + 1.0).font(theme::MONO).color(theme::texto_suave()))
                 .on_press(Message::NuevoProyectoCarpeta(ruta))
                 .padding([4, 10])
                 .style(|_, status| button::Style {
-                    background: Some(iced::Background::Color(if matches!(status, button::Status::Hovered | button::Status::Pressed) { theme::HOVER } else { iced::Color::TRANSPARENT })),
-                    text_color: theme::TEXT_SOFT,
-                    border: iced::Border { color: theme::BORDER, width: 1.0, radius: theme::RADIUS.into() },
+                    background: Some(iced::Background::Color(if matches!(status, button::Status::Hovered | button::Status::Pressed) { theme::hover() } else { iced::Color::TRANSPARENT })),
+                    text_color: theme::texto_suave(),
+                    border: iced::Border { color: theme::borde(), width: 1.0, radius: theme::RADIUS.into() },
                     ..Default::default()
                 }),
         )
     });
     let ayuda = if b.en_carpeta { "Tab completa la ruta · Shift+Tab vuelve al nombre" } else { "Tab pasa a la carpeta" };
     let pie = row![
-        text(ayuda).size(theme::SMALL_SIZE).color(theme::MUTED),
+        text(ayuda).size(theme::SMALL_SIZE).color(theme::apagado()),
         Space::with_width(Length::Fill),
-        text("Esc cancela").size(theme::SMALL_SIZE).color(theme::MUTED),
+        text("Esc cancela").size(theme::SMALL_SIZE).color(theme::apagado()),
         button(text("Crear · Enter").size(theme::BODY_SIZE).color(CREAR_TEXTO)).on_press(Message::CrearProyecto).padding([6, 12]).style(|_, _| button::Style {
-            background: Some(iced::Background::Color(theme::ACCENT)),
+            background: Some(iced::Background::Color(theme::acento())),
             text_color: CREAR_TEXTO,
             border: iced::Border { radius: theme::RADIUS.into(), ..Default::default() },
             ..Default::default()
@@ -91,7 +91,7 @@ pub fn panel<'a>(app: &'a App, b: &proyecto_nuevo::Borrador) -> Element<'a, Mess
     .spacing(10)
     .align_y(iced::Alignment::Center);
     column![
-        text("Nuevo proyecto").size(theme::TITLE_SIZE).color(theme::TEXT),
+        text("Nuevo proyecto").size(theme::TITLE_SIZE).color(theme::texto()),
         nombre,
         carpeta,
         chips,
@@ -114,7 +114,7 @@ mod tests {
     /// El texto del botón «Crear» llega a 4,5:1 sobre su azul (WCAG).
     #[test]
     fn el_texto_de_crear_cumple_4_5_sobre_el_azul() {
-        let (a, b) = (luminancia(theme::ACCENT), luminancia(CREAR_TEXTO));
+        let (a, b) = (luminancia(theme::acento()), luminancia(CREAR_TEXTO));
         let r = (a.max(b) + 0.05) / (a.min(b) + 0.05);
         assert!(r >= 4.5, "Crear: {r:.2}:1");
     }

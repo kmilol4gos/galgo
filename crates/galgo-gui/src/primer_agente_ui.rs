@@ -51,10 +51,10 @@ pub fn panel<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let mut tarjetas = row![].spacing(12).width(Length::Fill);
     for (i, (_, titulo, desc)) in ops.iter().enumerate() {
         let elegida = i == app.primer_sel.min(ops.len().saturating_sub(1));
-        let tecla = text(format!("{}", i + 1)).size(theme::SMALL_SIZE).color(theme::MUTED);
+        let tecla = text(format!("{}", i + 1)).size(theme::SMALL_SIZE).color(theme::apagado());
         let cuerpo = column![
-            row![container(tecla).padding([1, 6]).style(theme::surface(theme::BORDER)), text(titulo.to_string()).size(theme::TITLE_SIZE).color(theme::TEXT)].spacing(8).align_y(iced::Alignment::Center),
-            text(desc.to_string()).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT),
+            row![container(tecla).padding([1, 6]).style(theme::surface(theme::borde())), text(titulo.to_string()).size(theme::TITLE_SIZE).color(theme::texto())].spacing(8).align_y(iced::Alignment::Center),
+            text(desc.to_string()).size(theme::SMALL_SIZE + 1.0).color(theme::texto_suave()),
         ]
         .spacing(8);
         let tarjeta = button(cuerpo)
@@ -62,14 +62,14 @@ pub fn panel<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
             .padding(16)
             .width(Length::Fill)
             .style(move |_, status| {
-                let borde = if elegida { theme::ACCENT } else { theme::BORDER };
+                let borde = if elegida { theme::acento() } else { theme::borde() };
                 let fondo = match status {
-                    button::Status::Hovered | button::Status::Pressed => theme::HOVER,
-                    _ => theme::BG,
+                    button::Status::Hovered | button::Status::Pressed => theme::hover(),
+                    _ => theme::fondo(),
                 };
                 button::Style {
                     background: Some(iced::Background::Color(fondo)),
-                    text_color: theme::TEXT,
+                    text_color: theme::texto(),
                     border: iced::Border { color: borde, width: if elegida { 2.0 } else { 1.0 }, radius: theme::RADIUS_PANEL.into() },
                     ..Default::default()
                 }
@@ -79,14 +79,14 @@ pub fn panel<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let nombre = proyecto::activa(app).unwrap_or_else(|| key.to_string());
     let carpeta = app.explicit.get(key).map(|c| proyecto_nuevo::mostrar(std::path::Path::new(c), std::path::Path::new(&home_dir()))).unwrap_or_default();
     let pie = row![
-        text("1 2 3 o ↑ ↓ y Enter · clic para elegir · OpenCode está en «+ Agregar»").size(theme::SMALL_SIZE).color(theme::MUTED),
+        text("1 2 3 o ↑ ↓ y Enter · clic para elegir · OpenCode está en «+ Agregar»").size(theme::SMALL_SIZE).color(theme::apagado()),
         Space::with_width(Length::Fill),
-        text(carpeta).size(theme::SMALL_SIZE).color(theme::MUTED),
+        text(carpeta).size(theme::SMALL_SIZE).color(theme::apagado()),
     ]
     .align_y(iced::Alignment::Center);
     container(
         column![
-            text(format!("¿Quién va a trabajar en «{nombre}»?")).size(theme::TITLE_SIZE + 2.0).color(theme::TEXT),
+            text(format!("¿Quién va a trabajar en «{nombre}»?")).size(theme::TITLE_SIZE + 2.0).color(theme::texto()),
             tarjetas,
             pie,
         ]

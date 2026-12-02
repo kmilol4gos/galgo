@@ -5,7 +5,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use theme::{BG, MUTED, SIDEBAR, TEXT};
 
 use std::path::Path;
 
@@ -171,6 +170,12 @@ fn marco_para(app: &App) -> Marco {
 /// Fija la geometría del marco según el estado de la app.
 fn sync_chrome(app: &App) {
     MARCO.with(|m| m.set(marco_para(app)));
+}
+
+/// Pone en vigor el tema y el acento de los ajustes: la paleta activa se reemplaza y la interfaz se repinta.
+fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes) {
+    let tema = temas::elegir(&temas::incluidos(), &a.tema.nombre, a.tema.acento.as_deref());
+    theme::aplicar(theme::Paleta::de_tema(&tema));
 }
 
 /// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
@@ -1684,7 +1689,7 @@ pub fn resaltes_de(app: &App, snap: &Snapshot) -> Vec<(u16, u16, u16, bool)> {
 
 /// Barra de búsqueda (arriba a la derecha del panel): la consulta y el contador.
 fn barra_busqueda(b: &Busqueda) -> Element<'static, Message> {
-    let consulta = if b.consulta.is_empty() { iced::widget::text("Buscar").size(theme::SMALL_SIZE).color(theme::DIM) } else { iced::widget::text(b.consulta.clone()).size(theme::SMALL_SIZE) };
+    let consulta = if b.consulta.is_empty() { iced::widget::text("Buscar").size(theme::SMALL_SIZE).color(theme::apagado()) } else { iced::widget::text(b.consulta.clone()).size(theme::SMALL_SIZE) };
     let cuenta = if b.consulta.is_empty() {
         String::new()
     } else if b.buscando {
@@ -1694,7 +1699,7 @@ fn barra_busqueda(b: &Busqueda) -> Element<'static, Message> {
     } else {
         format!("{} de {}", b.actual + 1, b.resultados.len())
     };
-    let fila = row![consulta, iced::widget::text(cuenta).size(theme::SMALL_SIZE).color(theme::DIM)].spacing(10).align_y(iced::Alignment::Center);
+    let fila = row![consulta, iced::widget::text(cuenta).size(theme::SMALL_SIZE).color(theme::apagado())].spacing(10).align_y(iced::Alignment::Center);
     container(fila)
         .padding([4, 10])
         .style(theme::group)
@@ -3153,6 +3158,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AjustesTema(id) => {
             app.ajustes.tema.nombre = id;
+            aplicar_tema_de_ajustes(&app.ajustes);
             guardar_ajustes(app);
             Task::none()
         }
@@ -4574,15 +4580,15 @@ fn is_symbol(ch: char) -> bool {
 fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Message> {
     let (mut fg, mut bg) = (term::color(r.fg), term::color(r.bg));
     if r.inverse {
-        let (f, b) = (bg.unwrap_or(term::DEFAULT_BG), fg.unwrap_or(term::DEFAULT_FG));
+        let (f, b) = (bg.unwrap_or(term::default_bg()), fg.unwrap_or(term::default_fg()));
         fg = Some(f);
         bg = Some(b);
     }
     // Cursor de bloque: el acento semitransparente bajo el carácter, que sigue con su color (no se invierte).
     if mark == Mark::Cursor {
-        bg = Some(theme::CURSOR);
+        bg = Some(theme::cursor());
     } else if mark == Mark::CursorIdle {
-        bg = Some(theme::CURSOR_IDLE);
+        bg = Some(theme::cursor_inactivo());
     }
     if mark == Mark::Selected {
         bg = Some(SELECTION_BG);
@@ -4593,7 +4599,7 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
     }
     // Atenuado (SGR 2) y parpadeo en su mitad apagada (el tick de pantalla redibuja cada 250 ms): el color se
     // atenúa. El tachado (SGR 9) es un atributo del texto.
-    let color = fg.unwrap_or(term::DEFAULT_FG);
+    let color = fg.unwrap_or(term::default_fg());
     let atenuado = r.dim || (r.blink && !blink_on());
     let color = if atenuado { color.scale_alpha(0.55) } else { color };
     let mut sp: Span<'static, Message> = span(text).color(color).underline(r.underline).strikethrough(r.strike);
@@ -4615,9 +4621,9 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
 /// Color de trazo de una celda (con inversa, el fondo): lo que pinta el canvas de cajas.
 fn color_de_trazo(r: &Run) -> Color {
     if r.inverse {
-        term::color(r.bg).unwrap_or(term::DEFAULT_BG)
+        term::color(r.bg).unwrap_or(term::default_bg())
     } else {
-        term::color(r.fg).unwrap_or(term::DEFAULT_FG)
+        term::color(r.fg).unwrap_or(term::default_fg())
     }
 }
 
@@ -4742,6 +4748,8 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
             hits.hash(&mut h);
             font_size().to_bits().hash(&mut h);
             line_h().to_bits().hash(&mut h);
+            // El tema cambia los colores de cada celda: una fila cacheada con otro tema no se reutiliza.
+            theme::generacion().hash(&mut h);
             h.finish()
         };
         // Contador: la fila cambia si su dependencia no es la que tenía en la vista anterior de este panel.
@@ -4802,7 +4810,7 @@ fn aviso_equipo(app: &App) -> Element<'_, Message> {
         n => format!("{} y {}", nombres[..n - 1].join(", "), nombres[n - 1]),
     };
     let fila = row![
-        text(format!("{creador} creó {lista}")).size(theme::BODY_SIZE).color(theme::TEXT),
+        text(format!("{creador} creó {lista}")).size(theme::BODY_SIZE).color(theme::texto()),
         button(text("Cerrar equipo").size(theme::SMALL_SIZE)).on_press(Message::CerrarEquipo).padding([4, 10]),
         button(text("Ocultar").size(theme::SMALL_SIZE)).on_press(Message::OcultarEquipo).padding([4, 10]),
     ]
@@ -4811,7 +4819,7 @@ fn aviso_equipo(app: &App) -> Element<'_, Message> {
     // Pastilla flotante: centrada sobre el terminal, con el tamaño de su contenido (no ocupa todo el ancho).
     let pastilla = container(fila)
         .padding([6, 8])
-        .style(theme::card(theme::SIDEBAR));
+        .style(theme::card(theme::lateral()));
     container(pastilla).width(Length::Fill).center_x(Length::Fill).into()
 }
 
@@ -4824,13 +4832,13 @@ fn aviso_version(app: &App) -> Element<'_, Message> {
         return Space::with_height(0).into();
     }
     let mut fila = row![
-        text("Hay una versión nueva de galgo.").size(theme::BODY_SIZE).color(theme::TEXT),
+        text("Hay una versión nueva de galgo.").size(theme::BODY_SIZE).color(theme::texto()),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
     match app.reinicio_confirmar {
         Some((paneles, claudes)) => {
-            fila = fila.push(text(texto_reinicio(paneles, claudes)).size(theme::SMALL_SIZE).color(theme::BLOCKED));
+            fila = fila.push(text(texto_reinicio(paneles, claudes)).size(theme::SMALL_SIZE).color(theme::bloqueado()));
             fila = fila.push(Space::with_width(Length::Fill));
             fila = fila.push(button(text("Cancelar").size(theme::SMALL_SIZE)).on_press(Message::CancelarReinicio).padding([4, 10]));
             fila = fila.push(button(text("Reiniciar ahora").size(theme::SMALL_SIZE)).on_press(Message::ConfirmarReinicio).padding([4, 10]));
@@ -4840,7 +4848,7 @@ fn aviso_version(app: &App) -> Element<'_, Message> {
             fila = fila.push(button(text("Reiniciar").size(theme::SMALL_SIZE)).on_press(Message::PedirReinicio).padding([4, 10]));
         }
     }
-    container(fila).padding([6, 12]).width(Length::Fill).style(theme::surface(theme::SIDEBAR)).into()
+    container(fila).padding([6, 12]).width(Length::Fill).style(theme::surface(theme::lateral())).into()
 }
 
 fn view(app: &App) -> Element<'_, Message> {
@@ -4860,7 +4868,7 @@ fn view(app: &App) -> Element<'_, Message> {
             Some(key) => proyecto::vista(app, &key),
             None => chrome::layout_view(app),
         };
-        let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::TERM_BG))];
+        let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::superficie()))];
         if marco().status {
             col = col.push(chrome::status_bar(app));
         }
@@ -4875,14 +4883,14 @@ fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .clip(true)
-        .style(theme::card(theme::CARD))
+        .style(theme::card(theme::superficie()))
         .into();
     let cuerpo_tarjetas: Element<'_, Message> = if marco().sidebar {
         let barra = container(chrome::sidebar_view(app))
             .width(Length::Fixed(if marco().rail { RAIL_W } else { SIDEBAR_W }))
             .height(Length::Fill)
             .clip(true)
-            .style(theme::card(theme::SIDEBAR));
+            .style(theme::card(theme::lateral()));
         row![barra, tarjeta_principal].spacing(CARD_GAP).into()
     } else {
         tarjeta_principal
@@ -4899,7 +4907,7 @@ fn view(app: &App) -> Element<'_, Message> {
         .padding(iced::Padding { top: area_y(), right: 0.0, bottom: 0.0, left: 0.0 })
         .align_y(iced::alignment::Vertical::Top);
     let base: Element<'_, Message> = stack(vec![
-        container(cuerpo).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::FRAME)).into(),
+        container(cuerpo).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::marco())).into(),
         container(avisos).width(Length::Fill).height(Length::Fill).into(),
     ])
     .into();
@@ -4953,7 +4961,7 @@ fn aviso_sobre<'a>(app: &App, base: Element<'a, Message>) -> Element<'a, Message
     // Ayuda de un equipo recién abierto: una línea abajo a la izquierda, unos segundos.
     let base = match app.aviso_ayuda.as_ref().filter(|(_, cuando)| cuando.elapsed() <= std::time::Duration::from_secs(8)) {
         Some((texto, _)) => {
-            let ayuda = container(text(texto.clone()).size(theme::SMALL_SIZE).color(theme::TEXT)).padding([6, 12]).style(theme::surface(theme::SIDEBAR));
+            let ayuda = container(text(texto.clone()).size(theme::SMALL_SIZE).color(theme::texto())).padding([6, 12]).style(theme::surface(theme::lateral()));
             stack(vec![
                 base,
                 container(ayuda).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Left).align_y(iced::alignment::Vertical::Bottom).padding(16).into(),
@@ -4967,9 +4975,9 @@ fn aviso_sobre<'a>(app: &App, base: Element<'a, Message>) -> Element<'a, Message
         return base;
     }
     let caracteres = if *n == 1 { "carácter" } else { "caracteres" };
-    let aviso = container(text(format!("{pestana} copió {n} {caracteres}")).size(theme::SMALL_SIZE).color(theme::TEXT))
+    let aviso = container(text(format!("{pestana} copió {n} {caracteres}")).size(theme::SMALL_SIZE).color(theme::texto()))
         .padding([6, 12])
-        .style(theme::surface(theme::SIDEBAR));
+        .style(theme::surface(theme::lateral()));
     stack(vec![
         base,
         container(aviso).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom).padding(16).into(),
@@ -5068,6 +5076,7 @@ fn main() -> iced::Result {
             fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
             // Ajustes del usuario: un archivo ausente o roto da los valores por defecto (sin pánico).
             let ajustes_cargados = ajustes::ruta_por_defecto().map(|r| ajustes::cargar(&r).0).unwrap_or_default();
+            aplicar_tema_de_ajustes(&ajustes_cargados);
             // Barra lateral y barra de estado: como se dejaron. La barra lateral se ve por defecto (maqueta v2: dos tarjetas);
             // la barra de estado, oculta por defecto.
             let flag = |clave: &str| prefs::get(&prefs, clave).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -6965,13 +6974,13 @@ mod render {
         let viewport = iced_graphics::Viewport::with_physical_size(iced::Size::new(w, h), 1.0);
         let size = iced::Size::new(w as f32, h as f32);
         let mut ui = UserInterface::build(view(app), size, Cache::default(), &mut renderer);
-        let style = iced_core::renderer::Style { text_color: TEXT };
+        let style = iced_core::renderer::Style { text_color: theme::texto() };
         ui.draw(&mut renderer, &theme::app(), &style, iced::mouse::Cursor::Unavailable);
         let mut pixmap = tiny_skia::Pixmap::new(w, h).expect("pixmap");
         let mut mask = tiny_skia::Mask::new(w, h).expect("mascara");
         let damage = [iced::Rectangle::with_size(size)];
         if let iced::Renderer::Secondary(r) = &mut renderer {
-            r.draw::<&str>(&mut pixmap.as_mut(), &mut mask, &viewport, &damage, BG, &[]);
+            r.draw::<&str>(&mut pixmap.as_mut(), &mut mask, &viewport, &damage, theme::fondo(), &[]);
         }
         // El buffer de tiny-skia tiene R y B en el orden contrario al de save_png: se intercambian antes de guardar.
         for px in pixmap.data_mut().chunks_exact_mut(4) {

@@ -7,9 +7,13 @@ use galgo_usage::{CostSource, Limits, PaneUsage};
 use iced::Color;
 
 #[allow(dead_code)] // reservado para la barra de contexto de los agentes
-pub const AMBER: Color = crate::theme::BLOCKED;
+pub fn amber() -> Color {
+    crate::theme::bloqueado()
+}
 #[allow(dead_code)] // reservado para la barra de contexto de los agentes
-pub const RED: Color = crate::theme::FAILED;
+pub fn red() -> Color {
+    crate::theme::fallido()
+}
 
 /// Cifras con coma decimal: 598000 → "598k", 1400000 → "1,4M".
 pub fn count(n: u64) -> String {
@@ -47,9 +51,9 @@ pub fn age(secs: u64) -> String {
 #[allow(dead_code)] // umbral de contexto (80 %/95 %): lo usan la línea de uso y sus pruebas
 pub fn ctx_color(pct: f32) -> Option<Color> {
     if pct >= 95.0 {
-        Some(RED)
+        Some(red())
     } else if pct >= 80.0 {
-        Some(AMBER)
+        Some(amber())
     } else {
         None
     }
@@ -208,11 +212,11 @@ mod tests {
     #[test]
     fn umbrales_de_contexto() {
         assert!(ctx_color(79.9).is_none());
-        assert_eq!(ctx_color(80.0), Some(AMBER));
-        assert_eq!(ctx_color(94.9), Some(AMBER));
-        assert_eq!(ctx_color(95.0), Some(RED));
+        assert_eq!(ctx_color(80.0), Some(amber()));
+        assert_eq!(ctx_color(94.9), Some(amber()));
+        assert_eq!(ctx_color(95.0), Some(red()));
         let (_, color) = pane_line(&usage(Some(96.0), None, CostSource::Unknown)).unwrap();
-        assert_eq!(color, Some(RED));
+        assert_eq!(color, Some(red()));
     }
 
     /// Sin datos no hay línea ni texto de coste.

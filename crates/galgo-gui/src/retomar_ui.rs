@@ -11,9 +11,9 @@ pub fn aviso(app: &App) -> Option<Element<'_, Message>> {
     if !p.retomable {
         return None;
     }
-    let texto = text(format!("aquí había un claude · {}", p.name)).size(theme::SMALL_SIZE).color(theme::ACCENT).wrapping(iced::widget::text::Wrapping::None);
-    let retomar = theme::btn(text("Retomar").size(theme::SMALL_SIZE).color(theme::TEXT)).padding([4, 8]).on_press(Message::Retomar(p.name.clone(), false)).style(theme::row(false));
-    let nueva = theme::btn(text("Nueva").size(theme::SMALL_SIZE).color(theme::TEXT_SOFT)).padding([4, 8]).on_press(Message::Retomar(p.name.clone(), true)).style(theme::row(false));
+    let texto = text(format!("aquí había un claude · {}", p.name)).size(theme::SMALL_SIZE).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None);
+    let retomar = theme::btn(text("Retomar").size(theme::SMALL_SIZE).color(theme::texto())).padding([4, 8]).on_press(Message::Retomar(p.name.clone(), false)).style(theme::row(false));
+    let nueva = theme::btn(text("Nueva").size(theme::SMALL_SIZE).color(theme::texto_suave())).padding([4, 8]).on_press(Message::Retomar(p.name.clone(), true)).style(theme::row(false));
     Some(row![texto, retomar, nueva].spacing(6).align_y(iced::Alignment::Center).into())
 }
 

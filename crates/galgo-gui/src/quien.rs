@@ -159,12 +159,12 @@ pub fn indicador(app: &App) -> Option<Element<'_, Message>> {
     }
     let etiqueta = if n == 1 { "1 te espera".to_string() } else { format!("{n} te esperan") };
     // Sin partir la línea: en ventana estrecha la barra la aprieta, y un «te esperan» partido se monta sobre el «+».
-    let texto = text(etiqueta).size(theme::SMALL_SIZE).color(theme::BLOCKED).wrapping(iced::widget::text::Wrapping::None);
+    let texto = text(etiqueta).size(theme::SMALL_SIZE).color(theme::bloqueado()).wrapping(iced::widget::text::Wrapping::None);
     Some(theme::btn(texto).padding([4, 10]).on_press(Message::OpenQuien).style(theme::row(false)).into())
 }
 
 fn cabecera(etiqueta: &str) -> Element<'_, Message> {
-    container(text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(theme::DIM))
+    container(text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()))
         .height(Length::Fixed(CABECERA_H))
         .padding(iced::Padding { top: 22.0, bottom: 6.0, left: 10.0, right: 10.0 })
         .into()
@@ -183,18 +183,18 @@ fn mensaje(texto: impl Into<String>, color: iced::Color) -> Element<'static, Mes
 fn fila_view<'a>(app: &'a App, f: &Fila, indice: usize, elegida: bool, ahora: u64) -> Option<Element<'a, Message>> {
     let p = app.panes.iter().find(|p| p.id == f.id)?;
     let proyecto_nombre = p.workspace.as_deref().map(|k| app.alias.get(k).cloned().unwrap_or_else(|| k.to_string()));
-    let mut linea = row![proyecto::forma(f.marca), text(proyecto::etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(theme::TEXT).wrapping(iced::widget::text::Wrapping::None)]
+    let mut linea = row![proyecto::forma(f.marca), text(proyecto::etiqueta_agente(app, p)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None)]
         .spacing(8)
         .align_y(Alignment::Center);
     if let Some(nombre) = proyecto_nombre {
-        linea = linea.push(text(format!("· {nombre}")).size(theme::BODY_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+        linea = linea.push(text(format!("· {nombre}")).size(theme::BODY_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
     }
     linea = linea
         .push(text(proyecto::palabra(f.marca)).size(theme::SMALL_SIZE).color(proyecto::color(f.marca)))
         .push(Space::with_width(Length::Fill))
-        .push(text(hace(f.desde, ahora)).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+        .push(text(hace(f.desde, ahora)).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
     let resumen = f.texto.as_deref().map(|t| linea_resumen(t, RESUMEN_MAX)).unwrap_or_default();
-    let cuerpo = column![linea, row![Space::with_width(18.0), text(resumen).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None)]].spacing(2);
+    let cuerpo = column![linea, row![Space::with_width(18.0), text(resumen).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None)]].spacing(2);
     Some(
         theme::btn(container(cuerpo).width(Length::Fill).height(Length::Fixed(FILA_H)).padding([8, 10]).clip(true))
             .padding(0)
@@ -214,11 +214,11 @@ pub fn vista(app: &App) -> Element<'_, Message> {
     let mut cuerpo = column![].spacing(0);
 
     if r.espera.is_empty() && r.trabajando.is_empty() && r.calma == 0 && r.sin_datos == 0 {
-        cuerpo = cuerpo.push(mensaje("Nadie te espera.", theme::TEXT_SOFT));
+        cuerpo = cuerpo.push(mensaje("Nadie te espera.", theme::texto_suave()));
     } else {
         cuerpo = cuerpo.push(cabecera("TE ESPERAN"));
         if r.espera.is_empty() {
-            cuerpo = cuerpo.push(mensaje("Nadie te espera ahora.", theme::TEXT_SOFT));
+            cuerpo = cuerpo.push(mensaje("Nadie te espera ahora.", theme::texto_suave()));
         }
         for f in &r.espera {
             let indice = elegibles.iter().position(|&id| id == f.id).unwrap_or(0);
@@ -227,7 +227,7 @@ pub fn vista(app: &App) -> Element<'_, Message> {
 
         cuerpo = cuerpo.push(cabecera("TRABAJANDO"));
         if r.trabajando.is_empty() {
-            cuerpo = cuerpo.push(mensaje("Nada en marcha.", theme::TEXT_SOFT));
+            cuerpo = cuerpo.push(mensaje("Nada en marcha.", theme::texto_suave()));
         }
         for f in &r.trabajando {
             let indice = elegibles.iter().position(|&id| id == f.id).unwrap_or(0);
@@ -240,9 +240,9 @@ pub fn vista(app: &App) -> Element<'_, Message> {
             1 => "1 agente en calma, sin nada que decidir".to_string(),
             n => format!("{n} agentes en calma, sin nada que decidir"),
         };
-        cuerpo = cuerpo.push(mensaje(calma, theme::TEXT_SOFT));
+        cuerpo = cuerpo.push(mensaje(calma, theme::texto_suave()));
         if r.sin_datos > 0 {
-            cuerpo = cuerpo.push(container(text(format!("sin datos: {}", r.sin_datos)).size(theme::SMALL_SIZE).color(theme::DIM)).height(Length::Fixed(MENSAJE_H)).center_y(Length::Fixed(MENSAJE_H)).padding([0, 10]));
+            cuerpo = cuerpo.push(container(text(format!("sin datos: {}", r.sin_datos)).size(theme::SMALL_SIZE).color(theme::apagado())).height(Length::Fixed(MENSAJE_H)).center_y(Length::Fixed(MENSAJE_H)).padding([0, 10]));
         }
     }
 
@@ -250,7 +250,7 @@ pub fn vista(app: &App) -> Element<'_, Message> {
         .id(scroll_id())
         .on_scroll(|v| Message::QuienScroll(v.absolute_offset().y, v.bounds().height))
         .height(Length::Fill);
-    let pie = text("↑ ↓ elegir    Enter ir al agente    Esc cerrar").size(theme::SMALL_SIZE).color(theme::DIM);
+    let pie = text("↑ ↓ elegir    Enter ir al agente    Esc cerrar").size(theme::SMALL_SIZE).color(theme::apagado());
     let contenido = column![lista, container(pie).padding([0, 10])].spacing(0).height(Length::Fill);
     let centro = container(contenido).max_width(680.0).height(Length::Fill);
     container(centro)
@@ -258,7 +258,7 @@ pub fn vista(app: &App) -> Element<'_, Message> {
         .height(Length::Fill)
         .padding(iced::Padding { top: 28.0, bottom: 20.0, left: 16.0, right: 16.0 })
         .align_x(iced::alignment::Horizontal::Center)
-        .style(theme::surface(theme::TERM_BG))
+        .style(theme::surface(theme::superficie()))
         .into()
 }
 

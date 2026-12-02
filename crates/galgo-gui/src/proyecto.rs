@@ -77,12 +77,12 @@ pub fn palabra(m: Marca) -> &'static str {
 /// Color de la marca: solo como refuerzo de la forma y la palabra.
 pub fn color(m: Marca) -> Color {
     match m {
-        Marca::Espera => theme::BLOCKED,
-        Marca::Fallo => theme::FAILED,
-        Marca::Visto => theme::DONE,
-        Marca::Trabajando => theme::WORKING,
-        Marca::Calma => theme::MUTED,
-        Marca::SinDatos => theme::DIM,
+        Marca::Espera => theme::bloqueado(),
+        Marca::Fallo => theme::fallido(),
+        Marca::Visto => theme::hecho(),
+        Marca::Trabajando => theme::trabajando(),
+        Marca::Calma => theme::apagado(),
+        Marca::SinDatos => theme::apagado(),
     }
 }
 
@@ -114,7 +114,7 @@ pub fn forma(m: Marca) -> Element<'static, Message> {
         Marca::Visto => container(text("✓").size(12.0).color(c)).width(Length::Fixed(10.0)).center_x(Length::Fixed(10.0)).into(),
     };
     if m == Marca::SinDatos {
-        let aviso = container(text(palabra(m)).size(theme::SMALL_SIZE).color(theme::TEXT)).padding([3, 8]).style(theme::overlay);
+        let aviso = container(text(palabra(m)).size(theme::SMALL_SIZE).color(theme::texto())).padding([3, 8]).style(theme::overlay);
         iced::widget::tooltip(figura, aviso, iced::widget::tooltip::Position::Bottom).into()
     } else {
         figura
@@ -160,7 +160,7 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     let nombre = etiqueta_agente(app, p);
     // Nombre largo: se corta con «…» y el entero sale al pasar el puntero.
     let corto = crate::sidebar::recortar(&nombre, 28);
-    let texto = text(corto.clone()).size(theme::BODY_SIZE).color(if seleccionado { theme::TEXT } else { theme::TEXT_SOFT });
+    let texto = text(corto.clone()).size(theme::BODY_SIZE).color(if seleccionado { theme::texto() } else { theme::texto_suave() });
     let nombre_el: Element<'static, Message> = if corto != nombre {
         iced::widget::tooltip(texto, container(text(nombre.clone()).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
     } else {
@@ -170,8 +170,8 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     let estado = row![forma(m), text(palabra(m)).size(theme::SMALL_SIZE).color(color(m))].spacing(6).align_y(Alignment::Center);
     let caja = column![nombre_el, estado].spacing(3).width(Length::Shrink);
     let tarjeta = container(caja).padding([7, 14]).style(move |_| container::Style {
-        background: Some(iced::Background::Color(if seleccionado { theme::SELECTED } else { iced::Color::TRANSPARENT })),
-        border: iced::Border { color: if seleccionado { theme::ACCENT } else { theme::BORDER }, width: 1.0, radius: 10.0.into() },
+        background: Some(iced::Background::Color(if seleccionado { theme::seleccion() } else { iced::Color::TRANSPARENT })),
+        border: iced::Border { color: if seleccionado { theme::acento() } else { theme::borde() }, width: 1.0, radius: 10.0.into() },
         ..Default::default()
     });
     mouse_area(tarjeta).on_press(Message::Select(p.id)).on_right_press(Message::AbrirMenu(Menu::Contexto(p.id))).into()
@@ -195,7 +195,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         }
         if paneles.len() > MAX_EQUIPO {
             let mas = paneles.len() - MAX_EQUIPO;
-            let boton = theme::btn(text(format!("+{mas}")).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT))
+            let boton = theme::btn(text(format!("+{mas}")).size(theme::SMALL_SIZE).color(theme::texto_suave()))
                 .padding([5, 10])
                 .on_press(Message::ProyectoExtra);
             fila = fila.push(boton);
@@ -213,11 +213,11 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
 /// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
 fn agregar_boton(app: &App) -> Element<'static, Message> {
     let abierto = app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
-    let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::BODY_SIZE).color(if abierto { theme::TEXT } else { theme::TEXT_SOFT });
-    let atajo = text("⌘⇧A").size(theme::SMALL_SIZE).color(theme::MUTED);
+    let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::BODY_SIZE).color(if abierto { theme::texto() } else { theme::texto_suave() });
+    let atajo = text("⌘⇧A").size(theme::SMALL_SIZE).color(theme::apagado());
     // Tarjeta como las de los agentes: la etiqueta y, debajo, el atajo.
     let tarjeta = container(column![etiqueta, atajo].spacing(3)).padding([7, 14]).style(move |_| container::Style {
-        border: iced::Border { color: if abierto { theme::ACCENT } else { theme::BORDER }, width: 1.0, radius: 10.0.into() },
+        border: iced::Border { color: if abierto { theme::acento() } else { theme::borde() }, width: 1.0, radius: 10.0.into() },
         ..Default::default()
     });
     iced::widget::button(tarjeta).on_press(Message::AbrirMenu(Menu::Agregar)).padding(0).style(theme::flat).into()
@@ -228,8 +228,8 @@ fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
     let mut lista = column![].spacing(2);
     for (i, (etiqueta, _)) in crate::items_menu(app, m).into_iter().enumerate() {
         let marcado = i == sel;
-        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::TEXT } else { theme::TEXT_SOFT });
-        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::ACCENT), texto].spacing(8);
+        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::texto() } else { theme::texto_suave() });
+        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::acento()), texto].spacing(8);
         lista = lista.push(mouse_area(container(fila).padding([4, 0])).on_press(Message::MenuElegir(i)));
     }
     container(lista).padding([6, 0]).into()
@@ -258,8 +258,8 @@ fn aviso_visible(app: &App, key: &str) -> Option<Element<'static, Message>> {
         a => a,
     };
     let linea = row![
-        text(format!("{agente} te está preguntando algo.")).size(theme::BODY_SIZE).color(theme::TEXT),
-        text("Responde aquí abajo con ↑ ↓ y Enter.").size(theme::BODY_SIZE).color(theme::TEXT_SOFT),
+        text(format!("{agente} te está preguntando algo.")).size(theme::BODY_SIZE).color(theme::texto()),
+        text("Responde aquí abajo con ↑ ↓ y Enter.").size(theme::BODY_SIZE).color(theme::texto_suave()),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -268,7 +268,7 @@ fn aviso_visible(app: &App, key: &str) -> Option<Element<'static, Message>> {
             .padding([8, 12])
             .width(Length::Fill)
             .style(|_| container::Style {
-                border: iced::Border { color: theme::BLOCKED, width: 1.0, radius: theme::RADIUS.into() },
+                border: iced::Border { color: theme::bloqueado(), width: 1.0, radius: theme::RADIUS.into() },
                 ..Default::default()
             })
             .into(),
@@ -287,7 +287,7 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
     if resto > 0 {
         texto.push_str(&format!("  +{resto}"));
     }
-    let linea = row![chrome::dot(theme::BLOCKED, 7.0), text(texto).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)]
+    let linea = row![chrome::dot(theme::bloqueado(), 7.0), text(texto).size(theme::BODY_SIZE).color(theme::texto_suave())]
         .spacing(8)
         .align_y(Alignment::Center);
     Some(mouse_area(container(linea).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
@@ -359,12 +359,12 @@ fn encargo_pie(app: &App, key: &str) -> Option<Element<'static, Message>> {
     let Some(t) = encargo::abiertas(&app.tareas, &nombres).into_iter().next() else {
         // Sin encargo abierto: la pregunta pendiente del proyecto, si la hay.
         let q = encargo::pregunta_pendiente(&app.preguntas, &nombres)?;
-        let izquierda = text(encargo::linea_pregunta(q)).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
-        let derecha = text(format!("La respuesta le llegará a {}", q["de"].as_str().unwrap_or("?"))).size(theme::SMALL_SIZE).color(theme::MUTED);
+        let izquierda = text(encargo::linea_pregunta(q)).size(theme::SMALL_SIZE + 1.0).color(theme::texto_suave());
+        let derecha = text(format!("La respuesta le llegará a {}", q["de"].as_str().unwrap_or("?"))).size(theme::SMALL_SIZE).color(theme::apagado());
         return Some(container(row![izquierda, Space::with_width(Length::Fill), derecha].spacing(14).align_y(Alignment::Center)).padding([8, 0]).width(Length::Fill).into());
     };
-    let izquierda = text(encargo::linea(t)).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT);
-    let derecha = text(encargo::cierre(t)).size(theme::SMALL_SIZE).color(theme::MUTED);
+    let izquierda = text(encargo::linea(t)).size(theme::SMALL_SIZE + 1.0).color(theme::texto_suave());
+    let derecha = text(encargo::cierre(t)).size(theme::SMALL_SIZE).color(theme::apagado());
     Some(
         container(row![izquierda, Space::with_width(Length::Fill), derecha].spacing(14).align_y(Alignment::Center))
             .padding([8, 0])
@@ -433,7 +433,7 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
         .height(Length::Fill)
         .padding(iced::Padding { top: 8.0, bottom: 8.0, left: MARGEN_COLUMNA, right: MARGEN_COLUMNA })
         .align_x(iced::alignment::Horizontal::Center)
-        .style(theme::surface(theme::TERM_BG))
+        .style(theme::surface(theme::superficie()))
         .into()
 }
 

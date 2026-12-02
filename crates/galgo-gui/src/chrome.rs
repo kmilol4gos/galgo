@@ -22,11 +22,11 @@ pub fn dot<'a>(color: Color, size: f32) -> Element<'a, Message> {
 
 /// Icono de maximizar: una ventana con la franja de su barra de título marcada (no depende de la fuente).
 fn maximize_icon<'a>() -> Element<'a, Message> {
-    let barra = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(theme::surface(MUTED));
+    let barra = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(theme::surface(theme::apagado()));
     container(column![barra, Space::with_height(Length::Fill)])
         .width(Length::Fixed(15.0))
         .height(Length::Fixed(12.0))
-        .style(|_| container::Style { border: Border { color: MUTED, width: 1.0, radius: 2.0.into() }, ..Default::default() })
+        .style(|_| container::Style { border: Border { color: theme::apagado(), width: 1.0, radius: 2.0.into() }, ..Default::default() })
         .into()
 }
 
@@ -36,7 +36,7 @@ fn split_icon<'a>(vertical: bool) -> Element<'a, Message> {
         if vertical { Length::Fixed(1.0) } else { Length::Fill },
         if vertical { Length::Fill } else { Length::Fixed(1.0) },
     ))
-    .style(theme::surface(MUTED));
+    .style(theme::surface(theme::apagado()));
     let inner: Element<'a, Message> = if vertical {
         row![Space::with_width(Length::Fill), line, Space::with_width(Length::Fill)].into()
     } else {
@@ -45,7 +45,7 @@ fn split_icon<'a>(vertical: bool) -> Element<'a, Message> {
     container(inner)
         .width(Length::Fixed(15.0))
         .height(Length::Fixed(12.0))
-        .style(|_| container::Style { border: Border { color: MUTED, width: 1.0, radius: 2.0.into() }, ..Default::default() })
+        .style(|_| container::Style { border: Border { color: theme::apagado(), width: 1.0, radius: 2.0.into() }, ..Default::default() })
         .into()
 }
 
@@ -72,9 +72,9 @@ pub fn tilde(path: &str) -> String {
 
 /// Cabecera de sección en minúsculas, como Rex («machines», «agents»), con un texto opcional a la derecha.
 fn lower_section(label: &str, right: Option<&str>) -> Element<'static, Message> {
-    let mut r = row![text(label.to_string()).size(theme::SMALL_SIZE + 1.0).color(theme::DIM)].align_y(Alignment::Center);
+    let mut r = row![text(label.to_string()).size(theme::SMALL_SIZE + 1.0).color(theme::apagado())].align_y(Alignment::Center);
     if let Some(t) = right {
-        r = r.push(Space::with_width(Length::Fill)).push(text(t.to_string()).size(theme::SMALL_SIZE).color(theme::DIM));
+        r = r.push(Space::with_width(Length::Fill)).push(text(t.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()));
     }
     container(r).padding(iced::Padding { top: 14.0, bottom: 6.0, left: 10.0, right: 10.0 }).into()
 }
@@ -89,9 +89,9 @@ fn worst(panes: &[&PaneInfo]) -> Status {
 pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
     if let Some(b) = attention::badge(pane, app.attention.is_unread(pane.id)) {
         let (label, color) = match b {
-            attention::Badge::Blocked => ("necesita decisión", theme::BLOCKED),
-            attention::Badge::DoneUnread => ("sin leer", theme::DONE),
-            attention::Badge::Orphan => ("sin confirmar", theme::FAILED),
+            attention::Badge::Blocked => ("necesita decisión", theme::bloqueado()),
+            attention::Badge::DoneUnread => ("sin leer", theme::hecho()),
+            attention::Badge::Orphan => ("sin confirmar", theme::fallido()),
         };
         return (label.to_string(), color);
     }
@@ -100,7 +100,7 @@ pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
         Some(m) => format!("{provider} · {m}"),
         None => provider,
     };
-    (who, theme::DIM)
+    (who, theme::apagado())
 }
 
 /// Carril de íconos (ventanas de 900 px o menos): inicial de cada proyecto y, debajo, la insignia de cada agente con
@@ -110,9 +110,9 @@ fn rail_view(app: &App) -> Element<'_, Message> {
     for project in sidebar::tree(&app.panes) {
         let inicial = project.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
         let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
-        let mut b = theme::btn(container(text(inicial).size(theme::BODY_SIZE).color(TEXT)).width(Length::Fixed(34.0)).height(Length::Fixed(34.0)).align_x(Alignment::Center).align_y(Alignment::Center))
+        let mut b = theme::btn(container(text(inicial).size(theme::BODY_SIZE).color(theme::texto())).width(Length::Fixed(34.0)).height(Length::Fixed(34.0)).align_x(Alignment::Center).align_y(Alignment::Center))
             .padding(0)
-            .style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() });
+            .style(|_, _| button::Style { background: None, text_color: theme::texto(), ..Default::default() });
         if let Some(id) = primero {
             b = b.on_press(Message::Select(id));
         }
@@ -128,13 +128,13 @@ fn rail_view(app: &App) -> Element<'_, Message> {
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .style(move |_| container::Style { border: Border { color, width: 2.0, radius: 13.0.into() }, ..Default::default() });
-        col = col.push(theme::btn(anillo).padding(0).style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() }).on_press(Message::Select(pane.id)));
+        col = col.push(theme::btn(anillo).padding(0).style(|_, _| button::Style { background: None, text_color: theme::texto(), ..Default::default() }).on_press(Message::Select(pane.id)));
     }
     container(scrollable(container(col).padding([8, 0]).width(Length::Fill)).height(Length::Fill))
         .width(Length::Fixed(RAIL_W - 1.0))
         .height(Length::Fill)
         .clip(true)
-        .style(theme::card(SIDEBAR))
+        .style(theme::card(theme::lateral()))
         .into()
 }
 
@@ -202,10 +202,10 @@ fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
         anillo,
         text(sidebar::recortar(&pane.name, 18))
             .size(theme::BODY_SIZE)
-            .color(if selected { TEXT } else { theme::TEXT_SOFT })
+            .color(if selected { theme::texto() } else { theme::texto_suave() })
             .wrapping(iced::widget::text::Wrapping::None)
             .width(Length::Fill),
-        text(programa_visible(&provider).to_string()).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+        text(programa_visible(&provider).to_string()).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -213,30 +213,30 @@ fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
     .spacing(8)
     .align_y(Alignment::Center);
     if !proyecto.is_empty() {
-        fila_2 = fila_2.push(container(text(proyecto).size(10).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None)).padding([1, 6]).style(theme::card(theme::CARD)));
+        fila_2 = fila_2.push(container(text(proyecto).size(10).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None)).padding([1, 6]).style(theme::card(theme::superficie())));
     }
     let mut cuerpo = column![fila_1, fila_2].spacing(4);
     if let Some(l) = linea {
-        cuerpo = cuerpo.push(text(l).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+        cuerpo = cuerpo.push(text(l).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
     }
     // Resalte de 2 s de los agentes que acaba de crear un equipo: borde ámbar mientras dura.
     let nuevo = app.resaltes_equipo.as_ref().is_some_and(|(ids, _)| ids.contains(&pane.id));
-    let fondo = if selected { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::CARD };
-    let borde = if nuevo || bloqueado { theme::BLOCKED } else { theme::BORDER };
+    let fondo = if selected { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::superficie() };
+    let borde = if nuevo || bloqueado { theme::bloqueado() } else { theme::borde() };
     let tarjeta = container(cuerpo)
         .width(Length::Fill)
         .padding([7, 10])
         .clip(true)
         .style(move |_| container::Style {
             background: Some(fondo.into()),
-            text_color: Some(TEXT),
+            text_color: Some(theme::texto()),
             border: Border { color: borde, width: if nuevo || bloqueado { 1.5 } else { 1.0 }, radius: 12.0.into() },
             ..Default::default()
         });
     theme::btn(tarjeta)
         .padding(0)
         .width(Length::Fill)
-        .style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() })
+        .style(|_, _| button::Style { background: None, text_color: theme::texto(), ..Default::default() })
         .on_press(Message::Select(pane.id))
         .into()
 }
@@ -260,13 +260,13 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
         let activo = seleccionado.as_deref() == Some(project.name.as_str());
         let mut numero = row![].spacing(6).align_y(Alignment::Center);
         if necesita {
-            numero = numero.push(dot(theme::BLOCKED, 7.0));
+            numero = numero.push(dot(theme::bloqueado(), 7.0));
         }
-        numero = numero.push(text(agentes.to_string()).size(theme::SMALL_SIZE).color(theme::DIM));
+        numero = numero.push(text(agentes.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()));
         let fila = row![
             column![
-                text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(TEXT).wrapping(iced::widget::text::Wrapping::None),
-                text(sidebar::recortar(&carpeta, 26)).size(theme::SMALL_SIZE).color(theme::DIM).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
+                text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
+                text(sidebar::recortar(&carpeta, 26)).size(theme::SMALL_SIZE).color(theme::apagado()).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
             ]
             .spacing(1)
             .width(Length::Fill),
@@ -279,12 +279,12 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             .padding([7, 10])
             .clip(true)
             .style(move |_| container::Style {
-                background: Some((if activo { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::SIDEBAR }).into()),
-                border: Border { color: if activo { theme::BLOCKED } else { theme::BORDER }, width: 1.0, radius: 12.0.into() },
-                text_color: Some(TEXT),
+                background: Some((if activo { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::lateral() }).into()),
+                border: Border { color: if activo { theme::bloqueado() } else { theme::borde() }, width: 1.0, radius: 12.0.into() },
+                text_color: Some(theme::texto()),
                 ..Default::default()
             });
-        let mut item = theme::btn(tarjeta).padding(0).width(Length::Fill).style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() });
+        let mut item = theme::btn(tarjeta).padding(0).width(Length::Fill).style(|_, _| button::Style { background: None, text_color: theme::texto(), ..Default::default() });
         if let Some(id) = primero {
             item = item.on_press(Message::Select(id));
         }
@@ -300,7 +300,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
         }
         // «Atender» abre «Quién me necesita» (⌘⇧J): ahí se resuelve lo pendiente.
         let texto = if pendientes == 0 { "Atender  ⌘⇧J".to_string() } else { format!("Atender ({pendientes})  ⌘⇧J") };
-        list = list.push(container(theme::btn(text(texto).size(theme::SMALL_SIZE).color(TEXT)).padding([6, 10]).on_press(Message::OpenQuien)).padding([6, 4]));
+        list = list.push(container(theme::btn(text(texto).size(theme::SMALL_SIZE).color(theme::texto())).padding([6, 10]).on_press(Message::OpenQuien)).padding([6, 4]));
     }
     container(list).padding([0, 6]).into()
 }
@@ -311,7 +311,7 @@ fn badge(provider: &str) -> Element<'static, Message> {
         "claude" => ("C", iced::Color::from_rgb(0.85, 0.47, 0.34)),
         "pi" => ("π", iced::Color::from_rgb(0.62, 0.55, 0.85)),
         "opencode" => (">_", iced::Color::from_rgb(0.42, 0.70, 0.65)),
-        _ => ("·", theme::DIM),
+        _ => ("·", theme::apagado()),
     };
     container(text(glifo).size(theme::SMALL_SIZE).color(iced::Color::from_rgb(0.12, 0.10, 0.09)).wrapping(iced::widget::text::Wrapping::None))
         .width(Length::Fixed(18.0))
@@ -344,25 +344,25 @@ fn limits_footer(app: &App) -> Element<'_, Message> {
     let mut col = column![].spacing(4);
     if app.limits.is_empty() {
         if let Some(e) = &app.limits_error {
-            col = col.push(text(format!("cuotas no disponibles: {e}")).size(10).color(theme::DIM));
+            col = col.push(text(format!("cuotas no disponibles: {e}")).size(10).color(theme::apagado()));
         }
     }
     for l in &app.limits {
-        col = col.push(text(l.agent.clone()).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT));
+        col = col.push(text(l.agent.clone()).size(theme::SMALL_SIZE).color(theme::texto_suave()));
         for r in usage::limit_rows(l, now) {
-            let color = if r.pct >= 90.0 { theme::FAILED } else if r.pct >= 70.0 { theme::BLOCKED } else { theme::ACCENT };
+            let color = if r.pct >= 90.0 { theme::fallido() } else if r.pct >= 70.0 { theme::bloqueado() } else { theme::acento() };
             let bar = row![
-                text(r.label).size(10).color(theme::DIM).width(26),
+                text(r.label).size(10).color(theme::apagado()).width(26),
                 progress_bar(0.0..=100.0, r.pct).height(4).style(move |_| progress_bar::Style {
-                    background: Background::Color(theme::BORDER),
+                    background: Background::Color(theme::borde()),
                     bar: Background::Color(color),
                     border: Border { radius: 2.0.into(), ..Default::default() },
                 }),
-                text(format!("{:.0}%", r.pct)).size(10).color(theme::MUTED).width(30).align_x(iced::alignment::Horizontal::Right),
+                text(format!("{:.0}%", r.pct)).size(10).color(theme::apagado()).width(30).align_x(iced::alignment::Horizontal::Right),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
-            col = col.push(bar).push(text(r.detail).size(10).color(theme::DIM));
+            col = col.push(bar).push(text(r.detail).size(10).color(theme::apagado()));
         }
     }
     column![theme::rule(false), container(col).padding([10, 14])].into()
@@ -382,7 +382,7 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
         return rail_view(app);
     }
     let search = theme::btn(
-        row![text("Buscar agente o acción").size(theme::SMALL_SIZE + 1.0).color(theme::DIM), Space::with_width(Length::Fill), theme::keycap("⌘K")]
+        row![text("Buscar agente o acción").size(theme::SMALL_SIZE + 1.0).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘K")]
             .align_y(Alignment::Center),
     )
     .padding([5, 8])
@@ -391,9 +391,9 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
     .style(|_, status| {
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: Some(Background::Color(if hover { theme::HOVER } else { theme::TERM_BG })),
-            text_color: TEXT,
-            border: Border { color: theme::BORDER, width: 1.0, radius: theme::RADIUS.into() },
+            background: Some(Background::Color(if hover { theme::hover() } else { theme::superficie() })),
+            text_color: theme::texto(),
+            border: Border { color: theme::borde(), width: 1.0, radius: theme::RADIUS.into() },
             ..Default::default()
         }
     });
@@ -405,7 +405,7 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
             .style(|_, status| {
                 // Fina y oculta hasta que el ratón entra en la lista.
                 let visible = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });
-                let color = if visible { theme::BORDER } else { Color::TRANSPARENT };
+                let color = if visible { theme::borde() } else { Color::TRANSPARENT };
                 let riel = scrollable::Rail {
                     background: None,
                     border: Border::default(),
@@ -417,7 +417,7 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
         if app.panes.iter().any(|p| p.agent) { limits_footer(app) } else { Space::with_height(0).into() },
     ];
     // Tarjeta flotante: esquinas redondeadas como el terminal; el margen lo da el marco.
-    container(body).width(Length::Fixed(SIDEBAR_W - 1.0)).height(Length::Fill).clip(true).style(theme::card(SIDEBAR)).into()
+    container(body).width(Length::Fixed(SIDEBAR_W - 1.0)).height(Length::Fill).clip(true).style(theme::card(theme::lateral())).into()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -431,11 +431,11 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     // puntero, en un hueco fijo, para que nada se mueva.
     let visible = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
     let nombre: Element<'_, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == key) {
-        Some((_, texto)) => text(format!("{texto}▏")).size(theme::SMALL_SIZE + 1.0).color(theme::ACCENT).into(),
+        Some((_, texto)) => text(format!("{texto}▏")).size(theme::SMALL_SIZE + 1.0).color(theme::acento()).into(),
         None => {
             // Nombre largo: se corta con «…» y el nombre entero sale al pasar el puntero.
             let corto = crate::sidebar::recortar(&visible, 18);
-            let texto = text(corto.clone()).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None);
+            let texto = text(corto.clone()).size(theme::SMALL_SIZE + 1.0).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None);
             let con_nombre: Element<'_, Message> = if corto != visible {
                 iced::widget::tooltip(texto, container(text(visible.clone()).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
             } else {
@@ -456,7 +456,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     // Hueco fijo para la ×: transparente hasta que el puntero está sobre la pastilla.
     let sobre = app.pill_hover.as_deref() == Some(key.as_str());
     let cruz = if sobre {
-        let x: Element<'a, Message> = text("×").size(14.0).color(theme::DIM).into();
+        let x: Element<'a, Message> = text("×").size(14.0).color(theme::apagado()).into();
         mouse_area(x).on_press(Message::CloseWorkspace(key.clone())).into()
     } else {
         let x: Element<'a, Message> = text("×").size(14.0).color(iced::Color::TRANSPARENT).into();
@@ -471,9 +471,9 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
         .height(Length::Fixed(TABS_H - 14.0))
         .center_y(Length::Fixed(TABS_H - 14.0))
         .style(move |_| container::Style {
-            background: Some(iced::Background::Color(theme::HOVER)),
-            text_color: Some(theme::TEXT),
-            border: iced::Border { color: if enfocado { theme::ACCENT } else { iced::Color::TRANSPARENT }, width: if enfocado { 1.0 } else { 0.0 }, radius: theme::RADIUS_PANEL.into() },
+            background: Some(iced::Background::Color(theme::hover())),
+            text_color: Some(theme::texto()),
+            border: iced::Border { color: if enfocado { theme::acento() } else { iced::Color::TRANSPARENT }, width: if enfocado { 1.0 } else { 0.0 }, radius: theme::RADIUS_PANEL.into() },
             ..Default::default()
         });
     mouse_area(pastilla)
@@ -494,19 +494,19 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
         label = label.push(dot(theme::status_color(p.status), 6.0));
         let pendientes = p.unacked + usize::from(p.status == Status::Blocked);
         if pendientes > 0 {
-            label = label.push(text(pendientes.to_string()).size(10).color(theme::BLOCKED));
+            label = label.push(text(pendientes.to_string()).size(10).color(theme::bloqueado()));
         }
     }
     if n > 1 {
         let zoomed = active && maximized(app).is_some();
-        label = label.push(text(if zoomed { format!("1/{n}") } else { format!("{n}") }).size(10).color(if zoomed { theme::ACCENT } else { theme::DIM }));
+        label = label.push(text(if zoomed { format!("1/{n}") } else { format!("{n}") }).size(10).color(if zoomed { theme::acento() } else { theme::apagado() }));
     }
     if active {
         // Cerrar el panel enfocado de la pestaña (con confirmación en la barra de estado si sigue vivo).
-        label = label.push(theme::btn(text("×").size(13).color(theme::DIM)).padding([0, 4]).on_press(Message::AskClose));
+        label = label.push(theme::btn(text("×").size(13).color(theme::apagado())).padding([0, 4]).on_press(Message::AskClose));
     }
     // Icono de terminal (>_) delante del título: el proceso y el cwd se leen de un vistazo.
-    let label = row![text(">_").size(theme::SMALL_SIZE).color(theme::DIM), label].spacing(6).align_y(Alignment::Center);
+    let label = row![text(">_").size(theme::SMALL_SIZE).color(theme::apagado()), label].spacing(6).align_y(Alignment::Center);
     let b = theme::btn(container(label).padding([0, 14]).center_y(Length::Fixed(TABS_H - 14.0)))
         .padding(0)
         .on_press(Message::SelectTabIn(key.to_string(), i))
@@ -517,7 +517,7 @@ fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, activ
 
 /// «+ Proyecto», siempre visible en la barra. Escribir el nombre ocurre en un diálogo centrado (`campo_dialogo`).
 fn proyecto_control(_app: &App) -> Element<'_, Message> {
-    let boton = theme::btn(text("+ Proyecto").size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT))
+    let boton = theme::btn(text("+ Proyecto").size(theme::SMALL_SIZE + 1.0).color(theme::texto_suave()))
         .padding([4, 10])
         .on_press(Message::AbrirNuevoProyecto);
     tooltip(boton, container(text("Nuevo proyecto  ⌘⇧N").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Bottom).into()
@@ -526,20 +526,20 @@ fn proyecto_control(_app: &App) -> Element<'_, Message> {
 /// Diálogo sencillo para escribir un texto: título, campo y «Enter crea · Esc cancela». El cursor es una barra dibujada
 /// (no un carácter de fuente), así no se rompe con ninguna tipografía.
 pub fn campo_dialogo<'a>(titulo: &str, etiqueta: &str, texto: &str, accion: &str) -> Element<'a, Message> {
-    let cursor = container(Space::new(Length::Fixed(2.0), Length::Fixed(16.0))).style(theme::surface(theme::ACCENT));
-    let campo = container(row![text(texto.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::TEXT), cursor].spacing(1).align_y(Alignment::Center))
+    let cursor = container(Space::new(Length::Fixed(2.0), Length::Fixed(16.0))).style(theme::surface(theme::acento()));
+    let campo = container(row![text(texto.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::texto()), cursor].spacing(1).align_y(Alignment::Center))
         .padding([8, 10])
         .width(Length::Fill)
         .style(|_| container::Style {
-            background: Some(iced::Background::Color(theme::BG)),
-            border: iced::Border { color: theme::BORDER, width: 1.0, radius: theme::RADIUS.into() },
+            background: Some(iced::Background::Color(theme::fondo())),
+            border: iced::Border { color: theme::borde(), width: 1.0, radius: theme::RADIUS.into() },
             ..Default::default()
         });
     let panel = column![
-        text(titulo.to_string()).size(theme::TITLE_SIZE).color(theme::TEXT),
-        text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(MUTED),
+        text(titulo.to_string()).size(theme::TITLE_SIZE).color(theme::texto()),
+        text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()),
         campo,
-        text(format!("{accion} · Esc cancela")).size(theme::SMALL_SIZE).color(MUTED),
+        text(format!("{accion} · Esc cancela")).size(theme::SMALL_SIZE).color(theme::apagado()),
     ]
     .spacing(10)
     .padding(18);
@@ -552,8 +552,8 @@ pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> El
     let mut lista = column![].spacing(2);
     for (i, (etiqueta, _)) in items_menu(app, Menu::Contexto(id)).into_iter().enumerate() {
         let marcado = i == sel;
-        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::TEXT } else { theme::TEXT_SOFT });
-        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::ACCENT), texto].spacing(8);
+        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::texto() } else { theme::texto_suave() });
+        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::acento()), texto].spacing(8);
         lista = lista.push(mouse_area(container(fila).padding([5, 8])).on_press(Message::MenuElegir(i)));
     }
     let caja = container(lista).padding(6).width(Length::Fixed(260.0)).style(theme::overlay);
@@ -651,13 +651,13 @@ fn encajar(items: Vec<Item<'_>>, ancho: f32) -> Element<'_, Message> {
     let (inicio, fin) = ventana_visible(&anchos, activa, ancho).unwrap_or((0, items.len()));
     let mut fila = row![].spacing(SEP_PESTANA as u16).align_y(Alignment::Center);
     if inicio > 0 {
-        fila = fila.push(text(format!("‹ {inicio}")).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+        fila = fila.push(text(format!("‹ {inicio}")).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
     }
     for it in items.into_iter().enumerate().filter(|(i, _)| (inicio..fin).contains(i)).map(|(_, it)| it) {
         fila = fila.push(it.el);
     }
     if fin < anchos.len() {
-        fila = fila.push(text(format!("{} ›", anchos.len() - fin)).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+        fila = fila.push(text(format!("{} ›", anchos.len() - fin)).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
     }
     container(fila).width(Length::Fill).clip(true).into()
 }
@@ -679,13 +679,13 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     let focus_proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
     let agente = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
     let migas = row![
-        text("galgo.").size(theme::BODY_SIZE).color(TEXT),
-        text("│").size(theme::BODY_SIZE).color(theme::DIM),
-        text(format!("{focus_proyecto} / {agente}")).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None),
+        text("galgo.").size(theme::BODY_SIZE).color(theme::texto()),
+        text("│").size(theme::BODY_SIZE).color(theme::apagado()),
+        text(format!("{focus_proyecto} / {agente}")).size(theme::SMALL_SIZE).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    let buscar = theme::btn(row![text("Buscar").size(theme::SMALL_SIZE).color(TEXT), theme::keycap("⌘K")].spacing(8).align_y(Alignment::Center))
+    let buscar = theme::btn(row![text("Buscar").size(theme::SMALL_SIZE).color(theme::texto()), theme::keycap("⌘K")].spacing(8).align_y(Alignment::Center))
         .padding([4, 10])
         .on_press(Message::OpenPalette);
     let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), migas, mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow)]
@@ -706,10 +706,10 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
         .push_maybe(crate::retomar_ui::aviso(app))
         .push(proyecto_control(app))
         // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
-        .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })
+        .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(theme::apagado()).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })
         .push(buscar)
         .push(Space::with_width(8));
-    column![container(bar).width(Length::Fill).style(theme::surface(SIDEBAR)), theme::rule(false)].into()
+    column![container(bar).width(Length::Fill).style(theme::surface(theme::lateral())), theme::rule(false)].into()
 }
 
 /// El área de paneles: la pestaña visible del workspace enfocado, con sus splits. Sobre un divisor (o arrastrándolo)
@@ -738,18 +738,18 @@ pub fn layout_view(app: &App) -> Element<'_, Message> {
 /// Un panel sin pantalla todavía: fondo del terminal, sin texto de espera. Pasa en una vuelta de milisegundos
 /// (la del primer snapshot), y un texto ahí solo parpadea.
 pub fn vacio_terminal<'a>() -> Element<'a, Message> {
-    container(Space::new(Length::Fill, Length::Fill)).style(theme::surface(theme::TERM_BG)).into()
+    container(Space::new(Length::Fill, Length::Fill)).style(theme::surface(theme::superficie())).into()
 }
 
 fn placeholder<'a>(msg: &'a str) -> Element<'a, Message> {
-    container(text(msg).size(theme::BODY_SIZE).color(theme::DIM)).center(Length::Fill).into()
+    container(text(msg).size(theme::BODY_SIZE).color(theme::apagado())).center(Length::Fill).into()
 }
 
 /// Divisor de 1 px; con el puntero encima o arrastrándolo, del color de acento.
 fn divider<'a>(app: &App, path: &layout::Path, vertical: bool) -> Element<'a, Message> {
     let hot = app.drag_divider.as_ref().is_some_and(|d| &d.path == path) || app.hover_divider.as_ref().is_some_and(|(p, _)| p == path);
     let (w, h) = if vertical { (Length::Fixed(1.0), Length::Fill) } else { (Length::Fill, Length::Fixed(1.0)) };
-    container(Space::new(w, h)).style(theme::surface(if hot { theme::ACCENT } else { theme::BORDER })).into()
+    container(Space::new(w, h)).style(theme::surface(if hot { theme::acento() } else { theme::borde() })).into()
 }
 
 /// Un nodo del layout: una hoja es un panel; un split reparte su área según su fracción, con un divisor de 1 px.
@@ -807,7 +807,7 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
             // Con `lazy`, el árbol de la pantalla solo se reconstruye cuando cambia lo que se muestra (y en cada fase del cursor).
             Some(snap) => {
                 let buscando = app.buscar.as_ref().map(|b| (b.pane, b.consulta.clone(), b.actual, b.resultados.len()));
-                let key = (app.selected, app.snap_gen, app.snap_offset, app.sel, app.sel_snap.as_ref().map(|s| s.gen), app.focused, zoom(), blink_on(), buscando);
+                let key = (theme::generacion(), app.selected, app.snap_gen, app.snap_offset, app.sel, app.sel_snap.as_ref().map(|s| s.gen), app.focused, zoom(), blink_on(), buscando);
                 let sel = app.sel;
                 let resaltes = resaltes_de(app, snap);
                 lazy(key, move |_| screen_view(id, snap, sel, style, &resaltes)).into()
@@ -834,8 +834,8 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
     let cabecera = split || maximized(app).is_some();
     let texto = pane.map(|p| cabecera_de(p, app.roles.get(&p.name).map(String::as_str))).unwrap_or_default();
     let titulo = row![
-        text(">_").size(theme::SMALL_SIZE).color(theme::DIM),
-        text(texto).size(theme::SMALL_SIZE + 1.0).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None),
+        text(">_").size(theme::SMALL_SIZE).color(theme::apagado()),
+        text(texto).size(theme::SMALL_SIZE + 1.0).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -845,7 +845,7 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
             .push(icon_button(split_icon(true), "Dividir a la derecha  ⌘D", Message::SplitFocused(true)))
             .push(icon_button(split_icon(false), "Dividir hacia abajo  ⌘⇧D", Message::SplitFocused(false)))
             .push(icon_button(maximize_icon(), "Maximizar el panel  ⌘⇧Enter", Message::ToggleMaximize))
-            .push(icon_button(text("×").size(15).color(theme::DIM).into(), "Cerrar el panel", Message::AskClose));
+            .push(icon_button(text("×").size(15).color(theme::apagado()).into(), "Cerrar el panel", Message::AskClose));
     }
     let contenido = container(inner).width(Length::Fill).height(Length::Fill);
     // Panel redondeado con borde sutil y padding generoso: el texto no pega con el marco.
@@ -858,20 +858,20 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
         container(contenido).width(Length::Fill).height(Length::Fill).padding(PANEL_PAD).clip(true)
     };
     let panel = container(body).width(Length::Fill).height(Length::Fill).clip(true).style(move |_| container::Style {
-        background: Some(theme::TERM_BG.into()),
+        background: Some(theme::superficie().into()),
         border: Border {
-            color: if split && focused { Color { a: 0.55, ..theme::ACCENT } } else { theme::BORDER },
+            color: if split && focused { Color { a: 0.55, ..theme::acento() } } else { theme::borde() },
             width: 1.0,
             radius: theme::RADIUS_PANEL.into(),
         },
         ..Default::default()
     });
     let framed = container(panel).padding(PANEL_GUTTER).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
-        background: Some(theme::BG.into()),
+        background: Some(theme::fondo().into()),
         ..Default::default()
     });
     if split && !focused {
-        let veil = container(Space::new(Length::Fill, Length::Fill)).style(theme::surface(Color { a: 0.28, ..theme::TERM_BG }));
+        let veil = container(Space::new(Length::Fill, Length::Fill)).style(theme::surface(Color { a: 0.28, ..theme::superficie() }));
         stack![framed, veil].into()
     } else {
         framed.into()
@@ -883,13 +883,13 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
 // ---------------------------------------------------------------------------------------------------------------
 
 fn sep<'a>() -> Element<'a, Message> {
-    text("·").size(theme::SMALL_SIZE).color(theme::DIM).into()
+    text("·").size(theme::SMALL_SIZE).color(theme::apagado()).into()
 }
 
 /// Cuerpo de un panel terminado: una o dos líneas con el estilo de la terminal (texto plano, sin tarjetas).
 pub fn fantasma_view(p: &PaneInfo) -> Element<'_, Message> {
     let (titulo, detalle) = texto_fantasma(p);
-    container(column![text(titulo).size(theme::BODY_SIZE).color(TEXT), text(detalle).size(theme::BODY_SIZE).color(theme::TEXT_SOFT)].spacing(6))
+    container(column![text(titulo).size(theme::BODY_SIZE).color(theme::texto()), text(detalle).size(theme::BODY_SIZE).color(theme::texto_suave())].spacing(6))
         .padding([14, 16])
         .width(Length::Fill)
         .height(Length::Fill)
@@ -911,11 +911,11 @@ pub fn close_confirm_panel(app: &App) -> Element<'_, Message> {
     };
     column![
         text(titulo).size(15.0),
-        text(detalle).size(theme::SMALL_SIZE).color(MUTED),
+        text(detalle).size(theme::SMALL_SIZE).color(theme::apagado()),
         row![
             Space::with_width(Length::Fill),
-            theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(MUTED)).padding([4, 12]).on_press(Message::CancelClose),
-            theme::btn(text(boton).size(theme::SMALL_SIZE).color(theme::FAILED)).padding([4, 12]).on_press(Message::ConfirmClose),
+            theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(theme::apagado())).padding([4, 12]).on_press(Message::CancelClose),
+            theme::btn(text(boton).size(theme::SMALL_SIZE).color(theme::fallido())).padding([4, 12]).on_press(Message::ConfirmClose),
         ]
         .spacing(8),
     ]
@@ -934,11 +934,11 @@ pub fn cerrar_proyecto_panel<'a>(app: &'a App, key: &str) -> Element<'a, Message
     };
     column![
         text(format!("¿Cerrar el proyecto «{nombre}»?")).size(15.0),
-        text(detalle).size(theme::SMALL_SIZE).color(MUTED),
+        text(detalle).size(theme::SMALL_SIZE).color(theme::apagado()),
         row![
             Space::with_width(Length::Fill),
-            theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(MUTED)).padding([4, 12]).on_press(Message::CancelCloseWorkspace),
-            theme::btn(text("Cerrar  ⏎").size(theme::SMALL_SIZE).color(theme::FAILED)).padding([4, 12]).on_press(Message::ConfirmCloseWorkspace),
+            theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(theme::apagado())).padding([4, 12]).on_press(Message::CancelCloseWorkspace),
+            theme::btn(text("Cerrar  ⏎").size(theme::SMALL_SIZE).color(theme::fallido())).padding([4, 12]).on_press(Message::ConfirmCloseWorkspace),
         ]
         .spacing(8),
     ]
@@ -955,43 +955,43 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
     if let Some(p) = pane {
         left = left
             .push(dot(theme::status_color(p.status), 6.0))
-            .push(text(&p.name).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT))
+            .push(text(&p.name).size(theme::SMALL_SIZE).color(theme::texto_suave()))
             .push(text(p.status.as_str()).size(theme::SMALL_SIZE).color(theme::status_color(p.status)));
         if let Some(cwd) = &p.cwd {
-            left = left.push(sep()).push(text(tilde(cwd)).size(theme::SMALL_SIZE).color(theme::DIM).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None));
+            left = left.push(sep()).push(text(tilde(cwd)).size(theme::SMALL_SIZE).color(theme::apagado()).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None));
         }
         if let Some(s) = shown(app) {
-            left = left.push(sep()).push(text(format!("{}×{}", s.cols, s.rows)).size(theme::SMALL_SIZE).color(theme::DIM));
+            left = left.push(sep()).push(text(format!("{}×{}", s.cols, s.rows)).size(theme::SMALL_SIZE).color(theme::apagado()));
         }
     }
     let mut right = row![].spacing(8).align_y(Alignment::Center);
     {
         if let Some(e) = &app.error {
-            right = right.push(text(format!("⚠ {e}")).size(theme::SMALL_SIZE).color(theme::FAILED).wrapping(iced::widget::text::Wrapping::None));
+            right = right.push(text(format!("⚠ {e}")).size(theme::SMALL_SIZE).color(theme::fallido()).wrapping(iced::widget::text::Wrapping::None));
         }
         if let Some(n) = shown(app).map(|s| s.scrollback).filter(|&n| n > 0) {
-            right = right.push(text(format!("↑ {n} líneas")).size(theme::SMALL_SIZE).color(theme::BLOCKED));
+            right = right.push(text(format!("↑ {n} líneas")).size(theme::SMALL_SIZE).color(theme::bloqueado()));
         }
         if app.sel_snap.is_some() {
-            right = right.push(text("vista congelada · esc").size(theme::SMALL_SIZE).color(MUTED));
+            right = right.push(text("vista congelada · esc").size(theme::SMALL_SIZE).color(theme::apagado()));
         }
         if let Some(u) = pane.and_then(|p| p.usage.as_ref()) {
-            right = right.push(text(usage::detail_line(u)).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+            right = right.push(text(usage::detail_line(u)).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
         }
     }
-    right = right.push(text(clock_hm()).size(theme::SMALL_SIZE + 1.0).color(theme::DIM));
+    right = right.push(text(clock_hm()).size(theme::SMALL_SIZE + 1.0).color(theme::apagado()));
     // Chips: cada grupo es una píldora sobre la tarjeta del terminal.
     let bar = row![chip(left.into()), Space::with_width(Length::Fill), chip(right.into())]
         .spacing(12)
         .align_y(Alignment::Center)
         .padding([0, 12])
         .height(STATUS_H - 1.0);
-    column![container(bar).width(Length::Fill).style(theme::surface(theme::CARD))].into()
+    column![container(bar).width(Length::Fill).style(theme::surface(theme::superficie()))].into()
 }
 
 /// Una píldora de chip: el grupo de la barra de estado sobre el fondo de la tarjeta.
 fn chip<'a>(c: Element<'a, Message>) -> Element<'a, Message> {
-    container(c).padding([3, 10]).style(theme::card(SIDEBAR)).into()
+    container(c).padding([3, 10]).style(theme::card(theme::lateral())).into()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1000,7 +1000,7 @@ fn chip<'a>(c: Element<'a, Message>) -> Element<'a, Message> {
 
 /// Fila de acción de la bienvenida: texto a la izquierda y su atajo a la derecha.
 fn action_row<'a>(label: &'a str, keys: Option<&'a str>, message: Message, primary: bool) -> Element<'a, Message> {
-    let mut r = row![text(label).size(theme::BODY_SIZE).color(if primary { TEXT } else { theme::TEXT_SOFT })].align_y(Alignment::Center);
+    let mut r = row![text(label).size(theme::BODY_SIZE).color(if primary { theme::texto() } else { theme::texto_suave() })].align_y(Alignment::Center);
     r = r.push(Space::with_width(Length::Fill));
     if let Some(k) = keys {
         r = r.push(theme::keycap(k));
@@ -1015,15 +1015,15 @@ pub fn welcome_view(app: &App) -> Element<'_, Message> {
         None => ("No hay terminales abiertas.", "Nueva terminal"),
     };
     let col = column![
-        text("galgo").size(30).font(Font { weight: font::Weight::Bold, ..terminal_font() }).color(TEXT),
-        text(mensaje).size(theme::BODY_SIZE).color(MUTED),
+        text("galgo").size(30).font(Font { weight: font::Weight::Bold, ..terminal_font() }).color(theme::texto()),
+        text(mensaje).size(theme::BODY_SIZE).color(theme::apagado()),
         Space::with_height(14),
         action_row(accion, None, Message::RetryStart, true),
         action_row("Paleta de comandos", Some("Cmd+K"), Message::OpenPalette, false),
     ]
     .spacing(2)
     .max_width(460);
-    container(col).center(Length::Fill).style(theme::surface(theme::TERM_BG)).into()
+    container(col).center(Length::Fill).style(theme::surface(theme::superficie())).into()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1045,7 +1045,7 @@ pub fn floating<'a>(base: Element<'a, Message>, panel: Element<'a, Message>, wid
 fn hints<'a>(items: &[(&'a str, &'a str)]) -> Element<'a, Message> {
     let mut r = row![].spacing(14).align_y(Alignment::Center);
     for (k, label) in items {
-        r = r.push(row![theme::keycap(k), text(*label).size(theme::SMALL_SIZE).color(theme::DIM)].spacing(6).align_y(Alignment::Center));
+        r = r.push(row![theme::keycap(k), text(*label).size(theme::SMALL_SIZE).color(theme::apagado())].spacing(6).align_y(Alignment::Center));
     }
     container(r).padding([8, 14]).into()
 }
@@ -1063,11 +1063,11 @@ pub fn palette_panel(app: &App) -> Element<'_, Message> {
         let right: Element<'_, Message> = if item.detail.starts_with("Cmd") {
             theme::keycap(&item.detail)
         } else {
-            text(item.detail.clone()).size(theme::SMALL_SIZE).color(theme::DIM).into()
+            text(item.detail.clone()).size(theme::SMALL_SIZE).color(theme::apagado()).into()
         };
         let line = row![
-            text(kind).size(theme::SMALL_SIZE).color(if cursor { theme::ACCENT } else { theme::DIM }).width(76),
-            text(name).size(theme::BODY_SIZE).color(if cursor { TEXT } else { theme::TEXT_SOFT }),
+            text(kind).size(theme::SMALL_SIZE).color(if cursor { theme::acento() } else { theme::apagado() }).width(76),
+            text(name).size(theme::BODY_SIZE).color(if cursor { theme::texto() } else { theme::texto_suave() }),
             Space::with_width(Length::Fill),
             right,
         ]
@@ -1076,7 +1076,7 @@ pub fn palette_panel(app: &App) -> Element<'_, Message> {
         list = list.push(theme::btn(line).width(Length::Fill).padding([7, 12]).on_press(Message::PaletteRun(i)).style(theme::row(cursor)));
     }
     if results.is_empty() {
-        list = list.push(container(text("Sin resultados.").size(theme::SMALL_SIZE).color(theme::DIM)).padding([10, 12]));
+        list = list.push(container(text("Sin resultados.").size(theme::SMALL_SIZE).color(theme::apagado())).padding([10, 12]));
     }
     column![
         text_input("Buscar proyecto, panel o acción…", query)
@@ -1113,8 +1113,8 @@ pub fn launcher_panel(app: &App) -> Element<'_, Message> {
         };
         let line = row![
             theme::keycap(&(i + 1).to_string()),
-            text(agent.label()).size(theme::BODY_SIZE).color(TEXT),
-            text(desc).size(theme::SMALL_SIZE).color(theme::DIM),
+            text(agent.label()).size(theme::BODY_SIZE).color(theme::texto()),
+            text(desc).size(theme::SMALL_SIZE).color(theme::apagado()),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -1136,7 +1136,7 @@ pub fn launcher_panel(app: &App) -> Element<'_, Message> {
         list = list.push(fila);
     }
     column![
-        container(column![text("Lanzar agente").size(theme::TITLE_SIZE).color(TEXT), text(target).size(theme::SMALL_SIZE).color(theme::DIM)].spacing(4)).padding([14, 16]),
+        container(column![text("Lanzar agente").size(theme::TITLE_SIZE).color(theme::texto()), text(target).size(theme::SMALL_SIZE).color(theme::apagado())].spacing(4)).padding([14, 16]),
         theme::rule(false),
         container(list).padding(6),
         theme::rule(false),
@@ -1152,8 +1152,8 @@ pub fn launcher_panel(app: &App) -> Element<'_, Message> {
 /// Una fila «etiqueta: valor» de la sección de ajustes.
 fn kv<'a>(label: String, value: String) -> Element<'a, Message> {
     row![
-        container(text(label).size(theme::SMALL_SIZE + 1.0).color(theme::DIM)).width(Length::Fixed(150.0)),
-        text(value).size(theme::SMALL_SIZE + 1.0).color(TEXT),
+        container(text(label).size(theme::SMALL_SIZE + 1.0).color(theme::apagado())).width(Length::Fixed(150.0)),
+        text(value).size(theme::SMALL_SIZE + 1.0).color(theme::texto()),
     ]
     .spacing(8)
     .into()
@@ -1161,7 +1161,7 @@ fn kv<'a>(label: String, value: String) -> Element<'a, Message> {
 
 /// Contenido de una sección de ajustes.
 fn settings_content(app: &App, section: settings::Section) -> Element<'_, Message> {
-    let mut col = column![text(section.label()).size(theme::BODY_SIZE + 1.0).color(TEXT)].spacing(8.0);
+    let mut col = column![text(section.label()).size(theme::BODY_SIZE + 1.0).color(theme::texto())].spacing(8.0);
     match section {
         settings::Section::General => {
             let estado = match &app.error {
@@ -1175,11 +1175,11 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
         }
         settings::Section::Interface => {
             // Temas incluidos y del usuario (temas.rs): el elegido se marca y se guarda en ajustes.toml.
-            col = col.push(text("Tema").size(theme::SMALL_SIZE + 1.0).color(theme::DIM));
+            col = col.push(text("Tema").size(theme::SMALL_SIZE + 1.0).color(theme::apagado()));
             for tema in crate::temas::incluidos() {
                 let elegido = tema.id == app.ajustes.tema.nombre;
                 col = col.push(
-                    theme::btn(text(format!("{}{}", if elegido { "● " } else { "   " }, tema.nombre)).size(theme::BODY_SIZE).color(if elegido { TEXT } else { theme::TEXT_SOFT }))
+                    theme::btn(text(format!("{}{}", if elegido { "● " } else { "   " }, tema.nombre)).size(theme::BODY_SIZE).color(if elegido { theme::texto() } else { theme::texto_suave() }))
                         .padding([4, 10])
                         .width(Length::Fill)
                         .style(theme::row(elegido))
@@ -1202,7 +1202,7 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
                     theme::btn_secondary(text(familia.to_string()).size(theme::SMALL_SIZE)).padding([4, 10]).on_press(Message::SetTerminalFont(Some(familia.to_string()))),
                 );
             }
-            col = col.push(text("Fuente que se usa en los paneles:").size(theme::SMALL_SIZE).color(MUTED)).push(opciones);
+            col = col.push(text("Fuente que se usa en los paneles:").size(theme::SMALL_SIZE).color(theme::apagado())).push(opciones);
             // Copia desde programas (OSC 52): un programa puede copiar al portapapeles con una secuencia especial.
             col = col
                 .push(kv("Copiar desde programas".into(), "un programa puede copiar al portapapeles (OSC 52), con aviso".into()))
@@ -1215,8 +1215,8 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
         settings::Section::Shortcuts => {
             for (keys, what) in settings::SHORTCUTS {
                 col = col.push(row![
-                    container(text(keys).size(theme::SMALL_SIZE + 1.0).color(theme::DIM)).width(Length::Fixed(190.0)),
-                    text(what).size(theme::SMALL_SIZE + 1.0).color(TEXT),
+                    container(text(keys).size(theme::SMALL_SIZE + 1.0).color(theme::apagado())).width(Length::Fixed(190.0)),
+                    text(what).size(theme::SMALL_SIZE + 1.0).color(theme::texto()),
                 ]
                 .spacing(8));
             }
@@ -1226,8 +1226,8 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
                 Ok(bin) => format!("Los hooks apuntarán a: {bin}"),
                 Err(e) => format!("No se pueden instalar hooks: {e}"),
             };
-            col = col.push(text(destino).size(theme::SMALL_SIZE).color(MUTED));
-            col = col.push(text("Instalar muestra el plan (sin escribir nada). Solo «Aplicar» escribe la configuración del agente.").size(theme::SMALL_SIZE).color(MUTED));
+            col = col.push(text(destino).size(theme::SMALL_SIZE).color(theme::apagado()));
+            col = col.push(text("Instalar muestra el plan (sin escribir nada). Solo «Aplicar» escribe la configuración del agente.").size(theme::SMALL_SIZE).color(theme::apagado()));
             for agent in settings::AGENTS {
                 let busy = app.hooks_busy.contains(agent);
                 let salida = app.hooks_output.get(agent).cloned().unwrap_or_else(|| "consultando…".into());
@@ -1236,9 +1236,9 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
                     enabled_btn("Instalar…", !busy, Message::HooksPlan(agent.into())),
                 ]
                 .spacing(8.0);
-                let mut bloque = column![text(agent).size(theme::BODY_SIZE).color(TEXT), text(salida).size(theme::SMALL_SIZE).color(MUTED)].spacing(4);
+                let mut bloque = column![text(agent).size(theme::BODY_SIZE).color(theme::texto()), text(salida).size(theme::SMALL_SIZE).color(theme::apagado())].spacing(4);
                 if let Some(plan) = app.hooks_plan.get(agent) {
-                    bloque = bloque.push(text(plan.clone()).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT));
+                    bloque = bloque.push(text(plan.clone()).size(theme::SMALL_SIZE).color(theme::texto_suave()));
                     acciones = acciones
                         .push(enabled_btn("Aplicar", !busy, Message::HooksApply(agent.into())))
                         .push(enabled_btn("Cancelar", true, Message::HooksCancel(agent.into())));
@@ -1247,20 +1247,20 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
             }
         }
         settings::Section::Notifications => {
-            col = col.push(text("Aviso de macOS cuando un agente se bloquea o termina y la ventana no tiene el foco.").size(theme::SMALL_SIZE).color(MUTED));
+            col = col.push(text("Aviso de macOS cuando un agente se bloquea o termina y la ventana no tiene el foco.").size(theme::SMALL_SIZE).color(theme::apagado()));
         }
         settings::Section::Usage => {
             let now = now_secs();
             if app.limits.is_empty() {
-                col = col.push(text("Sin cuotas observadas. Claude las informa con su statusline.").size(theme::SMALL_SIZE).color(MUTED));
+                col = col.push(text("Sin cuotas observadas. Claude las informa con su statusline.").size(theme::SMALL_SIZE).color(theme::apagado()));
             }
             for l in &app.limits {
-                col = col.push(text(l.agent.clone()).size(theme::BODY_SIZE).color(TEXT));
+                col = col.push(text(l.agent.clone()).size(theme::BODY_SIZE).color(theme::texto()));
                 for r in usage::limit_rows(l, now) {
                     col = col.push(kv(r.label.to_string(), format!("{:.0} % · {}", r.pct, r.detail)));
                 }
             }
-            col = col.push(text("Coste por proveedor (equivalente de lista)").size(theme::SMALL_SIZE).color(MUTED));
+            col = col.push(text("Coste por proveedor (equivalente de lista)").size(theme::SMALL_SIZE).color(theme::apagado()));
             for proveedor in ["claude", "codex", "pi", "opencode", "shell"] {
                 let grupo: Vec<&PaneInfo> = app.panes.iter().filter(|p| sidebar::provider(p) == proveedor).collect();
                 if grupo.is_empty() {
@@ -1293,7 +1293,7 @@ pub fn settings_panel(app: &App) -> Element<'_, Message> {
     for s in settings::Section::ALL {
         let on = s == current;
         nav = nav.push(
-            theme::btn(container(text(s.label()).size(theme::BODY_SIZE).color(if on { TEXT } else { MUTED })).padding([6, 10]))
+            theme::btn(container(text(s.label()).size(theme::BODY_SIZE).color(if on { theme::texto() } else { theme::apagado() })).padding([6, 10]))
                 .width(Length::Fill)
                 .padding(0)
                 .on_press(Message::SettingsSection(s))
@@ -1301,9 +1301,9 @@ pub fn settings_panel(app: &App) -> Element<'_, Message> {
         );
     }
     let header = row![
-        text("Ajustes").size(theme::TITLE_SIZE).color(TEXT),
+        text("Ajustes").size(theme::TITLE_SIZE).color(theme::texto()),
         Space::with_width(Length::Fill),
-        theme::btn(text("×").size(16).color(MUTED)).padding([0, 6]).on_press(Message::CloseSettings),
+        theme::btn(text("×").size(16).color(theme::apagado())).padding([0, 6]).on_press(Message::CloseSettings),
     ]
     .align_y(Alignment::Center);
     let body = row![
@@ -1315,7 +1315,7 @@ pub fn settings_panel(app: &App) -> Element<'_, Message> {
     container(column![header, theme::rule(false), body].spacing(10).padding(14))
         .width(Length::Fixed(820.0))
         .height(Length::Fixed(540.0))
-        .style(theme::surface(SIDEBAR))
+        .style(theme::surface(theme::lateral()))
         .into()
 }
 
@@ -1324,7 +1324,7 @@ pub fn agent_form_panel(app: &App) -> Element<'_, Message> {
     let Some(f) = app.agent_form.as_ref() else { return column![].into() };
     let target = focus_key(app).filter(|k| !k.is_empty()).unwrap_or_else(|| "sin proyecto".into());
     let chip = |label: &'static str, selected: bool, msg: Message| {
-        theme::btn(text(label).size(theme::SMALL_SIZE + 1.0).color(if selected { TEXT } else { theme::TEXT_SOFT }))
+        theme::btn(text(label).size(theme::SMALL_SIZE + 1.0).color(if selected { theme::texto() } else { theme::texto_suave() }))
             .padding([5, 10])
             .on_press(msg)
             .style(theme::tab(selected))
@@ -1335,7 +1335,7 @@ pub fn agent_form_panel(app: &App) -> Element<'_, Message> {
     .spacing(6);
     let modelos = f.agent.models();
     let modelo: Element<'_, Message> = if modelos.is_empty() {
-        text("predeterminado del agente").size(theme::SMALL_SIZE).color(theme::DIM).into()
+        text("predeterminado del agente").size(theme::SMALL_SIZE).color(theme::apagado()).into()
     } else {
         let options: Vec<String> = std::iter::once(launch::DEFAULT_MODEL.to_string()).chain(modelos.iter().map(|m| m.to_string())).collect();
         pick_list(options, Some(f.model.clone()), Message::AgentFormModel)
@@ -1351,29 +1351,29 @@ pub fn agent_form_panel(app: &App) -> Element<'_, Message> {
         .size(theme::BODY_SIZE)
         .style(theme::field);
     let mut cuerpo = column![
-        text("Proveedor").size(theme::SMALL_SIZE).color(theme::DIM),
+        text("Proveedor").size(theme::SMALL_SIZE).color(theme::apagado()),
         proveedores,
-        row![text("Modelo").size(theme::SMALL_SIZE).color(theme::DIM), Space::with_width(Length::Fill), modelo].align_y(Alignment::Center),
-        text("Rol").size(theme::SMALL_SIZE).color(theme::DIM),
+        row![text("Modelo").size(theme::SMALL_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), modelo].align_y(Alignment::Center),
+        text("Rol").size(theme::SMALL_SIZE).color(theme::apagado()),
         roles,
-        text("Dónde trabaja").size(theme::SMALL_SIZE).color(theme::DIM),
+        text("Dónde trabaja").size(theme::SMALL_SIZE).color(theme::apagado()),
         aislamiento,
-        text("Nombre").size(theme::SMALL_SIZE).color(theme::DIM),
+        text("Nombre").size(theme::SMALL_SIZE).color(theme::apagado()),
         nombre,
     ]
     .spacing(8);
     if let Some(e) = &f.error {
-        cuerpo = cuerpo.push(text(e.clone()).size(theme::SMALL_SIZE).color(theme::FAILED));
+        cuerpo = cuerpo.push(text(e.clone()).size(theme::SMALL_SIZE).color(theme::fallido()));
     }
     let pie = row![
         Space::with_width(Length::Fill),
         theme::btn_secondary(text("Cancelar").size(theme::SMALL_SIZE + 1.0)).padding([5, 12]).on_press(Message::CloseAgentForm),
-        theme::btn_primary(text("Agregar").size(theme::SMALL_SIZE + 1.0).color(TEXT)).padding([5, 14]).on_press(Message::AgentFormSubmit),
+        theme::btn_primary(text("Agregar").size(theme::SMALL_SIZE + 1.0).color(theme::texto())).padding([5, 14]).on_press(Message::AgentFormSubmit),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     column![
-        container(column![text("Agregar agente").size(theme::TITLE_SIZE).color(TEXT), text(target).size(theme::SMALL_SIZE).color(theme::DIM)].spacing(4)).padding([14, 16]),
+        container(column![text("Agregar agente").size(theme::TITLE_SIZE).color(theme::texto()), text(target).size(theme::SMALL_SIZE).color(theme::apagado())].spacing(4)).padding([14, 16]),
         theme::rule(false),
         container(cuerpo).padding([12, 16]),
         theme::rule(false),
@@ -1391,22 +1391,22 @@ pub fn team_confirm_panel(app: &App) -> Element<'_, Message> {
         lista = lista.push(
             column![
                 row![
-                    text(a.name.clone()).size(theme::BODY_SIZE).color(TEXT),
-                    text(format!("{} · {}", a.provider.label(), modelo)).size(theme::SMALL_SIZE).color(theme::DIM),
+                    text(a.name.clone()).size(theme::BODY_SIZE).color(theme::texto()),
+                    text(format!("{} · {}", a.provider.label(), modelo)).size(theme::SMALL_SIZE).color(theme::apagado()),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                text(format!("{} · {}", a.role.label(), a.isolation.label())).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
+                text(format!("{} · {}", a.role.label(), a.isolation.label())).size(theme::SMALL_SIZE).color(theme::texto_suave()),
                 // El prompt inicial entero, con su tamaño: es texto que se entregará al agente, y se revisa antes de confirmar.
                 match a.prompt.as_deref() {
                     Some(p) => {
                         let (chars, lineas) = team::prompt_stats(p);
                         Element::from(column![
-                            text(format!("prompt · {chars} caracteres · {lineas} líneas")).size(theme::SMALL_SIZE).color(theme::DIM),
-                            container(scrollable(text(p.to_string()).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT).width(Length::Fill)).height(Length::Shrink))
+                            text(format!("prompt · {chars} caracteres · {lineas} líneas")).size(theme::SMALL_SIZE).color(theme::apagado()),
+                            container(scrollable(text(p.to_string()).size(theme::SMALL_SIZE).color(theme::texto_suave()).width(Length::Fill)).height(Length::Shrink))
                                 .max_height(160.0)
                                 .padding([6, 8])
-                                .style(theme::surface(theme::TERM_BG)),
+                                .style(theme::surface(theme::superficie())),
                         ]
                         .spacing(4))
                     }
@@ -1419,8 +1419,8 @@ pub fn team_confirm_panel(app: &App) -> Element<'_, Message> {
     column![
         container(
             column![
-                text(format!("Equipo «{}»", p.team.name)).size(theme::TITLE_SIZE).color(TEXT),
-                text(p.root.clone()).size(theme::SMALL_SIZE).color(theme::DIM),
+                text(format!("Equipo «{}»", p.team.name)).size(theme::TITLE_SIZE).color(theme::texto()),
+                text(p.root.clone()).size(theme::SMALL_SIZE).color(theme::apagado()),
             ]
             .spacing(4),
         )
@@ -1429,7 +1429,7 @@ pub fn team_confirm_panel(app: &App) -> Element<'_, Message> {
         container(column![
             text("Estos agentes se lanzan con tu usuario y pueden modificar archivos del repo. Revísalos antes de confirmar.")
                 .size(theme::SMALL_SIZE)
-                .color(theme::BLOCKED),
+                .color(theme::bloqueado()),
             lista,
         ]
         .spacing(10))
@@ -1439,7 +1439,7 @@ pub fn team_confirm_panel(app: &App) -> Element<'_, Message> {
             row![
                 Space::with_width(Length::Fill),
                 theme::btn_secondary(text("Cancelar").size(theme::SMALL_SIZE + 1.0)).padding([5, 12]).on_press(Message::TeamCancel),
-                theme::btn_primary(text("Confirmar y levantar").size(theme::SMALL_SIZE + 1.0).color(TEXT)).padding([5, 14]).on_press(Message::TeamConfirm),
+                theme::btn_primary(text("Confirmar y levantar").size(theme::SMALL_SIZE + 1.0).color(theme::texto())).padding([5, 14]).on_press(Message::TeamConfirm),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -1536,17 +1536,17 @@ pub fn arbol_de_equipos(panes: &[PaneInfo]) -> Vec<(u32, Vec<u32>)> {
 
 /// Mapa del equipo (⌘⇧M): jefes y trabajadores con su estado en palabras. Un clic selecciona el agente.
 pub fn mapa_panel(app: &App) -> Element<'_, Message> {
-    let mut col = column![text("Mapa del equipo").size(theme::TITLE_SIZE).color(TEXT)].spacing(8);
+    let mut col = column![text("Mapa del equipo").size(theme::TITLE_SIZE).color(theme::texto())].spacing(8);
     let arbol = arbol_de_equipos(&app.panes);
     if arbol.is_empty() {
-        col = col.push(text("Aún no hay equipos. Levanta uno desde la paleta (⌘K).").size(theme::BODY_SIZE).color(theme::DIM));
+        col = col.push(text("Aún no hay equipos. Levanta uno desde la paleta (⌘K).").size(theme::BODY_SIZE).color(theme::apagado()));
     }
     let fila = |p: &PaneInfo, prefijo: &str| -> Element<'_, Message> {
         let color = theme::status_color(p.status);
         let linea = row![
-            text(prefijo.to_string()).size(theme::BODY_SIZE).color(theme::DIM).font(theme::MONO),
+            text(prefijo.to_string()).size(theme::BODY_SIZE).color(theme::apagado()).font(theme::MONO),
             dot(color, 7.0),
-            text(p.name.clone()).size(theme::BODY_SIZE).color(TEXT).wrapping(iced::widget::text::Wrapping::None),
+            text(p.name.clone()).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
             Space::with_width(Length::Fill),
             text(estado_palabras(p.status)).size(theme::SMALL_SIZE).color(color),
         ]
@@ -1564,7 +1564,7 @@ pub fn mapa_panel(app: &App) -> Element<'_, Message> {
             }
         }
     }
-    col = col.push(text("⌘⇧M cierra el mapa").size(theme::SMALL_SIZE).color(theme::DIM));
+    col = col.push(text("⌘⇧M cierra el mapa").size(theme::SMALL_SIZE).color(theme::apagado()));
     container(col).padding(16).into()
 }
 
