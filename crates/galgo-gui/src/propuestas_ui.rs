@@ -50,17 +50,20 @@ fn etiqueta_origen(o: Origen) -> &'static str {
     }
 }
 
-/// Una línea de un agente en el recuadro: nombre, modelo y papel; debajo, sus instrucciones completas (se desplazan).
-fn agente_view<'a>(a: &'a AgentePropuesto) -> Element<'a, Message> {
+/// Una línea de un agente en el recuadro: nombre, programa y modelo, papel, avisos; debajo, sus instrucciones (se desplazan).
+fn agente_view<'a>(a: &'a AgentePropuesto, avisos: Vec<String>) -> Element<'a, Message> {
     let modelo = a.modelo.clone().unwrap_or_else(|| "predeterminado".into());
     let cabecera = row![
         text(a.nombre.clone()).size(theme::BODY_SIZE).color(theme::TEXT),
-        text(format!("· {modelo}")).size(theme::SMALL_SIZE).color(theme::DIM),
+        text(format!("· {} · {modelo}", programa_de(a))).size(theme::SMALL_SIZE).color(theme::DIM),
         text(format!("· {}", a.papel)).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     let mut bloque = column![cabecera].spacing(6);
+    for aviso in avisos {
+        bloque = bloque.push(text(format!("Aviso · {aviso}")).size(theme::SMALL_SIZE).color(theme::BLOCKED));
+    }
     if let Some(i) = &a.instrucciones {
         // Si no caben, se desplazan; y se dice cuánto hay, para que nadie apruebe sin verlo entero.
         let lineas = i.lines().count();
@@ -91,14 +94,16 @@ pub fn dialogo(app: &App) -> Option<Element<'_, Message>> {
             .color(theme::TEXT),
         text(format!("Proyecto: {} · {}", p.proyecto, etiqueta_origen(origen_de(app, p)))).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
         text(format!("Carpeta: {}", p.carpeta)).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT),
-        text("Cada uno arranca como Claude en modo orquestador, dentro del proyecto. Lo que pida un agente solo se crea si lo apruebas.")
+        text("Cada uno arranca con su programa (claude, pi u opencode), dentro del proyecto. Lo que pida un agente solo se crea si lo apruebas.")
             .size(theme::SMALL_SIZE)
             .color(theme::DIM),
     ]
     .spacing(4);
     let mut lista = column![].spacing(8);
+    // Lo que se sabe de cada programa ahora: los instalados, y el MCP sin sesión de los OpenCode que ya hay.
+    let mcp_opencode: Vec<String> = app.panes.iter().filter(|q| q.cmd.iter().any(|c| c.ends_with("opencode"))).flat_map(|q| q.mcp_sin_sesion.clone()).collect();
     for a in &p.agentes {
-        lista = lista.push(agente_view(a));
+        lista = lista.push(agente_view(a, avisos_agente(a, &app.programas, &mcp_opencode)));
     }
     let acciones = row![
         Space::with_width(Length::Fill),
@@ -142,15 +147,33 @@ pub fn crear_agentes(info: &PropuestaInfo, existentes: &[String], rutas: &(Strin
             fallidos.push(format!("{}: ya hay un panel con ese nombre", a.nombre));
             continue;
         }
-        let cmd = launch::Agent::Claude.command_with(&login_shell(), a.modelo.as_deref());
-        let argv = match galgo_proto::orquestacion::argv_con_extra(&cmd, &a.nombre, "libre", mcp, sock, galgo, a.instrucciones.as_deref()) {
-            Ok(v) => v,
+        // Cada programa con su arranque: claude y opencode con la integración de galgo (MCP, rol libre); PI con su
+        // comando (su extensión le da la conexión, instalada por el usuario).
+        let req = match programa_de(a) {
+            "claude" => {
+                let cmd = launch::Agent::Claude.command_with(&login_shell(), a.modelo.as_deref());
+                galgo_proto::orquestacion::argv_con_extra(&cmd, &a.nombre, "libre", mcp, sock, galgo, a.instrucciones.as_deref())
+                    .map(|argv| launch::orquestado_en_shell(&a.nombre, &login_shell(), &info.carpeta, Some(info.proyecto.clone()), &argv, rows, cols))
+            }
+            "opencode" => argv_opencode_para(&a.nombre, a.instrucciones.as_deref(), rutas).map(|argv| {
+                launch::orquestado_en_shell(&a.nombre, &login_shell(), &info.carpeta, Some(info.proyecto.clone()), &argv, rows, cols)
+            }),
+            "pi" => {
+                let mut cmd = vec!["pi".to_string()];
+                if let Some(m) = &a.modelo {
+                    cmd.extend(["--model".to_string(), m.clone()]);
+                }
+                Ok(launch::comando_en_shell(&a.nombre, &login_shell(), &info.carpeta, Some(info.proyecto.clone()), &cmd, rows, cols))
+            }
+            otro => Err(format!("programa no admitido: {otro}")),
+        };
+        let mut req = match req {
+            Ok(r) => r,
             Err(e) => {
                 fallidos.push(format!("{}: {e}", a.nombre));
                 continue;
             }
         };
-        let mut req = launch::orquestado_en_shell(&a.nombre, &login_shell(), &info.carpeta, Some(info.proyecto.clone()), &argv, rows, cols);
         if let Request::Spawn { propuesta, .. } = &mut req {
             *propuesta = Some(info.id);
         }
@@ -166,6 +189,40 @@ pub fn crear_agentes(info: &PropuestaInfo, existentes: &[String], rutas: &(Strin
     (paneles, creados, fallidos)
 }
 
+
+/// Con qué programa arranca un agente propuesto (claude si no se dice).
+pub fn programa_de(a: &AgentePropuesto) -> &str {
+    a.programa.as_deref().unwrap_or("claude")
+}
+
+/// OpenCode en modo orquestador, con sus instrucciones de rol (y las extra aprobadas): ver `orquestacion::argv_opencode`.
+fn argv_opencode_para(nombre: &str, instrucciones: Option<&str>, rutas: &(String, String, String)) -> Result<Vec<String>, String> {
+    let (galgo, mcp, sock) = rutas;
+    let runtime = galgo_proto::socket_path().parent().unwrap_or(std::path::Path::new(".")).join("opencode");
+    let user = galgo_proto::opencode::config_del_usuario().ok_or("no encuentro el directorio de configuración de OpenCode")?;
+    galgo_proto::orquestacion::argv_opencode(&["opencode".to_string()], nombre, "libre", instrucciones, mcp, sock, galgo, &runtime, &user)
+}
+
+/// Lo que el recuadro avisa de un agente propuesto: si su programa no está instalado, si PI no recibe las instrucciones
+/// (no tiene dónde ponerlas al arrancar), y si OpenCode tiene MCP sin sesión (solo se sabe por sus paneles que ya existen).
+pub fn avisos_agente(a: &AgentePropuesto, instalados: &[String], mcp_sin_sesion_opencode: &[String]) -> Vec<String> {
+    let programa = programa_de(a);
+    let mut v = Vec::new();
+    if !instalados.iter().any(|p| p == programa) {
+        v.push(format!("{programa} no está instalado en esta máquina: no arrancará"));
+    }
+    if programa == "pi" && a.instrucciones.is_some() {
+        v.push("PI no recibe las instrucciones al arrancar: no se le aplican".into());
+    }
+    if programa == "opencode" {
+        if mcp_sin_sesion_opencode.is_empty() {
+            v.push("OpenCode: sus MCP se verán al arrancarlo (no hay otro panel de OpenCode que lo diga)".into());
+        } else {
+            v.push(format!("OpenCode tiene MCP sin sesión ({}): lo que los necesite fallará", mcp_sin_sesion_opencode.join(", ")));
+        }
+    }
+    v
+}
 
 /// Carga las propuestas pendientes del daemon (la GUI las consulta con el mismo ritmo que la lista de paneles).
 pub fn cargar() -> Task<Message> {
@@ -189,7 +246,7 @@ mod tests {
 
     fn propuesta(id: u64, n: usize) -> PropuestaInfo {
         let agentes = (0..n)
-            .map(|i| AgentePropuesto { nombre: format!("r{i}"), papel: "revisa".into(), instrucciones: Some("## Plan\n- uno".into()), modelo: Some("haiku".into()) })
+            .map(|i| AgentePropuesto { nombre: format!("r{i}"), papel: "revisa".into(), instrucciones: Some("## Plan\n- uno".into()), modelo: Some("haiku".into()), programa: None })
             .collect();
         PropuestaInfo { id, proponente: "jefe".into(), proyecto: "plataforma".into(), carpeta: "/proyecto".into(), agentes, resumen: String::new() }
     }
@@ -259,5 +316,24 @@ mod tests {
         assert_eq!(origen(true, Some("p"), "p"), Origen::DelProponente);
         assert_eq!(origen(true, Some("otro"), "p"), Origen::Ajeno, "existe y es de otro equipo");
         assert_eq!(origen(true, None, "p"), Origen::Ajeno, "el proponente sin proyecto: el existente no es suyo");
+    }
+
+    /// El recuadro avisa lo que no arrancará o no recibirá: programa no instalado, instrucciones que PI no puede recibir,
+    /// y MCP sin sesión de OpenCode (solo lo que ya se sabe).
+    #[test]
+    fn los_avisos_del_recuadro_dicen_lo_que_no_arrancara() {
+        let con = |programa: &str, instr: Option<&str>| AgentePropuesto {
+            nombre: "x".into(),
+            papel: "p".into(),
+            instrucciones: instr.map(String::from),
+            modelo: None,
+            programa: Some(programa.into()),
+        };
+        let instalados = vec!["claude".to_string(), "opencode".to_string()];
+        assert!(avisos_agente(&con("pi", None), &instalados, &[]).iter().any(|a| a.contains("pi no está instalado")));
+        assert!(avisos_agente(&con("pi", Some("haz X")), &instalados, &[]).iter().any(|a| a.contains("PI no recibe las instrucciones")));
+        let mcp = vec!["openseo".to_string()];
+        assert!(avisos_agente(&con("opencode", None), &instalados, &mcp).iter().any(|a| a.contains("MCP sin sesión (openseo)")));
+        assert!(avisos_agente(&con("claude", None), &instalados, &[]).is_empty(), "claude instalado, sin nada que avisar");
     }
 }

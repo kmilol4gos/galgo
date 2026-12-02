@@ -95,6 +95,14 @@ pub fn programa_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<S
     spawn_request(name, cmd, cwd, workspace, rows, cols)
 }
 
+/// Un comando cualquiera en un shell del panel, sin marcarlo como agente orquestado (PI, que no lleva MCP de galgo):
+/// `shell -i -c "<argv citado>; exec shell -i"`. Al salir del programa queda el shell.
+pub fn comando_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<String>, argv: &[String], rows: u16, cols: u16) -> Request {
+    let orden: Vec<String> = argv.iter().map(|a| citar_sh(a)).collect();
+    let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{}; exec {shell} -i", orden.join(" "))];
+    spawn_request(name, cmd, cwd, workspace, rows, cols)
+}
+
 /// Una palabra para una línea de órdenes de shell: entre comillas simples, con las comillas internas escapadas.
 pub fn citar_sh(palabra: &str) -> String {
     format!("'{}'", palabra.replace('\'', "'\\''"))
