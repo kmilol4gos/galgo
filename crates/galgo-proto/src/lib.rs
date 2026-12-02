@@ -277,6 +277,10 @@ pub enum Request {
     /// El cliente pide el `Snapshot` cuando le avisan; no hace falta sondear. Cerrar la conexión la termina.
     Watch {
         pane: String,
+        /// Con `true`, cada aviso trae también el snapshot de la vista en vivo (`"snap"`): un solo viaje por cambio.
+        /// Un daemon antiguo lo ignora y solo manda `gen`; el cliente entonces pide el `Snapshot` como antes.
+        #[serde(default)]
+        push: bool,
     },
     /// Busca `query` en todo el historial del panel (y la pantalla). Sin mayúsculas en la consulta, no distingue
     /// mayúsculas. Responde `{ matches: [[línea, columna, longitud]], scrollback }`: la línea 0 es la más antigua del
@@ -821,7 +825,9 @@ mod watch_proto_tests {
     #[test]
     fn watch_se_lee_del_protocolo() {
         let req: Request = serde_json::from_str(r#"{"op":"watch","pane":"3"}"#).unwrap();
-        assert!(matches!(req, Request::Watch { ref pane } if pane == "3"));
+        assert!(matches!(req, Request::Watch { ref pane, push: false } if pane == "3"));
+        let con_vista: Request = serde_json::from_str(r#"{"op":"watch","pane":"3","push":true}"#).unwrap();
+        assert!(matches!(con_vista, Request::Watch { push: true, .. }), "push se lee; un cliente antiguo (sin push) sigue siendo válido");
     }
 }
 

@@ -2537,7 +2537,7 @@ impl Daemon {
             | Request::Read { pane, .. }
             | Request::Snapshot { pane, .. }
             | Request::Resize { pane, .. }
-            | Request::Watch { pane }
+            | Request::Watch { pane, .. }
             | Request::Kill { pane, .. }
             | Request::Worktree { pane, .. } => alcance(pane)?,
             Request::SetWorkspace { panes, .. } => {
@@ -2736,22 +2736,12 @@ impl Daemon {
                     }
                     (Arc::clone(&p.screen), Arc::clone(&p.gen), Arc::clone(&p.osc_portapapeles))
                 };
-                let mut parser = screen.lock().unwrap();
-                let current = token(gen.load(Ordering::SeqCst), offset);
                 // Sin cambios desde la generación que pidió el cliente: no se serializa nada.
-                if since == Some(current) {
-                    return Ok(json!({ "unchanged": true, "gen": current }));
+                let actual = token(gen.load(Ordering::SeqCst), offset);
+                if since == Some(actual) {
+                    return Ok(json!({ "unchanged": true, "gen": actual }));
                 }
-                // Se mira hacia atrás solo para construir la respuesta; luego se vuelve a la pantalla viva.
-                parser.screen_mut().set_scrollback(offset as usize);
-                let mut snap = snapshot(parser.screen());
-                snap.gen = current;
-                // El texto de OSC 52 se entrega una sola vez: el snapshot que lo lleva es el que se copia.
-                snap.portapapeles = vigente_portapapeles(portapapeles.lock().unwrap().take());
-                snap.scrollback = parser.screen().scrollback() as u16;
-                snap.scrollback_max = parser.screen().scrollback_len() as u16;
-                snap.bracketed_paste = parser.screen().bracketed_paste();
-                parser.screen_mut().set_scrollback(0);
+                let (snap, _) = captura_vista(&screen, &gen, &portapapeles, offset);
                 Ok(serde_json::to_value(snap)?)
             }
             Request::Resize { pane, rows, cols } => {
@@ -3898,16 +3888,18 @@ async fn send_json<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, v: Value) -> boo
 impl Daemon {
     /// Suscripción a un panel: escribe `changed` cada vez que su pantalla cambia (sin sondeo: el hilo de salida avisa),
     /// y `closed` al cerrarse el panel. Termina si el cliente corta la conexión o escribe algo.
-    async fn watch<R, W>(self: &Arc<Self>, pane: String, lines: &mut tokio::io::Lines<BufReader<R>>, w: &mut W)
+    async fn watch<R, W>(self: &Arc<Self>, pane: String, push: bool, lines: &mut tokio::io::Lines<BufReader<R>>, w: &mut W)
     where
         R: tokio::io::AsyncRead + Unpin,
         W: tokio::io::AsyncWrite + Unpin,
     {
         let found = {
             let st = self.state.lock().unwrap();
-            st.resolve(&pane).ok().and_then(|id| st.panes.get(&id).map(|p| (id, Arc::clone(&p.changed), Arc::clone(&p.gen))))
+            st.resolve(&pane).ok().and_then(|id| {
+                st.panes.get(&id).map(|p| (id, Arc::clone(&p.changed), Arc::clone(&p.gen), Arc::clone(&p.screen), Arc::clone(&p.osc_portapapeles)))
+            })
         };
-        let Some((id, changed, gen)) = found else {
+        let Some((id, changed, gen, screen, portapapeles)) = found else {
             let _ = send_json(w, json!({ "ok": false, "error": format!("panel no encontrado: {pane}") })).await;
             return;
         };
@@ -3923,10 +3915,22 @@ impl Daemon {
             aviso.as_mut().enable();
             let g = gen.load(Ordering::SeqCst);
             if last != Some(g) {
-                last = Some(g);
-                if !send_json(w, json!({ "ok": true, "event": "changed", "gen": g })).await {
+                let msg = if push {
+                    // Un solo viaje: el aviso lleva la vista en vivo. Su generación es la que se captura, no la leída antes.
+                    let (snap, bruta) = captura_vista(&screen, &gen, &portapapeles, 0);
+                    last = Some(bruta);
+                    json!({ "ok": true, "event": "changed", "gen": snap.gen, "snap": snap })
+                } else {
+                    last = Some(g);
+                    json!({ "ok": true, "event": "changed", "gen": g })
+                };
+                if !send_json(w, msg).await {
                     return;
                 }
+                // Agrupado: como mucho un aviso cada COALESCE_MS. Lo que cambie durante la pausa se lee en la vuelta
+                // siguiente (la generación se relee cada vez), así que el último estado siempre sale.
+                tokio::time::sleep(Duration::from_millis(COALESCE_MS)).await;
+                continue;
             }
             let cerrado = {
                 let st = self.state.lock().unwrap();
@@ -3945,6 +3949,9 @@ impl Daemon {
         }
     }
 }
+
+/// Intervalo mínimo entre avisos de una suscripción: agrupa los trozos de salida (un PTY entrega ~1 KB cada vez).
+const COALESCE_MS: u64 = 12;
 
 /// Peticiones que solo hace la persona (la GUI): las propuestas, y crear agentes de una propuesta aprobada.
 fn es_solo_persona(req: &Request) -> bool {
@@ -3983,8 +3990,8 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
         let (resp, ack) = match serde_json::from_str::<Request>(&line) {
             Ok(req) if es_solo_persona(&req) && !es_gui => (Response::err("solo la interfaz de galgo decide las propuestas de agentes"), None),
             // La suscripción es dueña de la conexión: al terminar, se cierra.
-            Ok(Request::Watch { pane }) => {
-                d.watch(pane, &mut lines, &mut w).await;
+            Ok(Request::Watch { pane, push }) => {
+                d.watch(pane, push, &mut lines, &mut w).await;
                 break;
             }
             Ok(req) if matches!(req, Request::Wait { .. }) => {
@@ -4224,6 +4231,28 @@ const VIGENCIA_PORTAPAPELES: Duration = Duration::from_secs(5);
 
 fn vigente_portapapeles(pendiente: Option<(String, Instant)>) -> Option<String> {
     pendiente.filter(|(_, cuando)| cuando.elapsed() <= VIGENCIA_PORTAPAPELES).map(|(texto, _)| texto)
+}
+
+/// Snapshot de la vista de un panel con su desplazamiento (0 = la pantalla viva): token, OSC 52 pendiente (se entrega
+/// una sola vez) y generación en bruto. Lo usan `Snapshot` y la suscripción `Watch` con `push`: ven lo mismo.
+fn captura_vista(
+    screen: &Mutex<vt100::Parser>,
+    gen: &AtomicU64,
+    portapapeles: &Mutex<Option<(String, Instant)>>,
+    offset: u16,
+) -> (galgo_proto::Snapshot, u64) {
+    let mut parser = screen.lock().unwrap();
+    // La generación se lee con el candado tomado: el parser cambia solo bajo él, así que token y contenido casan.
+    let bruta = gen.load(Ordering::SeqCst);
+    parser.screen_mut().set_scrollback(offset as usize);
+    let mut snap = snapshot(parser.screen());
+    snap.gen = token(bruta, offset);
+    snap.portapapeles = vigente_portapapeles(portapapeles.lock().unwrap().take());
+    snap.scrollback = parser.screen().scrollback() as u16;
+    snap.scrollback_max = parser.screen().scrollback_len() as u16;
+    snap.bracketed_paste = parser.screen().bracketed_paste();
+    parser.screen_mut().set_scrollback(0);
+    (snap, bruta)
 }
 
 fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
@@ -4982,7 +5011,7 @@ mod watch_tests {
             let tarea = tokio::spawn(async move {
                 let mut lines = BufReader::new(r).lines();
                 let mut w = w;
-                d2.watch("1".into(), &mut lines, &mut w).await;
+                d2.watch("1".into(), false, &mut lines, &mut w).await;
             });
             let mut c = BufReader::new(cliente).lines();
             assert!(siguiente(&mut c).await.contains("watching"));
@@ -4995,6 +5024,92 @@ mod watch_tests {
             changed.notify_waiters();
             assert!(siguiente(&mut c).await.contains("closed"), "el cierre del panel se avisa");
             tokio::time::timeout(Duration::from_secs(3), tarea).await.unwrap().unwrap();
+        });
+    }
+
+    /// Con `push`, cada aviso lleva la vista en vivo: el cliente no necesita una segunda conexión para verla.
+    #[test]
+    fn suscripcion_con_push_lleva_la_vista() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut p = fantasma(1, "shell", None);
+        p.ghost = false;
+        p.exited = false;
+        p.screen.lock().unwrap().process(b"primero");
+        st.panes.insert(1, p);
+        let d = daemon_con(st);
+        let (gen, changed, screen) = {
+            let st = d.state.lock().unwrap();
+            (Arc::clone(&st.panes[&1].gen), Arc::clone(&st.panes[&1].changed), Arc::clone(&st.panes[&1].screen))
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (cliente, servidor) = tokio::io::duplex(1 << 20);
+            let (r, w) = tokio::io::split(servidor);
+            let d2 = Arc::clone(&d);
+            let tarea = tokio::spawn(async move {
+                let mut lines = BufReader::new(r).lines();
+                let mut w = w;
+                d2.watch("1".into(), true, &mut lines, &mut w).await;
+            });
+            let mut c = BufReader::new(cliente).lines();
+            assert!(siguiente(&mut c).await.contains("watching"));
+            let primero: Value = serde_json::from_str(&siguiente(&mut c).await).unwrap();
+            assert!(primero["snap"]["lines"].to_string().contains("primero"), "el aviso lleva la vista: {primero}");
+            screen.lock().unwrap().process(b" segundo");
+            gen.fetch_add(1, Ordering::SeqCst);
+            changed.notify_waiters();
+            let otro: Value = serde_json::from_str(&siguiente(&mut c).await).unwrap();
+            assert!(otro["snap"]["lines"].to_string().contains("segundo"), "el cambio llega con su vista: {otro}");
+            assert_eq!(otro["gen"], otro["snap"]["gen"], "el gen del aviso es el de su vista");
+            tarea.abort();
+        });
+    }
+
+    /// Agrupado: aunque el panel cambie muchas veces seguidas, se avisan menos veces y el último estado siempre llega.
+    #[test]
+    fn agrupado_no_pierde_el_ultimo_estado() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut p = fantasma(1, "shell", None);
+        p.ghost = false;
+        p.exited = false;
+        st.panes.insert(1, p);
+        let d = daemon_con(st);
+        let (gen, changed, screen) = {
+            let st = d.state.lock().unwrap();
+            (Arc::clone(&st.panes[&1].gen), Arc::clone(&st.panes[&1].changed), Arc::clone(&st.panes[&1].screen))
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (cliente, servidor) = tokio::io::duplex(1 << 20);
+            let (r, w) = tokio::io::split(servidor);
+            let d2 = Arc::clone(&d);
+            let tarea = tokio::spawn(async move {
+                let mut lines = BufReader::new(r).lines();
+                let mut w = w;
+                d2.watch("1".into(), true, &mut lines, &mut w).await;
+            });
+            let mut c = BufReader::new(cliente).lines();
+            assert!(siguiente(&mut c).await.contains("watching"));
+            // 200 cambios seguidos sin pausa, y al final un marcador.
+            for i in 0..200 {
+                screen.lock().unwrap().process(format!("{i:03} ").as_bytes());
+                gen.fetch_add(1, Ordering::SeqCst);
+                changed.notify_waiters();
+            }
+            screen.lock().unwrap().process(b"FIN");
+            gen.fetch_add(1, Ordering::SeqCst);
+            changed.notify_waiters();
+            let mut avisos = 0;
+            loop {
+                let linea = tokio::time::timeout(Duration::from_secs(3), siguiente(&mut c)).await.expect("llega el último estado");
+                avisos += 1;
+                let v: Value = serde_json::from_str(&linea).unwrap();
+                if v["snap"]["lines"].to_string().contains("FIN") {
+                    break;
+                }
+            }
+            assert!(avisos < 100, "el agrupado reduce los avisos ({avisos} para 201 cambios)");
+            tarea.abort();
         });
     }
 }

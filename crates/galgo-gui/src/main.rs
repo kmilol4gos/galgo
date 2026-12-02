@@ -457,6 +457,8 @@ enum Message {
     AskClose,
     /// El daemon avisa que la pantalla de un panel cambió (suscripción `Watch`): se pide la nueva.
     PaneChanged(u32, u64),
+    /// Con la suscripción `push`, el aviso trae la vista en vivo: se aplica sin pedirla otra vez.
+    PaneSnapshot(u32, Box<galgo_proto::Snapshot>),
     /// No hubo forma de suscribirse al panel: mientras tanto, la pantalla se sondea.
     WatchDown(u32),
     /// Levantar un equipo: el del repo (con confirmación la primera vez) o uno integrado; y su resultado.
@@ -2013,6 +2015,8 @@ enum WatchEnd {
 #[derive(Debug, PartialEq)]
 enum Aviso {
     Cambio(u64),
+    /// Un cambio con su vista en vivo (suscripción `push`).
+    Vista(Box<galgo_proto::Snapshot>),
     Inicio,
     Cerrado,
     /// Un error del daemon (`ok:false`), una línea que no se entiende, o un evento desconocido.
@@ -2025,7 +2029,10 @@ fn leer_aviso(linea: &str) -> Aviso {
         return Aviso::Fallo;
     }
     match v["event"].as_str() {
-        Some("changed") => Aviso::Cambio(v["gen"].as_u64().unwrap_or(0)),
+        Some("changed") => match serde_json::from_value::<galgo_proto::Snapshot>(v["snap"].clone()) {
+            Ok(snap) if v["snap"].is_object() => Aviso::Vista(Box::new(snap)),
+            _ => Aviso::Cambio(v["gen"].as_u64().unwrap_or(0)),
+        },
         Some("watching") => Aviso::Inicio,
         Some("closed") => Aviso::Cerrado,
         _ => Aviso::Fallo,
@@ -2040,7 +2047,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
         return WatchEnd::Cayo;
     };
     let (r, mut w) = stream.into_split();
-    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string() }).unwrap_or_default() + "\n";
+    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string(), push: true }).unwrap_or_default() + "\n";
     if w.write_all(pedido.as_bytes()).await.is_err() {
         return WatchEnd::Cayo;
     }
@@ -2053,6 +2060,11 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
         match leer_aviso(&linea) {
             Aviso::Cambio(gen) => {
                 if salida.send(Message::PaneChanged(pane, gen)).await.is_err() {
+                    return WatchEnd::Cerrado;
+                }
+            }
+            Aviso::Vista(snap) => {
+                if salida.send(Message::PaneSnapshot(pane, snap)).await.is_err() {
                     return WatchEnd::Cerrado;
                 }
             }
@@ -2363,12 +2375,6 @@ fn resize_if_needed(app: &mut App) {
     }
 }
 
-/// Pide la pantalla del panel enfocado dentro de unos milisegundos (lo que tarda el PTY en hacer eco de una tecla),
-/// sin esperar al siguiente tick. Espera con `tokio::time::sleep`: no bloquea un hilo por tecla (B7).
-fn echo_soon() -> Task<Message> {
-    Task::perform(async { tokio::time::sleep(Duration::from_millis(ECHO_DELAY_MS)).await }, |_| Message::Echo)
-}
-
 /// Panel que enfoca un workspace por su clave: el de su pestaña activa, o el primero (B4).
 fn workspace_focus(app: &App, key: &str) -> Option<u32> {
     let ws = sidebar::workspaces(&app.panes).into_iter().find(|w| w.label.clone().unwrap_or_default() == key)?;
@@ -2377,7 +2383,6 @@ fn workspace_focus(app: &App, key: &str) -> Option<u32> {
 }
 
 /// Espera tras una tecla antes de pedir su eco.
-const ECHO_DELAY_MS: u64 = 8;
 
 /// Avisa de las alertas nuevas con una notificación de macOS, si la ventana no tiene el foco.
 fn notify(alerts: &[Alert], focused: bool) {
@@ -2588,6 +2593,26 @@ fn keep_focus_visible(app: &mut App) {
 
 fn update_inner(app: &mut App, message: Message) -> Task<Message> {
     match message {
+        Message::PaneSnapshot(id, snap) => {
+            app.watch_down = false;
+            // Solo la vista en vivo del panel enfocado; una respuesta más nueva que la guardada es la que vale.
+            if app.selected != Some(id) || app.scroll != 0 {
+                return Task::none();
+            }
+            if app.snap_gen.is_some_and(|g| snap.gen <= g) {
+                return Task::none();
+            }
+            let mut snap = *snap;
+            let copiar = match snap.portapapeles.take() {
+                Some(texto) => copia_desde_programa(app, id, texto),
+                None => Task::none(),
+            };
+            app.error = None;
+            app.snap_gen = Some(snap.gen);
+            app.snap_offset = 0;
+            app.snap = Some(snap);
+            copiar
+        }
         Message::PaneChanged(id, gen) => {
             app.watch_down = false;
             if app.selected == Some(id) && app.snap_gen != Some(gen) {
@@ -3835,6 +3860,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         let same_view = app.snap.is_some() && sent_since.is_some() && sent_since == app.snap_gen && offset == app.snap_offset;
                         app.snap_gen = if same_view { Some(gen) } else { None };
                     }
+                    // Una respuesta de antes que la ya aplicada (una petición en vuelo) no la reemplaza.
+                    Ok(ScreenReply::Full(snap)) if offset == app.snap_offset && app.snap_gen.is_some_and(|g| snap.gen < g) => {
+                        app.error = None;
+                    }
                     Ok(ScreenReply::Full(mut snap)) => {
                         traza_una_vez(2, "primer snapshot recibido");
                         // OSC 52 del programa: el texto va al portapapeles del sistema (solo escritura).
@@ -4177,8 +4206,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 resize_if_needed(app);
                 if let Some(bytes) = route_input(app, bytes) {
                     send_text(app, bytes);
-                    // Eco rápido: se pide la pantalla poco después de la tecla en vez de esperar al tick de 50 ms.
-                    return echo_soon();
+                    // La salida de la tecla llega por la suscripción (`PaneSnapshot`): no hace falta pedir nada aquí.
+                    return Task::none();
                 }
             }
             Task::none()
