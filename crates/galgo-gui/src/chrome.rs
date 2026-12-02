@@ -616,13 +616,13 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
                 let key = (app.selected, app.snap_gen, app.snap_offset, app.sel, app.sel_snap.as_ref().map(|s| s.gen), app.focused, zoom(), blink_on(), buscando);
                 let sel = app.sel;
                 let resaltes = resaltes_de(app, snap);
-                lazy(key, move |_| screen_view(snap, sel, style, &resaltes)).into()
+                lazy(key, move |_| screen_view(id, snap, sel, style, &resaltes)).into()
             }
             None => vacio_terminal(),
         }
     } else {
         match app.others.get(&id) {
-            Some(snap) => screen_view(snap, None, CursorStyle::Off, &[]),
+            Some(snap) => screen_view(id, snap, None, CursorStyle::Off, &[]),
             None => vacio_terminal(),
         }
     };

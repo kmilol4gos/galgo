@@ -400,7 +400,7 @@ fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
         Some(snap) => {
             let style = if app.focused { CursorStyle::Blink } else { CursorStyle::Idle };
             let resaltes = resaltes_de(app, snap);
-            screen_view(snap, app.sel, style, &resaltes)
+            screen_view(id, snap, app.sel, style, &resaltes)
         }
         None => chrome::vacio_terminal(),
     }

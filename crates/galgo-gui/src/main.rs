@@ -4708,7 +4708,43 @@ fn spans_for_line(runs: &[Run], cursor: Option<(u16, Mark)>, sel: Option<(u16, u
 }
 
 /// Pantalla de un panel. `cursor`: se dibuja el cursor (solo el panel enfocado, con la ventana activa).
-fn screen_view(snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resaltes: &[(u16, u16, u16, bool)]) -> Element<'static, Message> {
+/// Contadores de trabajo de la vista. Son deterministas (no dependen de la carga de la máquina): cuentan lo que la
+/// vista rehace, no cuánto tarda. Una fila se rehace cuando su dependencia cambia (la misma regla que usa `lazy`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Contadores {
+    /// Filas de terminal cuya dependencia cambió desde la vista anterior de su panel.
+    pub filas_rehechas: u64,
+    /// Bytes de texto que se dan forma (solo de las filas rehechas).
+    pub bytes_formados: u64,
+}
+
+thread_local! {
+    static CONTADORES: std::cell::Cell<Contadores> = const { std::cell::Cell::new(Contadores { filas_rehechas: 0, bytes_formados: 0 }) };
+    /// Dependencia de cada fila de la última vista de cada panel (por id): la que `lazy` compara para rehacerla.
+    static FILAS_PREVIAS: std::cell::RefCell<std::collections::HashMap<u32, Vec<u64>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Suma `f` a los contadores de la vista de este hilo.
+fn contar(f: impl FnOnce(&mut Contadores)) {
+    CONTADORES.with(|c| {
+        let mut v = c.get();
+        f(&mut v);
+        c.set(v);
+    });
+}
+
+/// Contadores actuales de la vista de este hilo.
+pub fn contadores() -> Contadores {
+    CONTADORES.with(|c| c.get())
+}
+
+/// Pone a cero los contadores y olvida las filas previas (para medir desde un estado conocido).
+pub fn reiniciar_contadores() {
+    CONTADORES.with(|c| c.set(Contadores::default()));
+    FILAS_PREVIAS.with(|f| f.borrow_mut().clear());
+}
+
+pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resaltes: &[(u16, u16, u16, bool)]) -> Element<'static, Message> {
     let mut lines = column![].spacing(0);
     // El cursor solo se dibuja en la pantalla en vivo y si el panel lo muestra.
     let live = snap.scrollback == 0 && !snap.cursor_hidden;
@@ -4738,6 +4774,24 @@ fn screen_view(snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resa
             line_h().to_bits().hash(&mut h);
             h.finish()
         };
+        // Contador: la fila cambia si su dependencia no es la que tenía en la vista anterior de este panel.
+        let cambio = FILAS_PREVIAS.with(|f| {
+            let mut f = f.borrow_mut();
+            let previas = f.entry(id).or_default();
+            if previas.len() <= r {
+                previas.resize(r + 1, u64::MAX);
+            }
+            let cambio = previas[r] != dep;
+            previas[r] = dep;
+            cambio
+        });
+        if cambio {
+            let bytes: u64 = sin_cajas.iter().map(|run| run.t.len() as u64).sum();
+            contar(|c| {
+                c.filas_rehechas += 1;
+                c.bytes_formados += bytes;
+            });
+        }
         lines = lines.push(iced::widget::lazy(dep, move |_| {
             let spans = spans_for_line(&sin_cajas, cursor, selected, &hits);
             rich_text(spans).size(font_size()).font(terminal_font()).line_height(iced::widget::text::LineHeight::Absolute(line_h().into())).wrapping(iced::widget::text::Wrapping::None)
@@ -6916,6 +6970,32 @@ mod render {
         let mut all = lines;
         while all.len() < rows as usize { all.push(vec![]); }
         Snapshot { gen: 1, rows, cols, cursor: (1, 52), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None }
+    }
+
+    /// Trabajo de la vista de terminal, en contadores deterministas (no dependen de la carga de la máquina).
+    /// Un snapshot sin cambios no rehace ninguna fila; uno con una sola fila cambiada rehace esa fila, y solo ella.
+    #[test]
+    fn terminal_rehace_solo_las_filas_que_cambian() {
+        let mut snap = shell_snap(80);
+        let filas = snap.lines.len() as u64;
+        reiniciar_contadores();
+        let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
+        assert_eq!(contadores().filas_rehechas, filas, "la primera vista construye todas las filas");
+
+        let antes = contadores();
+        let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
+        assert_eq!(contadores().filas_rehechas - antes.filas_rehechas, 0, "sin cambios, ninguna fila se rehace");
+        assert_eq!(contadores().bytes_formados - antes.bytes_formados, 0, "y no se da forma texto alguno");
+
+        // Una sola fila cambia (se le añade un tramo): solo esa fila se rehace, con sus bytes.
+        let tramo: Run = serde_json::from_str(r#"{"t":"zz"}"#).unwrap();
+        snap.lines[2].push(tramo);
+        let antes = contadores();
+        let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
+        let despues = contadores();
+        assert_eq!(despues.filas_rehechas - antes.filas_rehechas, 1, "una fila cambiada, una fila rehecha");
+        let texto_fila: u64 = snap.lines[2].iter().map(|r| r.t.len() as u64).sum();
+        assert_eq!(despues.bytes_formados - antes.bytes_formados, texto_fila, "solo los bytes de esa fila");
     }
 
     fn shell_snap(cols: u16) -> Snapshot {
