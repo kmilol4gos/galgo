@@ -432,6 +432,8 @@ struct App {
     hooks_busy: std::collections::HashSet<String>,
     /// Paleta de comandos abierta: texto de búsqueda y resultado resaltado.
     palette: Option<String>,
+    /// Mapa del equipo (⌘⇧M) abierto: el árbol de jefes y trabajadores, desde el estado actual.
+    mapa: bool,
     palette_cursor: usize,
     /// «Quién me necesita» abierta: la fila elegida (índice en `quien::elegibles`). `None` = cerrada.
     quien: Option<usize>,
@@ -621,6 +623,10 @@ enum Message {
     ClosePalette,
     /// «Quién me necesita»: abre o cierra la vista; ↑↓ eligen (índice); Enter va al agente elegido.
     OpenQuien,
+    /// ⌘⇧M: abre o cierra el mapa del equipo.
+    ToggleMapa,
+    /// Un clic en el mapa: selecciona el agente y cierra el mapa.
+    SelectDesdeMapa(u32),
     CloseQuien,
     QuienMove(isize),
     QuienPick(usize),
@@ -755,6 +761,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
     match (lower.as_str(), modifiers.shift()) {
         ("p", true) => Some(Message::OpenPalette),
         ("j", true) => Some(Message::OpenQuien),
+        ("m", true) => Some(Message::ToggleMapa),
         ("r", true) => Some(Message::RetomarFocused),
         ("k", false) => Some(Message::OpenPalette),
         ("k", true) => Some(Message::ClearScreen),
@@ -3125,6 +3132,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.palette = None;
             Task::none()
         }
+        Message::ToggleMapa => {
+            app.mapa = !app.mapa;
+            Task::none()
+        }
+        Message::SelectDesdeMapa(id) => {
+            app.mapa = false;
+            select(app, id)
+        }
         Message::OpenQuien => {
             app.quien = if app.quien.is_some() { None } else { Some(0) };
             Task::none()
@@ -4880,6 +4895,9 @@ fn view(app: &App) -> Element<'_, Message> {
         let etiqueta = format!("Papel de «{nombre}» (lo que se muestra antes del agente)");
         let panel = chrome::campo_dialogo("Renombrar", &etiqueta, papel, "Enter guarda");
         return chrome::floating(base, panel, 380.0, Message::CancelarPapel);
+    }
+    if app.mapa {
+        return chrome::floating(base, chrome::mapa_panel(app), 520.0, Message::ToggleMapa);
     }
     match body_mode(app) {
         Body::Palette => chrome::floating(base, chrome::palette_panel(app), 600.0, Message::ClosePalette),

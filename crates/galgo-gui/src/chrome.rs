@@ -1511,3 +1511,70 @@ mod carpeta_proyecto_tests {
     }
 }
 
+/// El árbol del equipo: cada agente sin jefe es una raíz; sus trabajadores (los que tienen ese jefe) cuelgan de ella.
+pub fn arbol_de_equipos(panes: &[PaneInfo]) -> Vec<(u32, Vec<u32>)> {
+    let mut arbol = Vec::new();
+    for raiz in panes.iter().filter(|p| p.agent && p.manager.is_none()) {
+        let hijos: Vec<u32> = panes.iter().filter(|h| h.agent && h.manager.as_deref() == Some(raiz.name.as_str())).map(|h| h.id).collect();
+        if !hijos.is_empty() {
+            arbol.push((raiz.id, hijos));
+        }
+    }
+    arbol
+}
+
+/// Mapa del equipo (⌘⇧M): jefes y trabajadores con su estado en palabras. Un clic selecciona el agente.
+pub fn mapa_panel(app: &App) -> Element<'_, Message> {
+    let mut col = column![text("Mapa del equipo").size(theme::TITLE_SIZE).color(TEXT)].spacing(8);
+    let arbol = arbol_de_equipos(&app.panes);
+    if arbol.is_empty() {
+        col = col.push(text("Aún no hay equipos. Levanta uno desde la paleta (⌘K).").size(theme::BODY_SIZE).color(theme::DIM));
+    }
+    let fila = |p: &PaneInfo, prefijo: &str| -> Element<'_, Message> {
+        let color = theme::status_color(p.status);
+        let linea = row![
+            text(prefijo.to_string()).size(theme::BODY_SIZE).color(theme::DIM).font(theme::MONO),
+            dot(color, 7.0),
+            text(p.name.clone()).size(theme::BODY_SIZE).color(TEXT).wrapping(iced::widget::text::Wrapping::None),
+            Space::with_width(Length::Fill),
+            text(estado_palabras(p.status)).size(theme::SMALL_SIZE).color(color),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        theme::btn(linea).padding([6, 10]).width(Length::Fill).style(theme::row(false)).on_press(Message::SelectDesdeMapa(p.id)).into()
+    };
+    for (raiz, hijos) in &arbol {
+        let Some(jefe) = app.panes.iter().find(|p| p.id == *raiz) else { continue };
+        col = col.push(fila(jefe, "◆"));
+        for (i, h) in hijos.iter().enumerate() {
+            if let Some(trabajador) = app.panes.iter().find(|p| p.id == *h) {
+                let rama = if i + 1 == hijos.len() { "  └─ " } else { "  ├─ " };
+                col = col.push(fila(trabajador, rama));
+            }
+        }
+    }
+    col = col.push(text("⌘⇧M cierra el mapa").size(theme::SMALL_SIZE).color(theme::DIM));
+    container(col).padding(16).into()
+}
+
+#[cfg(test)]
+mod mapa_tests {
+    use super::*;
+
+    /// F5: el mapa agrupa a los trabajadores bajo su jefe; un agente sin jefe ni trabajadores no es un equipo.
+    #[test]
+    fn el_mapa_agrupa_trabajadores_bajo_su_jefe() {
+        let mut jefe = crate::tests::pane_info(1, "jefe", Status::Working);
+        jefe.agent = true;
+        let mut w1 = crate::tests::pane_info(2, "worker-a", Status::Idle);
+        w1.manager = Some("jefe".into());
+        w1.agent = true;
+        let mut w2 = crate::tests::pane_info(3, "worker-b", Status::Blocked);
+        w2.manager = Some("jefe".into());
+        w2.agent = true;
+        let suelto = crate::tests::pane_info(4, "solo", Status::Idle);
+        let panes = vec![jefe, w1, w2, suelto];
+        assert_eq!(arbol_de_equipos(&panes), vec![(1, vec![2, 3])], "un equipo: el jefe y sus dos trabajadores");
+    }
+}
+
