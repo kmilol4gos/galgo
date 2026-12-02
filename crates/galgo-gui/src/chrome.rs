@@ -103,70 +103,143 @@ pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
     (who, theme::DIM)
 }
 
+/// Nombre del programa tal como se lee (maqueta): nunca se parte ni se achica.
+pub fn programa_visible(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "pi" => "PI",
+        "opencode" => "OpenCode",
+        "codex" => "Codex",
+        otro => otro,
+    }
+}
+
+/// Nombre de una pestaña: el del agente si el panel enfocado lo es; si no, su etiqueta de siempre.
+pub fn nombre_de_pestana(p: &PaneInfo, rol: Option<&str>) -> String {
+    if p.agent {
+        p.name.clone()
+    } else {
+        crate::etiqueta_pestana(p, rol)
+    }
+}
+
+/// Tarjeta de un agente: anillo de estado alrededor de la insignia, nombre (recortado con «…»), programa entero,
+/// estado en palabras con su color, chip de proyecto y, si hay, una línea: «espera a X» o la tarea.
 fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
     let selected = app.selected == Some(pane.id);
     let provider = sidebar::provider(pane);
+    let color = theme::status_color(pane.status);
+    let bloqueado = pane.status == Status::Blocked;
+    // Chip: el proyecto del workspace; si el panel no está en un workspace, la carpeta en la que corre.
+    let proyecto = pane
+        .workspace
+        .as_deref()
+        .and_then(|w| w.split('/').next())
+        .map(str::to_string)
+        .or_else(|| pane.cwd.as_deref().and_then(|c| c.rsplit('/').next()).map(str::to_string))
+        .unwrap_or_default();
     let tarea = pane.titulo_osc.clone().or_else(|| pane.title.clone()).unwrap_or_default();
-    let mut detalle = format!("{}  ·  {}", estado_palabras(pane.status), sidebar::recortar(&tarea, 34));
-    if let Some(quien) = pane.waiting_on.as_deref() {
-        detalle.push_str(&format!("  ·  espera a {quien}"));
-    }
-    let cuerpo = column![
-        row![
-            badge(&provider),
-            text(pane.name.clone()).size(theme::BODY_SIZE).color(if selected { TEXT } else { theme::TEXT_SOFT }).wrapping(iced::widget::text::Wrapping::None),
-            Space::with_width(Length::Fill),
-            text(provider.clone()).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        row![
-            dot(theme::status_color(pane.status), 6.0),
-            text(detalle).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
+    let linea = match pane.waiting_on.as_deref() {
+        Some(quien) => Some(format!("espera a {quien}")),
+        None => Some(sidebar::recortar(tarea.trim(), 36)).filter(|t| !t.is_empty()),
+    };
+    // Anillo de estado: la insignia dentro de un círculo del color del estado.
+    let anillo = container(badge(&provider))
+        .width(Length::Fixed(26.0))
+        .height(Length::Fixed(26.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            border: Border { color, width: 2.0, radius: 13.0.into() },
+            ..Default::default()
+        });
+    let fila_1 = row![
+        anillo,
+        text(sidebar::recortar(&pane.name, 18))
+            .size(theme::BODY_SIZE)
+            .color(if selected { TEXT } else { theme::TEXT_SOFT })
+            .wrapping(iced::widget::text::Wrapping::None)
+            .width(Length::Fill),
+        text(programa_visible(&provider).to_string()).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
     ]
-    .spacing(3);
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let mut fila_2 = row![text(estado_palabras(pane.status)).size(theme::SMALL_SIZE).color(color).wrapping(iced::widget::text::Wrapping::None)]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if !proyecto.is_empty() {
+        fila_2 = fila_2.push(container(text(proyecto).size(10).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None)).padding([1, 6]).style(theme::card(theme::CARD)));
+    }
+    let mut cuerpo = column![fila_1, fila_2].spacing(4);
+    if let Some(l) = linea {
+        cuerpo = cuerpo.push(text(l).size(theme::SMALL_SIZE).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None));
+    }
     // Resalte de 2 s de los agentes que acaba de crear un equipo: borde ámbar mientras dura.
     let nuevo = app.resaltes_equipo.as_ref().is_some_and(|(ids, _)| ids.contains(&pane.id));
-    let estilo = theme::row(selected);
-    theme::btn(container(cuerpo).width(Length::Fill).padding([6, 10]).clip(true))
+    let fondo = if selected { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::CARD };
+    let borde = if nuevo || bloqueado { theme::BLOCKED } else { theme::BORDER };
+    let tarjeta = container(cuerpo)
+        .width(Length::Fill)
+        .padding([7, 10])
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(fondo.into()),
+            text_color: Some(TEXT),
+            border: Border { color: borde, width: if nuevo || bloqueado { 1.5 } else { 1.0 }, radius: 12.0.into() },
+            ..Default::default()
+        });
+    theme::btn(tarjeta)
         .padding(0)
         .width(Length::Fill)
-        .style(move |t: &iced::Theme, st| {
-            let mut s = estilo(t, st);
-            if nuevo {
-                s.border = iced::Border { color: theme::BLOCKED, width: 2.0, radius: 8.0.into() };
-            }
-            s
-        })
+        .style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() })
         .on_press(Message::Select(pane.id))
         .into()
 }
 
 fn sidebar_list(app: &App) -> Element<'_, Message> {
     let mut list = column![].spacing(2);
-    // PROYECTOS: nombre, rama y punto de «te necesita».
+    let seleccionado = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
+    // PROYECTOS: nombre, carpeta, número de agentes y punto ámbar si alguno te necesita.
     list = list.push(lower_section("PROYECTOS", None));
     for project in sidebar::tree(&app.panes) {
+        let agentes = project.workspaces.iter().map(|w| w.panes.len()).sum::<usize>();
         let necesita = project.workspaces.iter().flat_map(|w| w.panes.iter()).any(|p| p.status == Status::Blocked);
-        let rama = project.workspaces.first().map(|w| w.name.clone()).unwrap_or_default();
+        let carpeta = project
+            .workspaces
+            .first()
+            .and_then(|w| w.panes.first())
+            .and_then(|p| p.cwd.as_deref())
+            .map(tilde)
+            .unwrap_or_default();
         let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
-        let mut fila = row![
+        let activo = seleccionado.as_deref() == Some(project.name.as_str());
+        let mut numero = row![].spacing(6).align_y(Alignment::Center);
+        if necesita {
+            numero = numero.push(dot(theme::BLOCKED, 7.0));
+        }
+        numero = numero.push(text(agentes.to_string()).size(theme::SMALL_SIZE).color(theme::DIM));
+        let fila = row![
             column![
-                text(project.name.clone()).size(theme::BODY_SIZE).color(TEXT),
-                text(rama).size(theme::SMALL_SIZE).color(theme::DIM).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
+                text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(TEXT).wrapping(iced::widget::text::Wrapping::None),
+                text(sidebar::recortar(&carpeta, 26)).size(theme::SMALL_SIZE).color(theme::DIM).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
             ]
-            .spacing(1),
-            Space::with_width(Length::Fill),
+            .spacing(1)
+            .width(Length::Fill),
+            numero,
         ]
         .align_y(Alignment::Center)
         .spacing(6);
-        if necesita {
-            fila = fila.push(dot(theme::BLOCKED, 7.0));
-        }
-        let mut item = theme::btn(container(fila).width(Length::Fill).padding([6, 10]).clip(true)).padding(0).width(Length::Fill).style(theme::row(false));
+        let tarjeta = container(fila)
+            .width(Length::Fill)
+            .padding([7, 10])
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some((if activo { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::SIDEBAR }).into()),
+                border: Border { color: if activo { theme::BLOCKED } else { theme::BORDER }, width: 1.0, radius: 12.0.into() },
+                text_color: Some(TEXT),
+                ..Default::default()
+            });
+        let mut item = theme::btn(tarjeta).padding(0).width(Length::Fill).style(|_, _| button::Style { background: None, text_color: TEXT, ..Default::default() });
         if let Some(id) = primero {
             item = item.on_press(Message::Select(id));
         }
@@ -195,7 +268,7 @@ fn badge(provider: &str) -> Element<'static, Message> {
         "opencode" => (">_", iced::Color::from_rgb(0.42, 0.70, 0.65)),
         _ => ("·", theme::DIM),
     };
-    container(text(glifo).size(theme::SMALL_SIZE).color(iced::Color::from_rgb(0.12, 0.10, 0.09)))
+    container(text(glifo).size(theme::SMALL_SIZE).color(iced::Color::from_rgb(0.12, 0.10, 0.09)).wrapping(iced::widget::text::Wrapping::None))
         .width(Length::Fixed(18.0))
         .height(Length::Fixed(18.0))
         .align_x(Alignment::Center)
@@ -225,11 +298,9 @@ fn limits_footer(app: &App) -> Element<'_, Message> {
     let now = now_secs();
     let mut col = column![].spacing(4);
     if app.limits.is_empty() {
-        let msg = match &app.limits_error {
-            Some(e) => format!("cuotas no disponibles: {e}"),
-            None => "sin cuotas observadas".to_string(),
-        };
-        col = col.push(text(msg).size(10).color(theme::DIM));
+        if let Some(e) = &app.limits_error {
+            col = col.push(text(format!("cuotas no disponibles: {e}")).size(10).color(theme::DIM));
+        }
     }
     for l in &app.limits {
         col = col.push(text(l.agent.clone()).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT));
@@ -263,7 +334,7 @@ pub fn clock_hm() -> String {
 
 pub fn sidebar_view(app: &App) -> Element<'_, Message> {
     let search = theme::btn(
-        row![text("Buscar o ejecutar…").size(theme::SMALL_SIZE + 1.0).color(theme::DIM), Space::with_width(Length::Fill), theme::keycap("Cmd+Shift+P")]
+        row![text("Buscar agente o acción").size(theme::SMALL_SIZE + 1.0).color(theme::DIM), Space::with_width(Length::Fill), theme::keycap("⌘K")]
             .align_y(Alignment::Center),
     )
     .padding([5, 8])
@@ -280,15 +351,25 @@ pub fn sidebar_view(app: &App) -> Element<'_, Message> {
     });
     let body = column![
         container(search).padding(iced::Padding { top: 10.0, bottom: 2.0, left: 10.0, right: 10.0 }),
-        scrollable(sidebar_list(app)).height(Length::Fill),
+        scrollable(sidebar_list(app))
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(5.0).scroller_width(5.0).margin(2.0)))
+            .style(|_, status| {
+                // Fina y oculta hasta que el ratón entra en la lista.
+                let visible = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });
+                let color = if visible { theme::BORDER } else { Color::TRANSPARENT };
+                let riel = scrollable::Rail {
+                    background: None,
+                    border: Border::default(),
+                    scroller: scrollable::Scroller { color, border: Border { radius: 3.0.into(), ..Default::default() } },
+                };
+                scrollable::Style { container: container::Style::default(), vertical_rail: riel, horizontal_rail: riel, gap: None }
+            }),
         // Cuotas: solo cuando hay un agente real que las consume (divulgación progresiva).
         if app.panes.iter().any(|p| p.agent) { limits_footer(app) } else { Space::with_height(0).into() },
     ];
-    row![
-        container(body).width(Length::Fixed(SIDEBAR_W - 1.0)).height(Length::Fill).style(theme::surface(SIDEBAR)),
-        theme::rule(true),
-    ]
-    .into()
+    // Tarjeta flotante: esquinas redondeadas como el terminal; el margen lo da el marco.
+    container(body).width(Length::Fixed(SIDEBAR_W - 1.0)).height(Length::Fill).clip(true).style(theme::card(SIDEBAR)).into()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -356,7 +437,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
 /// Botón de una pestaña del workspace `key` (en la posición `i`); `active` si es la visible con el foco.
 fn boton_pestana<'a>(app: &'a App, key: &str, i: usize, tab: &layout::Tab, active: bool) -> Element<'a, Message> {
     let pane = app.panes.iter().find(|p| p.id == tab.focus);
-    let name = pane.map_or("?".to_string(), |p| etiqueta_pestana(p, app.roles.get(&p.name).map(String::as_str)));
+    let name = pane.map_or("?".to_string(), |p| nombre_de_pestana(p, app.roles.get(&p.name).map(String::as_str)));
     let n = tab.root.ids().len();
     // Un shell normal es solo su nombre. Un agente real (lanzado por galgo o con hooks) suma su estado y, si
     // espera algo de ti, un contador de pendientes.
@@ -446,7 +527,7 @@ struct Item<'a> {
 
 /// Anchura estimada de una pestaña suelta: su nombre más el icono, el contador y la ×.
 fn ancho_pestana(app: &App, tab: &layout::Tab) -> f32 {
-    let nombre = app.panes.iter().find(|p| p.id == tab.focus).map_or(1, |p| etiqueta_pestana(p, app.roles.get(&p.name).map(String::as_str)).chars().count());
+    let nombre = app.panes.iter().find(|p| p.id == tab.focus).map_or(1, |p| nombre_de_pestana(p, app.roles.get(&p.name).map(String::as_str)).chars().count());
     70.0 + ANCHO_CHAR * nombre.min(40) as f32
 }
 
@@ -547,7 +628,19 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     // Las pestañas ocupan lo que sobra y se encajan con su anchura real (responsive). Los controles de la derecha
     // van fuera de ese hueco: siempre se ven enteros.
     // Las pestañas no van aquí: van en su fila de píldoras, dentro de la tarjeta del terminal (`pestanas_fila`).
-    let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), Space::with_width(Length::Fill)]
+    let focus_proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
+    let agente = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
+    let migas = row![
+        text("galgo.").size(theme::BODY_SIZE).color(TEXT),
+        text("│").size(theme::BODY_SIZE).color(theme::DIM),
+        text(format!("{focus_proyecto} / {agente}")).size(theme::SMALL_SIZE).color(theme::TEXT_SOFT).wrapping(iced::widget::text::Wrapping::None),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let buscar = theme::btn(row![text("Buscar").size(theme::SMALL_SIZE).color(TEXT), theme::keycap("⌘K")].spacing(8).align_y(Alignment::Center))
+        .padding([4, 10])
+        .on_press(Message::OpenPalette);
+    let mut bar = row![mouse_area(Space::with_width(78.0)).on_press(Message::DragWindow), migas, mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow)]
         .spacing(4)
         .align_y(Alignment::Center)
         .height(TABS_H);
@@ -567,7 +660,7 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
         .push(proyecto_control(app))
         // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
         .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(MUTED).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })
-        .push(icon_button(text("⌘").size(14).color(MUTED).into(), "Paleta de comandos  ⌘⇧P", Message::OpenPalette))
+        .push(buscar)
         .push(Space::with_width(8));
     column![container(bar).width(Length::Fill).style(theme::surface(SIDEBAR)), theme::rule(false)].into()
 }
@@ -1329,3 +1422,33 @@ mod barra_tests {
         assert_eq!(ventana_visible(&[900.0, 100.0], 0, 300.0), Some((0, 1)));
     }
 }
+
+#[cfg(test)]
+mod barra_tests_f2 {
+    use super::*;
+
+    /// F2 (captura): el programa se lee entero («OpenCode», nunca «opencod/e»); la pestaña lleva el nombre del agente.
+    #[test]
+    fn programa_entero_y_pestana_con_nombre_de_agente() {
+        assert_eq!(programa_visible("opencode"), "OpenCode");
+        assert_eq!(programa_visible("pi"), "PI");
+        assert_eq!(programa_visible("claude"), "Claude");
+        let mut p = crate::tests::pane_info(1, "coordinador", Status::Idle);
+        p.agent = true;
+        p.programa = Some("claude".into());
+        assert_eq!(nombre_de_pestana(&p, None), "coordinador", "la pestaña de un agente lleva su nombre");
+        p.agent = false;
+        assert_ne!(nombre_de_pestana(&p, None), "coordinador", "un shell no se confunde con el agente");
+    }
+
+    /// F2 (captura): un nombre largo se recorta con «…» y no se parte en dos líneas.
+    #[test]
+    fn nombre_largo_se_recorta_con_elipsis() {
+        let largo = "revisor-accesibilidad-y-contraste";
+        let corto = sidebar::recortar(largo, 18);
+        assert!(corto.ends_with('…'));
+        assert_eq!(corto.chars().count(), 18);
+        assert_eq!(sidebar::recortar("coordinador", 18), "coordinador");
+    }
+}
+
