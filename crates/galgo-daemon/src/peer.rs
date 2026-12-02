@@ -100,20 +100,78 @@ pub fn ruta_ejecutable(pid: i32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Quien conecta es la interfaz de galgo: un ejecutable llamado `galgo-gui` que está junto al daemon. En la build de
-/// pruebas, cualquier `galgo-gui`. Un proceso desligado de un agente (doble fork, setsid) no pasa: no es la persona.
+/// Quien conecta es la interfaz de galgo: un ejecutable llamado exactamente `galgo-gui` que está en una de las carpetas de
+/// instalación conocidas (ver `es_gui_en`). En la build de pruebas, cualquier `galgo-gui`.
 pub fn es_la_gui(pid: i32, dir_del_daemon: Option<&std::path::Path>) -> bool {
     let Some(ruta) = ruta_ejecutable(pid) else { return false };
-    let ruta = std::path::Path::new(&ruta);
-    if ruta.file_name().map_or(true, |n| n != "galgo-gui") {
+    if cfg!(feature = "pruebas") {
+        return std::path::Path::new(&ruta).file_name().is_some_and(|n| n == "galgo-gui");
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    es_gui_en(std::path::Path::new(&ruta), dir_del_daemon, home.as_deref())
+}
+
+/// La decisión de `es_la_gui`, sin procesos: el ejecutable (resuelto) se llama `galgo-gui` y está en la carpeta del daemon,
+/// en `~/.galgo/bin`, en `~/Applications/galgo.app/Contents/MacOS` o en `/Applications/galgo.app/Contents/MacOS`. Las rutas
+/// se comparan resueltas (macOS: /var es /private/var; un enlace se sigue hasta su destino). Nada más: ni el PATH ni /tmp.
+pub fn es_gui_en(exe: &std::path::Path, dir_del_daemon: Option<&std::path::Path>, home: Option<&std::path::Path>) -> bool {
+    let Ok(real) = exe.canonicalize() else { return false };
+    if real.file_name().is_none_or(|n| n != "galgo-gui") {
         return false;
     }
-    if cfg!(feature = "pruebas") {
-        return true;
+    let Some(padre) = real.parent() else { return false };
+    let mut permitidas: Vec<std::path::PathBuf> = Vec::new();
+    permitidas.extend(dir_del_daemon.map(std::path::Path::to_path_buf));
+    if let Some(h) = home {
+        permitidas.push(h.join(".galgo").join("bin"));
+        permitidas.push(h.join("Applications").join("galgo.app").join("Contents").join("MacOS"));
     }
-    // Las rutas se comparan resueltas (macOS: /var es /private/var).
-    let (Some(dir), Some(padre)) = (dir_del_daemon, ruta.parent()) else { return false };
-    matches!((dir.canonicalize(), padre.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    permitidas.push(std::path::PathBuf::from("/Applications/galgo.app/Contents/MacOS"));
+    let normal = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let padre = normal(padre);
+    permitidas.iter().any(|d| normal(d) == padre)
+}
+
+#[cfg(test)]
+mod gui_ubicacion_tests {
+    use super::*;
+
+    /// Un galgo-gui en cada ubicación permitida es la persona; en el resto, no.
+    #[test]
+    fn la_gui_se_reconoce_en_sus_carpetas_de_instalacion_y_nada_mas() {
+        let base = std::env::temp_dir().join(format!("galgo-gui-ubic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let daemon = base.join("daemon");
+        let ajena = base.join("ajena");
+        for d in [home.join(".galgo/bin"), home.join("Applications/galgo.app/Contents/MacOS"), daemon.clone(), ajena.clone()] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        let exe = |d: &std::path::Path, n: &str| {
+            let p = d.join(n);
+            std::fs::write(&p, "x").unwrap();
+            p
+        };
+        // Permitidas.
+        assert!(es_gui_en(&exe(&daemon, "galgo-gui"), Some(&daemon), Some(&home)), "junto al daemon");
+        assert!(es_gui_en(&exe(&home.join(".galgo/bin"), "galgo-gui"), Some(&daemon), Some(&home)), "~/.galgo/bin");
+        assert!(es_gui_en(&exe(&home.join("Applications/galgo.app/Contents/MacOS"), "galgo-gui"), Some(&daemon), Some(&home)), "~/Applications/galgo.app");
+        // Rechazadas.
+        assert!(!es_gui_en(&exe(&ajena, "galgo-gui"), Some(&daemon), Some(&home)), "carpeta ajena");
+        assert!(!es_gui_en(&exe(&home.join(".galgo/bin"), "galgo-gui2"), Some(&daemon), Some(&home)), "nombre parecido");
+        assert!(!es_gui_en(&exe(&home.join(".galgo/bin"), "galgo_gui"), Some(&daemon), Some(&home)), "nombre parecido (guion bajo)");
+        assert!(!es_gui_en(&exe(&ajena, "nc"), Some(&daemon), Some(&home)), "otro programa");
+        // Un enlace dentro de una carpeta permitida que apunta fuera: se sigue hasta su destino, que es ajeno.
+        let destino = exe(&ajena, "galgo-gui-real");
+        let enlace = home.join(".galgo/bin/galgo-gui");
+        std::fs::remove_file(&enlace).ok();
+        std::os::unix::fs::symlink(&destino, &enlace).unwrap();
+        assert!(!es_gui_en(&enlace, Some(&daemon), Some(&home)), "enlace que apunta fuera");
+        // Sin HOME solo cuenta la carpeta del daemon.
+        assert!(!es_gui_en(&exe(&home.join(".galgo/bin"), "galgo-gui-2"), Some(&daemon), None));
+        assert!(es_gui_en(&exe(&daemon, "galgo-gui"), Some(&daemon), None));
+        std::fs::remove_dir_all(&base).ok();
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
