@@ -268,7 +268,7 @@ mod tests {
 
     fn agente(id: u32, status: Status, hooked: bool, desde: Option<u64>) -> PaneInfo {
         PaneInfo {
-            mcp_sin_sesion: vec![],
+            mcp_sin_sesion: vec![], propietario: None, huerfana: false,
             id,
             name: format!("a{id}"),
             status,

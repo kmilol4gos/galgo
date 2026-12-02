@@ -98,6 +98,10 @@ pub fn agents_sorted(panes: &[PaneInfo]) -> Vec<&PaneInfo> {
 
 /// Proveedor del agente: el que midió el uso si lo hay; si no, el nombre del programa que lanza el panel.
 pub fn provider(p: &PaneInfo) -> String {
+    // Una terminal que abrió un agente se dice así, con su dueño (y «huérfana» si el dueño ya no está).
+    if let Some(dueno) = &p.propietario {
+        return if p.huerfana { format!("terminal · huérfana de {dueno}") } else { format!("terminal · de {dueno}") };
+    }
     if let Some(u) = &p.usage {
         return u.agent.clone();
     }
@@ -136,7 +140,7 @@ mod tests {
     use galgo_proto::Status;
 
     fn pane(id: u32, ws: Option<&str>, status: Status) -> PaneInfo {
-        PaneInfo { mcp_sin_sesion: vec![],
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false,
             id,
             name: format!("p{id}"),
             status,
@@ -215,7 +219,7 @@ mod carpeta_tests {
         assert_eq!(folder_label(Some("/Users/x/proyecto"), "/Users/x"), "proyecto");
         assert_eq!(folder_label(Some("/Users/x"), "/Users/x"), "~");
         assert_eq!(folder_label(None, "/Users/x"), "sin proyecto");
-        let mut p = PaneInfo { mcp_sin_sesion: vec![], id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
+        let mut p = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
         let arbol = tree_with_home(std::slice::from_ref(&p), "/Users/x");
         assert_eq!(arbol[0].name, "~");
         p.cwd = Some("/Users/x/nexo".into());

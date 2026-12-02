@@ -281,7 +281,7 @@ mod tests {
     }
 
     fn pane_without() -> PaneInfo {
-        PaneInfo { mcp_sin_sesion: vec![],
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false,
             id: 1,
             name: "p".into(),
             status: galgo_proto::Status::Idle,
