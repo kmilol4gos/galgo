@@ -128,10 +128,19 @@ fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
         .align_y(Alignment::Center),
     ]
     .spacing(3);
+    // Resalte de 2 s de los agentes que acaba de crear un equipo: borde ámbar mientras dura.
+    let nuevo = app.resaltes_equipo.as_ref().is_some_and(|(ids, _)| ids.contains(&pane.id));
+    let estilo = theme::row(selected);
     theme::btn(container(cuerpo).width(Length::Fill).padding([6, 10]).clip(true))
         .padding(0)
         .width(Length::Fill)
-        .style(theme::row(selected))
+        .style(move |t: &iced::Theme, st| {
+            let mut s = estilo(t, st);
+            if nuevo {
+                s.border = iced::Border { color: theme::BLOCKED, width: 2.0, radius: 8.0.into() };
+            }
+            s
+        })
         .on_press(Message::Select(pane.id))
         .into()
 }

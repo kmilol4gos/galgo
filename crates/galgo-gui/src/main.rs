@@ -279,6 +279,8 @@ struct App {
     reinicio_confirmar: Option<(usize, usize)>,
     /// Equipos que un agente acaba de crear y que la persona aún no ha visto: (creador, nombres, ids de sus paneles).
     equipos_avisos: Vec<(String, Vec<String>, Vec<u32>)>,
+    /// Agentes recién creados por un equipo (ids) y cuándo empezó el resalte de 2 s.
+    resaltes_equipo: Option<(Vec<u32>, std::time::Instant)>,
     /// Llegó un aviso mientras había una lectura en vuelo: al volver, se pide otra (el daemon no avisa dos veces del
     /// mismo cambio, así que sin esto la pantalla se quedaría vieja).
     refresh_wanted: bool,
@@ -515,6 +517,8 @@ enum Message {
     VersionLeida(Result<serde_json::Value, String>),
     EquiposLeidos(Result<serde_json::Value, String>),
     OcultarEquipo,
+    /// Fin del resalte de 2 s de los agentes nuevos; solo vale si es el resalte vigente (mismo instante).
+    FinResalte(std::time::Instant),
     CerrarEquipo,
     PedirReinicio,
     CancelarReinicio,
@@ -2890,11 +2894,23 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::EquiposLeidos(Ok(v)) => {
+            let mut tareas = Vec::new();
             for e in v.as_array().cloned().unwrap_or_default() {
                 let creador = e["creador"].as_str().unwrap_or("").to_string();
                 let nombres: Vec<String> = e["nombres"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 let ids: Vec<u32> = e["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
+                // Solo un equipo que no estaba en la lista resalta: el refresco los vuelve a leer.
+                let ya = app.equipos_avisos.iter().any(|(_, _, i)| *i == ids);
+                if !ids.is_empty() && !ya {
+                    tareas.push(resaltar(app, ids.clone()));
+                }
                 app.equipos_avisos.push((creador, nombres, ids));
+            }
+            Task::batch(tareas)
+        }
+        Message::FinResalte(t) => {
+            if app.resaltes_equipo.as_ref().is_some_and(|(_, u)| *u == t) {
+                app.resaltes_equipo = None;
             }
             Task::none()
         }
@@ -3479,15 +3495,17 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 }
             }
             // Layout automático: el manager a la izquierda y los workers apilados a la derecha, en una pestaña nueva.
+            let nuevos: Vec<u32> = manager_id.into_iter().chain(trabajadores.iter().copied()).collect();
+            let resalte = resaltar(app, nuevos);
             let foco = manager_id.or(trabajadores.first().copied());
             if let (Some(root), Some(foco)) = (team_tree(manager_id, &trabajadores), foco) {
                 let i = app.layouts.push_tab(&key, root, foco);
                 if let Some(ws) = app.layouts.by_key.get_mut(&key) {
                     ws.active = i;
                 }
-                return Task::batch([load_panes(), select(app, foco)]);
+                return Task::batch([load_panes(), select(app, foco), resalte]);
             }
-            load_panes()
+            Task::batch([load_panes(), resalte])
         }
         Message::OpenAgentForm => {
             app.agent_form = Some(AgentForm::para(app));
@@ -4831,6 +4849,13 @@ pub fn texto_reinicio(paneles: usize, claudes: usize) -> String {
 }
 
 /// Aviso corto y no bloqueante de un equipo creado por un agente: «claude creó planner, impl y rev».
+/// Resalta 2 s los agentes nuevos: guarda sus ids y programa el fin (solo el resalte vigente se apaga).
+fn resaltar(app: &mut App, ids: Vec<u32>) -> Task<Message> {
+    let t = std::time::Instant::now();
+    app.resaltes_equipo = Some((ids, t));
+    Task::perform(async move { tokio::time::sleep(Duration::from_secs(2)).await; t }, Message::FinResalte)
+}
+
 fn aviso_equipo(app: &App) -> Element<'_, Message> {
     use iced::widget::{button, row, Space};
     use iced::Alignment;
@@ -4844,13 +4869,16 @@ fn aviso_equipo(app: &App) -> Element<'_, Message> {
     };
     let fila = row![
         text(format!("{creador} creó {lista}")).size(theme::BODY_SIZE).color(theme::TEXT),
-        Space::with_width(Length::Fill),
         button(text("Cerrar equipo").size(theme::SMALL_SIZE)).on_press(Message::CerrarEquipo).padding([4, 10]),
         button(text("Ocultar").size(theme::SMALL_SIZE)).on_press(Message::OcultarEquipo).padding([4, 10]),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    container(fila).padding([6, 12]).width(Length::Fill).style(theme::surface(theme::SIDEBAR)).into()
+    // Pastilla flotante: centrada sobre el terminal, con el tamaño de su contenido (no ocupa todo el ancho).
+    let pastilla = container(fila)
+        .padding([6, 8])
+        .style(theme::card(theme::SIDEBAR));
+    container(pastilla).width(Length::Fill).center_x(Length::Fill).into()
 }
 
 /// La barra permanente de versión: aparece cuando el daemon que corre no es de esta build. Nunca reinicia sola.
@@ -6844,6 +6872,26 @@ mod tests {
         app.palette = Some(String::new());
         let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))));
         assert_eq!(app.selected, Some(1), "con la paleta abierta el clic no cambia el foco");
+    }
+
+    /// F3: un equipo nuevo resalta sus agentes 2 s; repetir la lista no reinicia el resalte; un fin viejo no lo apaga.
+    #[test]
+    fn equipo_nuevo_resalta_y_el_refresco_no_lo_reinicia() {
+        let mut app = App::default();
+        let equipo = serde_json::json!([{ "creador": "claude", "nombres": ["a", "b"], "ids": [7, 8] }]);
+        let _ = update(&mut app, Message::EquiposLeidos(Ok(equipo.clone())));
+        let (ids, t1) = app.resaltes_equipo.clone().expect("un equipo nuevo resalta");
+        assert_eq!(ids, vec![7, 8]);
+        // El refresco vuelve a traer el mismo equipo: el resalte sigue con su mismo instante.
+        let _ = update(&mut app, Message::EquiposLeidos(Ok(equipo)));
+        assert_eq!(app.resaltes_equipo.as_ref().map(|(_, t)| *t), Some(t1), "repetir la lista no reinicia el resalte");
+        assert_eq!(app.equipos_avisos.len(), 2, "cada lectura añade su aviso; el resalte solo cuenta una vez");
+        // Un fin con otro instante (viejo) no apaga el resalte vigente.
+        let viejo = t1 - std::time::Duration::from_secs(1);
+        let _ = update(&mut app, Message::FinResalte(viejo));
+        assert!(app.resaltes_equipo.is_some(), "un fin viejo no apaga el resalte");
+        let _ = update(&mut app, Message::FinResalte(t1));
+        assert!(app.resaltes_equipo.is_none(), "el fin del resalte vigente lo apaga");
     }
 
     /// r13 M5: Cmd+1 vuelve a la pestaña activa del workspace, no a su primer panel.
