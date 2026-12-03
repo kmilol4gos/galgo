@@ -6528,7 +6528,8 @@ mod crear_equipo_tests {
         assert_eq!(d.state.lock().unwrap().creaciones[&1].len(), propuestas::MAX_CREACIONES_HORA);
     }
 
-    /// El escenario del ataque: un agente creado abre una terminal suya, copia `sleep` como `claude`, lo deja corriendo
+    /// El escenario del ataque: un agente creado abre una terminal suya, pone `sleep` con el nombre `claude` (un enlace:
+    /// macOS mata una copia de un binario del sistema), lo deja corriendo
     /// y pide crear agentes desde esa terminal. Antes bastaba (la terminal no llevaba la marca y un descendiente llamado
     /// claude la hacía «Claude»). Ahora la terminal hereda la marca, y además una terminal de agente nunca crea.
     /// Lanza paneles reales con /bin/sh y los cierra al final.
@@ -6546,10 +6547,11 @@ mod crear_equipo_tests {
         for id in [1, 2] {
             st.panes.get_mut(&id).unwrap().cwd = Some(dir.to_string_lossy().into_owned());
         }
+        st.next_pane = 100; // las terminales no reutilizan los ids de los paneles de prueba
         let d = daemon_con(st);
         let falso = dir.join("claude");
         let abrir = |dueno: u32, etiqueta: &str| {
-            let comando = format!("cp /bin/sleep '{}' && '{}' 30", falso.display(), falso.display());
+            let comando = format!("ln -sf /bin/sleep '{}' && '{}' 30", falso.display(), falso.display());
             let v = r.block_on(d.handle(Some(dueno), Request::TerminalAbrir { cwd: Some(dir.to_string_lossy().into_owned()), comando: Some(comando), etiqueta: Some(etiqueta.into()) })).unwrap();
             v["id"].as_u64().unwrap() as u32
         };
@@ -6560,6 +6562,7 @@ mod crear_equipo_tests {
         while Instant::now() < hasta && !std::process::Command::new("pgrep").arg("-f").arg(falso.to_string_lossy().as_ref()).output().map(|o| o.status.success()).unwrap_or(false) {
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(espera_claude(&d, t_hijo) && espera_claude(&d, t_jefe), "el falso claude corre dentro de las dos terminales");
         assert!(d.state.lock().unwrap().panes[&t_hijo].creado_por_propuesta, "la terminal hereda la marca de su dueño");
         assert!(!d.state.lock().unwrap().panes[&t_jefe].creado_por_propuesta);
         let pide = |desde: u32| r.block_on(d.handle(Some(desde), Request::Proponer { proyecto: None, agentes: vec![agente("colado", "pi", None)] }));
@@ -6575,22 +6578,73 @@ mod crear_equipo_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Un panel lanzado (Spawn) por un agente creado por otro hereda la marca: tampoco crea.
+    /// Espera (hasta 5 s) a que el panel `id` tenga un claude corriendo dentro (o al revés).
+    fn espera_claude(d: &Arc<Daemon>, id: u32) -> bool {
+        let hasta = Instant::now() + Duration::from_secs(5);
+        loop {
+            let si = d.state.lock().unwrap().panes.get(&id).is_some_and(|p| p.es_claude());
+            if si || Instant::now() > hasta {
+                return si;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn lanzar(r: &tokio::runtime::Runtime, d: &Arc<Daemon>, desde: Option<u32>, nombre: &str, cmd: Vec<String>, dir: &std::path::Path) -> u32 {
+        let lanza = Request::Spawn {
+            name: nombre.into(), cmd, cwd: Some(dir.to_string_lossy().into_owned()), manager: None, inject: false, rows: 24, cols: 80,
+            workspace: Some("plataforma".into()), worktree: None, orquestador: false, propuesta: None, claude_argv: None,
+        };
+        r.block_on(d.handle(desde, lanza)).unwrap()["id"].as_u64().unwrap() as u32
+    }
+
+    /// (a) y (d): paneles de la persona. En uno escribe `claude` a mano (una copia de sleep llamada claude, en primer plano) y en otro corre una
+    /// copia de sleep llamada claude: los dos crean agentes (es la propia persona, el mismo nivel de confianza).
+    /// (c): un panel lanzado con `galgo spawn` por un agente creado hereda su marca y no crea, aunque corra «claude».
+    /// Paneles reales con /bin/sh; se cierran al final.
     #[test]
-    fn un_panel_lanzado_por_un_agente_creado_hereda_la_marca() {
+    fn la_persona_crea_desde_un_claude_a_mano_y_un_panel_lanzado_por_un_creado_no() {
+        std::env::set_var("SHELL", "/bin/sh");
         let r = rt();
+        let dir = std::env::temp_dir().join(format!("galgo-claude-a-mano-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("falso")).unwrap();
+        let stub = dir.join("claude");
+        // Un ejecutable que se queda en primer plano y en ps sale como «claude»: un enlace a sleep (macOS mata una copia de
+        // un binario del sistema por su firma de código; el enlace ejecuta el original con el nombre «claude»).
+        std::os::unix::fs::symlink("/bin/sleep", &stub).unwrap();
+        let falso = dir.join("falso").join("claude");
         let mut st = State { epoch: 0, ..State::default() };
         let _pi = vivo(&mut st, 1, "pi-creado", true, Status::Idle);
         st.panes.get_mut(&1).unwrap().creado_por_propuesta = true;
+        st.panes.get_mut(&1).unwrap().workspace = Some("plataforma".into());
+        st.next_pane = 100; // los paneles lanzados no reutilizan el id del panel de prueba
         let d = daemon_con(st);
-        let lanza = Request::Spawn {
-            name: "otro".into(), cmd: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()], cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
-            manager: None, inject: false, rows: 24, cols: 80, workspace: Some("plataforma".into()), worktree: None, orquestador: false, propuesta: None, claude_argv: None,
-        };
-        let v = r.block_on(d.handle(Some(1), lanza)).unwrap();
-        let id = v["id"].as_u64().unwrap() as u32;
-        assert!(d.state.lock().unwrap().panes[&id].creado_por_propuesta);
-        let _ = r.block_on(d.kill_pane(&id.to_string()));
+        // (a) Panel de la persona: un shell; luego escribe claude a mano.
+        let a = lanzar(&r, &d, None, "persona-a", vec!["/bin/sh".into(), "-i".into()], &dir);
+        assert!(!d.state.lock().unwrap().panes[&a].es_claude(), "un shell solo aún no es Claude");
+        r.block_on(d.handle(None, Request::Send { pane: a.to_string(), text: format!("{} 30", stub.display()), enter: true })).unwrap();
+        assert!(espera_claude(&d, a), "claude escrito a mano en el shell");
+        // (d) Panel de la persona que corre una copia de sleep llamada claude.
+        let guion = format!("ln -sf /bin/sleep '{}' && '{}' 30 & wait", falso.display(), falso.display());
+        let dd = lanzar(&r, &d, None, "persona-d", vec!["/bin/sh".into(), "-c".into(), guion.clone()], &dir);
+        assert!(espera_claude(&d, dd));
+        // (c) Lo mismo, pero lanzado por un agente creado (pi-creado, galgo spawn desde su panel).
+        let c = lanzar(&r, &d, Some(1), "lanzado-c", vec!["/bin/sh".into(), "-c".into(), guion], &dir);
+        assert!(espera_claude(&d, c), "corre «claude»: lo que lo frena es la marca heredada");
+        assert!(d.state.lock().unwrap().panes[&c].creado_por_propuesta);
+        let pide = |desde: u32, nombre: &str| r.block_on(d.handle(Some(desde), Request::Proponer { proyecto: None, agentes: vec![agente(nombre, "pi", None)] }));
+        let mut cerrar = vec![a, dd, c];
+        for (desde, nombre) in [(a, "hecho-a"), (dd, "hecho-d")] {
+            let v = pide(desde, nombre).unwrap_or_else(|e| panic!("la persona crea desde su panel: {e}"));
+            assert_eq!(v["creados"][0]["nombre"], nombre, "{v}");
+            cerrar.extend(d.state.lock().unwrap().panes.values().filter(|p| p.name == nombre).map(|p| p.id));
+        }
+        let err = pide(c, "colado-c").unwrap_err().to_string();
+        assert!(err.contains("no crea agentes"), "{err}");
+        for id in cerrar {
+            let _ = r.block_on(d.kill_pane(&id.to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Crear con instrucciones: el aviso que recoge la GUI (EquiposNuevos) lleva el texto de cada una, y galgod.log deja
@@ -6602,6 +6656,7 @@ mod crear_equipo_tests {
         let mut st = State { epoch: 0, ..State::default() };
         claude(&mut st, 1, "jefe");
         st.panes.get_mut(&1).unwrap().cwd = Some(std::env::temp_dir().to_string_lossy().into_owned());
+        st.next_pane = 100;
         let d = daemon_con(st);
         let mut con = agente("lector", "pi", None);
         con.instrucciones = Some("Lee README.md\ny resume".into());
@@ -6611,6 +6666,7 @@ mod crear_equipo_tests {
         let avisos = r.block_on(d.handle(None, Request::EquiposNuevos)).unwrap();
         let e = &avisos[0];
         assert_eq!(e["creador"], "jefe");
+        assert!(d.state.lock().unwrap().panes.values().any(|p| p.name == "jefe"), "el creador sigue ahí");
         assert_eq!(e["instrucciones"], json!([{ "nombre": "lector", "texto": "Lee README.md\ny resume" }]), "solo los que llevan, con su texto");
         for id in e["ids"].as_array().unwrap() {
             let _ = r.block_on(d.kill_pane(&id.to_string()));

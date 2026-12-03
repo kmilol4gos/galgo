@@ -184,6 +184,36 @@ pub fn modelo_pi_valido(m: &str) -> bool {
         && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
 }
 
+/// Es claude el programa que corre: el primer argumento de la línea de órdenes (no un argumento que se llame «claude»).
+fn es_claude_args(args: &str) -> bool {
+    args.split_whitespace().next().is_some_and(|t| t.rsplit('/').next() == Some("claude"))
+}
+
+/// Un proceso claude entre los descendientes de `raiz` (la misma búsqueda que los agentes, pero solo de claude).
+pub fn claude_en_salida_ps(salida: &str, raiz: u32) -> bool {
+    let mut filas: Vec<(u32, u32, &str)> = Vec::new();
+    for linea in salida.lines() {
+        let Some((pid, resto)) = linea.trim_start().split_once(char::is_whitespace) else { continue };
+        let Some((ppid, args)) = resto.trim_start().split_once(char::is_whitespace) else { continue };
+        if let (Ok(p), Ok(pp)) = (pid.parse::<u32>(), ppid.parse::<u32>()) {
+            filas.push((p, pp, args.trim()));
+        }
+    }
+    let mut pendientes = vec![raiz];
+    let mut vistos = std::collections::HashSet::new();
+    while let Some(padre) = pendientes.pop() {
+        for (hijo, _, args) in filas.iter().filter(|(_, pp, _)| *pp == padre) {
+            if vistos.insert(*hijo) {
+                if es_claude_args(args) {
+                    return true;
+                }
+                pendientes.push(*hijo);
+            }
+        }
+    }
+    false
+}
+
 /// El primer programa de un guion de shell (`claude …; exec zsh -i`): la primera palabra, con o sin comillas simples.
 fn primer_programa(guion: &str) -> &str {
     let g = guion.trim_start();
@@ -213,9 +243,23 @@ pub fn arranque_es_claude(cmd: &[String]) -> bool {
 }
 
 impl Pane {
-    /// Es un agente de Claude: el panel se lanzó como Claude (ver `arranque_es_claude`).
+    /// Claude corre en el panel como descendiente de su shell (la persona escribió `claude` a mano en un panel suyo).
+    pub fn claude_en_descendencia(&self) -> bool {
+        let Some(pid) = self.pid else { return false };
+        let salida = Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid=,args="])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        claude_en_salida_ps(&salida, pid)
+    }
+
+    /// Es un agente de Claude: se lanzó como Claude (`arranque_es_claude`), o corre claude dentro de su shell. Lo segundo
+    /// es el caso principal de la persona: abre un panel, escribe `claude` y le pide agentes. No abre una puerta a los
+    /// agentes: quien llama a esto (`crear_equipo`) rechaza antes los paneles con la marca de creado (heredada por sus
+    /// terminales y paneles lanzados) y toda terminal abierta por un agente; lo que queda son paneles de la persona.
     pub fn es_claude(&self) -> bool {
-        arranque_es_claude(&self.cmd)
+        arranque_es_claude(&self.cmd) || self.claude_en_descendencia()
     }
 }
 
@@ -443,7 +487,14 @@ mod tests {
     }
 
     #[test]
-    fn claude_es_el_comando_de_arranque_no_un_descendiente_ni_un_argumento() {
+    fn claude_se_reconoce_entre_los_descendientes_no_en_la_linea_del_shell() {
+        let ps = "  100 1 /bin/zsh -i\n  101 100 claude --mcp-config y\n  200 1 /bin/zsh -i\n  201 200 sleep 9 claude\n  202 200 less claude/notas.md\n";
+        assert!(claude_en_salida_ps(ps, 100), "claude es hijo del shell");
+        assert!(!claude_en_salida_ps(ps, 200), "un argumento que se llama claude no cuenta");
+    }
+
+    #[test]
+    fn claude_como_comando_de_arranque() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(arranque_es_claude(&v(&["claude"])));
         assert!(arranque_es_claude(&v(&["/usr/local/bin/claude", "--settings", "x"])));
@@ -451,6 +502,7 @@ mod tests {
         assert!(arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "claude --model opus; exec /bin/zsh -i"])));
         assert!(arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "'/opt/bin/claude' '--settings' '{}'; exec /bin/zsh -i"])));
         // Un shell sin más, aunque luego corra claude dentro, no es Claude.
+        // Solo el arranque: un shell sin más no lo es por su comando (sí por un claude descendiente, ver es_claude).
         assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i"])));
         assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "sleep 60 claude; exec /bin/zsh -i"])), "un argumento que se llama claude no cuenta");
         assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "less claude/notas.md"])));
