@@ -20,21 +20,54 @@ pub struct Pantalla {
     pub ultima: String,
 }
 
-/// La huella de una pantalla ignora lo que se mueve sin que haya avance: la línea del spinner (la que ofrece
-/// interrumpir, con su reloj y sus tokens) y los símbolos (spinners). Letras y cifras cuentan: un test que imprime, o
-/// un contador «[12/300]», es avance. Devuelve también la última línea con algo de texto, sin controles.
+/// Una palabra que solo mide el paso del tiempo o el gasto: «57s», «2m», «1h», «(3m», «336», «1.2k» delante de
+/// «tokens», y la propia «tokens». Claude pone relojes en la línea de la herramienta y en la del spinner.
+fn es_reloj(palabra: &str, siguiente: Option<&str>) -> bool {
+    let p = palabra.trim_matches(|c: char| !c.is_alphanumeric() && c != '.');
+    if p.is_empty() {
+        return false;
+    }
+    if p == "tokens" {
+        return true;
+    }
+    let cifras = p.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unidad = &p[cifras.len()..];
+    let numero = !cifras.is_empty() && cifras.chars().all(|c| c.is_ascii_digit() || c == '.');
+    numero && (matches!(unidad, "s" | "m" | "h" | "ms" | "min") || (matches!(unidad, "" | "k") && siguiente.is_some_and(|s| s.starts_with("tokens"))))
+}
+
+/// Líneas de la interfaz del agente que no dicen qué hace (barra de estado, atajos, consejos, el spinner).
+fn es_interfaz(l: &str) -> bool {
+    let t = l.trim();
+    ["interrupt", "shift+tab", "for shortcuts", "ctrl+", "Tip:", "tokens)", "/effort"].iter().any(|m| t.contains(m)) || t.starts_with('❯')
+}
+
+/// La huella de una pantalla ignora lo que se mueve sin que haya avance: las líneas de la interfaz (la que ofrece
+/// interrumpir, el spinner, los consejos que van y vienen), relojes y cuentas de tokens (en cualquier línea) y los
+/// símbolos (spinners). Letras y demás cifras cuentan: un test que imprime,
+/// o un contador «[12/300]», es avance. Devuelve también la última línea que dice algo (no la barra de estado), sin
+/// controles.
 pub fn huella_pantalla(contenido: &str) -> (u64, String) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut ultima = "";
     for l in contenido.lines() {
-        if l.chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+        if l.chars().filter(|c| c.is_alphanumeric()).count() >= 3 && !es_interfaz(l) {
             ultima = l.trim();
         }
-        if l.to_lowercase().contains("interrupt") {
+        // La interfaz (barra de estado, atajos, consejos que aparecen y desaparecen, el spinner) no es avance.
+        if es_interfaz(l) || l.to_lowercase().contains("interrupt") {
             continue;
         }
-        for c in l.chars().filter(|c| c.is_alphanumeric()) {
-            c.hash(&mut h);
+        let palabras: Vec<&str> = l.split_whitespace().collect();
+        for (i, w) in palabras.iter().enumerate() {
+            // Un símbolo suelto (el «⏺» que parpadea, un spinner) no cuenta, ni como separador.
+            if es_reloj(w, palabras.get(i + 1).copied()) || !w.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            for c in w.chars().filter(|c| c.is_alphanumeric()) {
+                c.hash(&mut h);
+            }
+            ' '.hash(&mut h);
         }
         '\n'.hash(&mut h);
     }
@@ -199,6 +232,24 @@ mod tests {
         let c = huella_pantalla("> haz x\n✶ Pensando… (3m 4s · esc to interrupt)\n  compilando galgo\n");
         assert_ne!(a.0, c.0, "texto nuevo es avance");
         assert_ne!(huella_pantalla("[12/300] tests\n").0, huella_pantalla("[13/300] tests\n").0, "un contador que sube es avance");
+        // Claude 2.1: el reloj va en la línea de la herramienta y en el spinner, sin «interrupt» (visto en la prueba real).
+        let claude = |t: &str, tok: &str| {
+            huella_pantalla(&format!(
+                "⏺ Lo ejecuto en primer plano.\n  Running medir_lento.py · {t}\n  ⎿  $ python3 medir_lento.py ({t} · 2 lines)\n     (ctrl+b to run in background)\n· Pouncing… ({t} · ↓ {tok} tokens)\n  ⎿  Tip: Send a message mid-task to steer Claude\n❯ \n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n"
+            ))
+        };
+        assert_eq!(claude("2m 57s", "336").0, claude("3m 1s", "1.2k").0, "relojes y tokens no son avance");
+        // Igual, pero sin la línea del consejo (que aparece y desaparece) y con otro reloj.
+        let sin_consejo = huella_pantalla(
+            "⏺ Lo ejecuto en primer plano.\n  Running medir_lento.py · 3m 17s\n  ⎿  $ python3 medir_lento.py (3m 17s · 2 lines)\n     (ctrl+b to run in background)\n✶ Flowing… (3m 20s · ↓ 365 tokens)\n❯ \n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n",
+        );
+        assert_eq!(claude("2m 57s", "336").0, sin_consejo.0, "un consejo que aparece y desaparece no es avance");
+        assert_eq!(
+            huella_pantalla("⏺ Running medir_lento.py · 1m 57s\n").0,
+            huella_pantalla("  Running medir_lento.py · 2m 17s\n").0,
+            "el «⏺» que parpadea no es avance"
+        );
+        assert_eq!(claude("2m 57s", "336").1, "⎿  $ python3 medir_lento.py (2m 57s · 2 lines)", "la última línea es la de la herramienta, no la barra");
         assert_eq!(huella_pantalla("ok\nfin \u{7}de\u{200b} línea\n\n  ·  \n").1, "fin de línea");
         assert_eq!(huella_pantalla(&"z".repeat(500)).1.chars().count(), MAX_LINEA);
     }

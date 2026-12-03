@@ -148,8 +148,12 @@ comprobó él y qué es dicho por otros: un jefe que repite «256 tests» sin co
   (`GALGO_ATASCO_SECS`) avisa a quien la pidió: `⟦galgo #id agente atasco⟧` + `│ sin avance hace N min: <última línea
   visible>`. Un aviso por tarea y luego como mucho cada 5 min (`GALGO_ATASCO_REPETIR_SECS`) mientras siga igual. Avance es
   cualquier hook del agente (cada herramienta de Claude, cada evento de PI u OpenCode) o un cambio de su pantalla; para
-  la pantalla no cuentan la línea del spinner (la que ofrece interrumpir, con su reloj y sus tokens) ni los símbolos;
-  letras y cifras sí (un test que imprime, o un contador que sube, es avance). La pantalla se lee en el `tick` (cada 2 s)
+  la pantalla no cuentan las líneas de la interfaz (la barra que ofrece interrumpir, el spinner, los consejos «Tip:» que
+  aparecen y desaparecen), los relojes y cuentas de tokens de cualquier línea («(2m 57s · 2 lines)»), ni los símbolos
+  sueltos (el «⏺» que parpadea); el resto de letras y cifras sí (un test que imprime, o un contador que sube, es avance).
+  La «última línea visible» salta la barra de estado: con Claude es la de la herramienta en curso. Medido con Claude real
+  (2.1.336, haiku) dentro de un `python3` de 5 min sin salida: el jefe recibió el aviso a los ~3 min de la entrega; antes
+  de estos ajustes, el reloj de la línea de la herramienta y el consejo intermitente lo tapaban (no avisaba nunca). La pantalla se lee en el `tick` (cada 2 s)
   solo de los paneles vigilados, sin el estado tomado. Un agente que espera un permiso no está atascado: su hook ya avisa
   «necesita tu permiso» (tipo `bloqueado`). Un agente que no da hooks ni cambia la pantalla mientras piensa mucho rato da
   un aviso de más (falso positivo conocido); el de 15 min sigue igual.
