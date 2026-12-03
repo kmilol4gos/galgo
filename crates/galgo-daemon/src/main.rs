@@ -6649,8 +6649,12 @@ mod crear_equipo_tests {
         st.next_pane = 100; // las terminales no reutilizan los ids de los paneles de prueba
         let d = daemon_con(st);
         let falso = dir.join("claude");
+        // El enlace se crea una vez aquí: con un `ln -sf` en cada terminal, las dos lo rehacían a la vez y una podía
+        // ejecutarlo justo cuando la otra lo había borrado (fallo intermitente).
+        let _ = std::fs::remove_file(&falso);
+        std::os::unix::fs::symlink("/bin/sleep", &falso).unwrap();
         let abrir = |dueno: u32, etiqueta: &str| {
-            let comando = format!("ln -sf /bin/sleep '{}' && '{}' 30", falso.display(), falso.display());
+            let comando = format!("'{}' 30", falso.display());
             let v = r.block_on(d.handle(Some(dueno), Request::TerminalAbrir { cwd: Some(dir.to_string_lossy().into_owned()), comando: Some(comando), etiqueta: Some(etiqueta.into()) })).unwrap();
             v["id"].as_u64().unwrap() as u32
         };
@@ -6820,7 +6824,10 @@ mod crear_equipo_tests {
         r.block_on(d.handle(None, Request::Send { pane: a.to_string(), text: format!("{} 30", stub.display()), enter: true })).unwrap();
         assert!(espera_claude(&d, a), "claude escrito a mano en el shell");
         // (d) Panel de la persona que corre una copia de sleep llamada claude.
-        let guion = format!("ln -sf /bin/sleep '{}' && '{}' 30 & wait", falso.display(), falso.display());
+        // El enlace, una vez aquí (los dos paneles lo rehacían a la vez con `ln -sf`).
+        let _ = std::fs::remove_file(&falso);
+        std::os::unix::fs::symlink("/bin/sleep", &falso).unwrap();
+        let guion = format!("'{}' 30 & wait", falso.display());
         let dd = lanzar(&r, &d, None, "persona-d", vec!["/bin/sh".into(), "-c".into(), guion.clone()], &dir);
         assert!(espera_claude(&d, dd));
         // (c) Lo mismo, pero lanzado por un agente creado (pi-creado, galgo spawn desde su panel).
