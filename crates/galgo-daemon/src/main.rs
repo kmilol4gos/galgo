@@ -2560,6 +2560,7 @@ impl Daemon {
         self.autorizar(sender, &req)?;
         match req {
             Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador, propuesta, claude_argv } => {
+                let lanzador_creado = sender.and_then(|s| self.state.lock().unwrap().panes.get(&s).map(|p| p.creado_por_propuesta)).unwrap_or(false);
                 let rama = worktree.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
                 let (cwd, workspace) = match rama {
                     // Worktree propio: el panel arranca dentro, y el workspace sale del repo original, no del worktree.
@@ -2591,7 +2592,8 @@ impl Daemon {
                 let mut st = self.state.lock().unwrap();
                 if let Some(p) = st.panes.get_mut(&id) {
                     p.orquestador = orquestador;
-                    p.creado_por_propuesta = propuesta.is_some();
+                    // Un panel lanzado por un agente creado por otro hereda su marca: no escala lanzando otro panel.
+                    p.creado_por_propuesta = propuesta.is_some() || lanzador_creado;
                     p.claude_argv = claude_argv;
                 }
                 st.touch();
@@ -3277,10 +3279,10 @@ impl Daemon {
             }
             Request::TerminalAbrir { cwd, comando, etiqueta } => {
                 let dueno = sender.ok_or_else(|| anyhow!("solo un agente abre terminales"))?;
-                let (ws, dir) = {
+                let (ws, dir, creado_por_otro) = {
                     let st = self.state.lock().unwrap();
                     let p = st.panes.get(&dueno).ok_or_else(|| anyhow!("tu panel ya no existe"))?;
-                    (p.workspace.clone(), cwd.filter(|c| !c.trim().is_empty()).or_else(|| p.cwd_vivo()))
+                    (p.workspace.clone(), cwd.filter(|c| !c.trim().is_empty()).or_else(|| p.cwd_vivo()), p.creado_por_propuesta)
                 };
                 self.state.lock().unwrap().puede_abrir_terminal(dueno, ws.as_deref())?;
                 let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -3298,6 +3300,10 @@ impl Daemon {
                     None => format!("terminal-{}", self.state.lock().unwrap().next_pane + 1),
                 };
                 let (id, _) = self.spawn_pane(nombre, cmd, dir, None, false, 40, 140, ws, Some(dueno))?;
+                // La terminal hereda la marca de su dueño: un agente creado por otro no consigue crear desde una terminal suya.
+                if let Some(p) = self.state.lock().unwrap().panes.get_mut(&id) {
+                    p.creado_por_propuesta |= creado_por_otro;
+                }
                 self.notify.notify_waiters();
                 Ok(json!({ "id": id, "estado": "abierta", "nota": "una terminal normal, no un agente: no lleva la conexión de galgo" }))
             }
@@ -3597,6 +3603,10 @@ impl Daemon {
             let p = st.panes.get(&from).ok_or_else(|| anyhow!("no encuentro tu panel"))?;
             if p.creado_por_propuesta {
                 bail!("un agente creado por otro no crea agentes: solo lo hace un agente que tú creaste");
+            }
+            // Una terminal abierta por un agente es una shell, no un agente: aunque su comando sea claude, no crea.
+            if p.propietario.is_some() {
+                bail!("una terminal abierta por un agente no crea agentes");
             }
             if !p.es_claude() {
                 bail!("solo Claude puede crear agentes");
@@ -6483,6 +6493,71 @@ mod crear_equipo_tests {
         assert!(err.contains("en la última hora"), "el decimotercer intento ya no se valida: {err}");
         // Los frenos previos (no es Claude, otro proyecto) no consumen el cupo de nadie.
         assert_eq!(d.state.lock().unwrap().creaciones[&1].len(), propuestas::MAX_CREACIONES_HORA);
+    }
+
+    /// El escenario del ataque: un agente creado abre una terminal suya, copia `sleep` como `claude`, lo deja corriendo
+    /// y pide crear agentes desde esa terminal. Antes bastaba (la terminal no llevaba la marca y un descendiente llamado
+    /// claude la hacía «Claude»). Ahora la terminal hereda la marca, y además una terminal de agente nunca crea.
+    /// Lanza paneles reales con /bin/sh y los cierra al final.
+    #[test]
+    fn una_terminal_con_un_falso_claude_no_crea_agentes() {
+        // Un shell sin perfil: el del usuario (zsh -i) leería su configuración. Solo lo lee TerminalAbrir.
+        std::env::set_var("SHELL", "/bin/sh");
+        let r = rt();
+        let dir = std::env::temp_dir().join(format!("galgo-falso-claude-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "hijo");
+        st.panes.get_mut(&1).unwrap().creado_por_propuesta = true;
+        claude(&mut st, 2, "jefe");
+        for id in [1, 2] {
+            st.panes.get_mut(&id).unwrap().cwd = Some(dir.to_string_lossy().into_owned());
+        }
+        let d = daemon_con(st);
+        let falso = dir.join("claude");
+        let abrir = |dueno: u32, etiqueta: &str| {
+            let comando = format!("cp /bin/sleep '{}' && '{}' 30", falso.display(), falso.display());
+            let v = r.block_on(d.handle(Some(dueno), Request::TerminalAbrir { cwd: Some(dir.to_string_lossy().into_owned()), comando: Some(comando), etiqueta: Some(etiqueta.into()) })).unwrap();
+            v["id"].as_u64().unwrap() as u32
+        };
+        let t_hijo = abrir(1, "t-hijo");
+        let t_jefe = abrir(2, "t-jefe");
+        // Que el falso claude esté de verdad corriendo dentro de la terminal (como en el ataque).
+        let hasta = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < hasta && !std::process::Command::new("pgrep").arg("-f").arg(falso.to_string_lossy().as_ref()).output().map(|o| o.status.success()).unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(d.state.lock().unwrap().panes[&t_hijo].creado_por_propuesta, "la terminal hereda la marca de su dueño");
+        assert!(!d.state.lock().unwrap().panes[&t_jefe].creado_por_propuesta);
+        let pide = |desde: u32| r.block_on(d.handle(Some(desde), Request::Proponer { proyecto: None, agentes: vec![agente("colado", "pi", None)] }));
+        let err = pide(t_hijo).unwrap_err().to_string();
+        assert!(err.contains("no crea agentes"), "{err}");
+        // Ni siquiera la terminal de un agente que sí crea: su comando empieza por «claude», pero es una shell de agente.
+        let err = pide(t_jefe).unwrap_err().to_string();
+        assert!(err.contains("una terminal abierta por un agente no crea agentes"), "{err}");
+        assert!(!d.state.lock().unwrap().panes.values().any(|p| p.name == "colado"), "no se creó nada");
+        for t in [t_hijo, t_jefe] {
+            let _ = r.block_on(d.kill_pane(&t.to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un panel lanzado (Spawn) por un agente creado por otro hereda la marca: tampoco crea.
+    #[test]
+    fn un_panel_lanzado_por_un_agente_creado_hereda_la_marca() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        let _pi = vivo(&mut st, 1, "pi-creado", true, Status::Idle);
+        st.panes.get_mut(&1).unwrap().creado_por_propuesta = true;
+        let d = daemon_con(st);
+        let lanza = Request::Spawn {
+            name: "otro".into(), cmd: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()], cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            manager: None, inject: false, rows: 24, cols: 80, workspace: Some("plataforma".into()), worktree: None, orquestador: false, propuesta: None, claude_argv: None,
+        };
+        let v = r.block_on(d.handle(Some(1), lanza)).unwrap();
+        let id = v["id"].as_u64().unwrap() as u32;
+        assert!(d.state.lock().unwrap().panes[&id].creado_por_propuesta);
+        let _ = r.block_on(d.kill_pane(&id.to_string()));
     }
 
     /// Modelos según el programa: claude con los suyos, opencode sin modelo; también se comprueba antes de crear.

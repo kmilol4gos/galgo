@@ -169,52 +169,38 @@ pub fn modelo_pi_valido(m: &str) -> bool {
         && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
 }
 
-/// Es claude el programa que corre: el primer argumento de la línea de órdenes (no un argumento que se llame «claude»).
-fn es_claude_args(args: &str) -> bool {
-    args.split_whitespace().next().is_some_and(|t| t.rsplit('/').next() == Some("claude"))
+/// El primer programa de un guion de shell (`claude …; exec zsh -i`): la primera palabra, con o sin comillas simples.
+fn primer_programa(guion: &str) -> &str {
+    let g = guion.trim_start();
+    match g.strip_prefix('\'') {
+        Some(resto) => resto.split('\'').next().unwrap_or(""),
+        None => g.split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|').next().unwrap_or(""),
+    }
 }
 
-/// Un proceso claude entre los descendientes de `raiz` (la misma búsqueda que los agentes, pero solo de claude).
-pub fn claude_en_salida_ps(salida: &str, raiz: u32) -> bool {
-    let mut filas: Vec<(u32, u32, &str)> = Vec::new();
-    for linea in salida.lines() {
-        let Some((pid, resto)) = linea.trim_start().split_once(char::is_whitespace) else { continue };
-        let Some((ppid, args)) = resto.trim_start().split_once(char::is_whitespace) else { continue };
-        if let (Ok(p), Ok(pp)) = (pid.parse::<u32>(), ppid.parse::<u32>()) {
-            filas.push((p, pp, args.trim()));
-        }
+/// El panel se lanzó como Claude: su comando de arranque es `claude` (o `/ruta/claude`), directamente o como primer programa
+/// del guion de un shell (`zsh -i -c "claude …; exec zsh -i"`, como lanza la GUI). Un claude que corra después dentro del
+/// panel (un descendiente cualquiera, p. ej. una copia de `sleep` llamada `claude`) no cuenta.
+pub fn arranque_es_claude(cmd: &[String]) -> bool {
+    let nombre = |ruta: &str| std::path::Path::new(ruta).file_name().is_some_and(|n| n == "claude");
+    let Some(primero) = cmd.first() else { return false };
+    if nombre(primero) {
+        return true;
     }
-    let mut pendientes = vec![raiz];
-    let mut vistos = std::collections::HashSet::new();
-    while let Some(padre) = pendientes.pop() {
-        for (hijo, _, args) in filas.iter().filter(|(_, pp, _)| *pp == padre) {
-            if vistos.insert(*hijo) {
-                if es_claude_args(args) {
-                    return true;
-                }
-                pendientes.push(*hijo);
-            }
-        }
+    let shell = std::path::Path::new(primero).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !matches!(shell, "zsh" | "bash" | "sh" | "fish" | "dash") {
+        return false;
     }
-    false
+    match cmd.iter().position(|a| a == "-c") {
+        Some(i) => cmd.get(i + 1).is_some_and(|g| nombre(primer_programa(g))),
+        None => false,
+    }
 }
 
 impl Pane {
-    /// Claude corre en el panel: es su programa, o un descendiente suyo (un claude lanzado desde un shell).
-    pub fn claude_en_descendencia(&self) -> bool {
-        let Some(pid) = self.pid else { return false };
-        let salida = Command::new("ps")
-            .args(["-A", "-o", "pid=,ppid=,args="])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        claude_en_salida_ps(&salida, pid)
-    }
-
-    /// Es un agente de Claude: lo lanzó como tal, o corre claude dentro.
+    /// Es un agente de Claude: el panel se lanzó como Claude (ver `arranque_es_claude`).
     pub fn es_claude(&self) -> bool {
-        let programa = self.cmd.first().and_then(|c| std::path::Path::new(c).file_name()).is_some_and(|n| n == "claude");
-        programa || self.claude_en_descendencia()
+        arranque_es_claude(&self.cmd)
     }
 }
 
@@ -408,12 +394,6 @@ mod tests {
         assert!(validar_agentes(&[], &[], 0).is_err(), "una propuesta sin agentes no vale");
     }
 
-    #[test]
-    fn claude_se_reconoce_entre_los_descendientes_no_en_la_linea_del_shell() {
-        let ps = "  100 1 /bin/zsh -i -c claude --settings x\n  101 100 claude --mcp-config y\n  200 1 /bin/zsh -i\n  201 200 sleep 9\n";
-        assert!(claude_en_salida_ps(ps, 100), "claude es hijo del shell");
-        assert!(!claude_en_salida_ps(ps, 200), "un shell sin claude no lo es, aunque lo nombre");
-    }
 
     #[test]
     fn caracteres_de_formato_y_etiquetas_no_pasan_ni_en_instrucciones_ni_en_papel() {
@@ -434,11 +414,20 @@ mod tests {
     }
 
     #[test]
-    fn solo_cuenta_claude_como_programa_no_como_argumento() {
-        assert!(es_claude_args("/usr/local/bin/claude --settings x"));
-        assert!(es_claude_args("claude"));
-        assert!(!es_claude_args("sh -c sleep 60 claude"), "un argumento que se llama claude no cuenta");
-        assert!(!es_claude_args("less claude/notas.md"));
+    fn claude_es_el_comando_de_arranque_no_un_descendiente_ni_un_argumento() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(arranque_es_claude(&v(&["claude"])));
+        assert!(arranque_es_claude(&v(&["/usr/local/bin/claude", "--settings", "x"])));
+        // Como lanza la GUI: shell -i -c "<programa>; exec shell -i", con o sin comillas.
+        assert!(arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "claude --model opus; exec /bin/zsh -i"])));
+        assert!(arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "'/opt/bin/claude' '--settings' '{}'; exec /bin/zsh -i"])));
+        // Un shell sin más, aunque luego corra claude dentro, no es Claude.
+        assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i"])));
+        assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "sleep 60 claude; exec /bin/zsh -i"])), "un argumento que se llama claude no cuenta");
+        assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "less claude/notas.md"])));
+        assert!(!arranque_es_claude(&v(&["/bin/zsh", "-i", "-c", "claudette"])));
+        assert!(!arranque_es_claude(&v(&["python3", "-c", "claude"])), "solo el guion de un shell");
+        assert!(!arranque_es_claude(&[]));
     }
 
 }
