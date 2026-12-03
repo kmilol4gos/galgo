@@ -2037,6 +2037,65 @@ galgo tasks --all | grep "pi164" | grep -q "lista"; check "el turno de PI cierra
 vacio=$(en_panel pi164 "printf '%s' '{\"type\":\"pull\"}' | galgo hook pi")
 [ -z "$vacio" ]; check "tras cerrar, PI no vuelve a recibir la misma tarea" $?
 
+echo "165. atascos: sin avance (sin hooks y pantalla quieta) el jefe se entera; imprimir no es atasco; esperar un permiso avisa «necesita una decisión»; una pregunta a un ocupado entra tras su herramienta (PostToolUse)"
+export GALGO_ATASCO_SECS=4 GALGO_ATASCO_REPETIR_SECS=8
+export GALGO_SOCKET="$TMP/c165/g.sock"; mkdir -p "$TMP/c165" && chmod 700 "$TMP/c165"
+# Un agente falso por comportamiento: al recibir su encargo, se queda quieto, imprime, pide permiso o trabaja con herramientas.
+cat > "$TMP/c165/agente.sh" <<'FAKE_EOF'
+#!/bin/sh
+emite() { echo "{\"hook_event_name\":\"$1\"}" | galgo hook claude >/dev/null 2>&1; }
+emite Stop
+while printf '> '; IFS= read -r linea; do
+  case "$linea" in
+    *"encargo⟧"*)
+      emite UserPromptSubmit
+      case "$MODO" in
+        quieto) echo "buscando la herramienta galgo_magia"; sleep 600 ;;
+        imprime) i=0; while :; do i=$((i+1)); echo "test modulo_$i ... ok"; sleep 0.5; done ;;
+        permiso) echo '{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}' | galgo hook claude >/dev/null 2>&1; sleep 600 ;;
+        herramientas) while :; do echo '{"hook_event_name":"PostToolUse"}' | galgo hook claude >> "$SALIDA" 2>/dev/null; sleep 1; done ;;
+      esac ;;
+  esac
+done
+FAKE_EOF
+chmod +x "$TMP/c165/agente.sh"
+galgo spawn jefe165 --workspace e165 -- bash --norc >/dev/null
+# Cada falso se llama «claude» (así el daemon lo reconoce como agente en primer plano) y lleva su modo dentro.
+for m in quieto imprime permiso herramientas; do
+  mkdir -p "$TMP/c165/$m"
+  printf '#!/bin/sh\nMODO=%s SALIDA="%s" exec sh "%s"\n' "$m" "$TMP/c165/salida-$m" "$TMP/c165/agente.sh" > "$TMP/c165/$m/claude"
+  chmod +x "$TMP/c165/$m/claude"
+  galgo spawn "$m"165 --workspace e165 --manager jefe165 -- "$TMP/c165/$m/claude" >/dev/null
+done
+for i in $(seq 1 60); do python3 -c 'import json,subprocess,sys
+ps=json.loads(subprocess.run(["galgo","--json","ls"],capture_output=True,text=True).stdout)
+sys.exit(0 if all(p.get("hooked") for p in ps if p["name"].endswith("165") and p["name"]!="jefe165") else 1)' && break; sleep 0.25; done
+for m in quieto imprime permiso herramientas; do
+  galgo send jefe165 "galgo delegate ${m}165 'haz lo tuyo'" >/dev/null; sleep 0.3
+done
+t0=$(date +%s)
+ok=0; for i in $(seq 1 120); do galgo inbox --pane jefe165 2>/dev/null | grep -q "quieto165 sin avance hace 1 min: buscando la herramienta galgo_magia" && { ok=1; break; }; sleep 0.25; done
+t1=$(date +%s)
+[ $ok = 1 ]; check "el que no avanza: el jefe recibe «#id quieto165 sin avance hace N min: <última línea>» ($((t1 - t0)) s con tope de 4 s)" $?
+n1=$(galgo inbox --pane jefe165 | grep -c "quieto165 sin avance")
+[ "$n1" = 1 ]; check "un solo aviso por tarea al principio" $?
+ok=0; for i in $(seq 1 80); do [ "$(galgo inbox --pane jefe165 | grep -c 'quieto165 sin avance')" -ge 2 ] && { ok=1; break; }; sleep 0.25; done
+t2=$(date +%s)
+[ $ok = 1 ] && [ $((t2 - t1)) -ge 6 ]; check "se repite pasado el intervalo, no antes ($((t2 - t1)) s, intervalo 8 s)" $?
+galgo inbox --pane jefe165 | grep -q "imprime165 sin avance"; [ $? -ne 0 ]; check "el que imprime (un test largo) no está atascado" $?
+galgo inbox --pane jefe165 | grep -q "permiso165 sin avance"; [ $? -ne 0 ]; check "el que espera un permiso no está «atascado»" $?
+galgo inbox --pane jefe165 | grep "permiso165" | grep -q "necesita tu permiso"; check "… sino que avisa que necesita una decisión" $?
+galgo inbox --pane jefe165 | grep -q "herramientas165 sin avance"; [ $? -ne 0 ]; check "el que usa herramientas (hooks) no está atascado" $?
+galgo send jefe165 "galgo ask herramientas165 '¿qué puerto usas?' > $TMP/c165/ask.out 2>&1" >/dev/null
+ok=0; for i in $(seq 1 40); do grep -q "additionalContext" "$TMP/c165/salida-herramientas" 2>/dev/null && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ] && grep -q "pregunta⟧" "$TMP/c165/salida-herramientas" && grep -q "¿qué puerto usas?" "$TMP/c165/salida-herramientas"; check "la pregunta a un agente ocupado le entra tras su herramienta (PostToolUse, additionalContext)" $?
+grep -q "ocupado: le llega en su turno" "$TMP/c165/ask.out"; check "quien pregunta sabe que le llega en su turno" $?
+galgo send jefe165 "galgo ask imprime165 '¿y tú?' > $TMP/c165/ask2.out 2>&1" >/dev/null; sleep 1
+grep -q "imprime165 ocupado, entra al terminar su turno" "$TMP/c165/ask2.out"; check "a un ocupado que no recoge en su turno: «ocupado, entra al terminar su turno»" $?
+for p in jefe165 quieto165 imprime165 permiso165 herramientas165; do galgo kill "$p" --remove --descartar >/dev/null 2>&1; done
+GALGO_SOCKET="$TMP/c165/g.sock" galgo stop >/dev/null 2>&1; unset GALGO_ATASCO_SECS GALGO_ATASCO_REPETIR_SECS
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 HOME="$HOME_REAL" "$ROOT/scripts/comprobar-huerfanos.sh" "$TMP" >"$TMP/huerfanos" 2>&1
 rc=$?
 check "no queda ningún galgod de esta corrida ($(tail -1 "$TMP/huerfanos"))" "$rc"
