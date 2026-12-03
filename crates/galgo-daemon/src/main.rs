@@ -1804,11 +1804,26 @@ fn programa_de(cmd: &[String]) -> Option<&str> {
     Some(primero)
 }
 
+fn es_agente_por_nombre(prog: &str) -> bool {
+    std::path::Path::new(prog).file_name().is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "claude" | "codex" | "pi" | "opencode"))
+}
+
+/// Un agente creado por galgo se lanza dentro de un shell (`/bin/zsh -i -c "'claude' '--settings' …"`): el programa es el
+/// shell, así que el agente está en el guion del `-c`, en su primera palabra.
 fn is_agent_cmd(cmd: &[String]) -> bool {
-    programa_de(cmd)
-        .and_then(|c| std::path::Path::new(c).file_name())
-        .map(|n| matches!(n.to_string_lossy().as_ref(), "claude" | "codex" | "pi" | "opencode"))
-        .unwrap_or(false)
+    let Some(prog) = programa_de(cmd) else { return false };
+    if es_agente_por_nombre(prog) {
+        return true;
+    }
+    let es_shell = std::path::Path::new(prog).file_name().is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "zsh" | "bash" | "sh"));
+    if !es_shell {
+        return false;
+    }
+    let guion = cmd.iter().position(|a| a == "-c").and_then(|i| cmd.get(i + 1));
+    guion
+        .and_then(|g| g.split_whitespace().next())
+        .map(|primera| primera.trim_matches(|c| c == '\'' || c == '"'))
+        .is_some_and(es_agente_por_nombre)
 }
 
 fn workspace_for(cwd: Option<&str>) -> Option<String> {
@@ -5045,6 +5060,21 @@ mod agente_tests {
     use super::*;
     use super::tests_fantasmas::{daemon_con, fantasma};
 
+    /// Lo que la GUI recibe en `List` (la entrada de `info`) de un agente creado por otro: sale como agente y con su
+    /// programa, aunque se lance dentro de `zsh -i -c`.
+    #[test]
+    fn el_agente_creado_aparece_como_agente_en_la_lista() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut p = fantasma(2, "rev", None);
+        p.ghost = false;
+        p.cmd = ["/bin/zsh", "-i", "-c", "'claude' '--settings' '{}'"].iter().map(|s| s.to_string()).collect();
+        st.panes.insert(2, p);
+        let d = daemon_con(st);
+        let st = d.state.lock().unwrap();
+        let info = st.info(&st.panes[&2], 30);
+        assert!(info.agent, "el agente creado sale como agente (la GUI lo lista en AGENTES)");
+    }
+
     /// Divulgación progresiva: un comando de agente conocido o un panel con hooks es un agente real; un shell no.
     #[test]
     fn agente_real_por_comando_o_por_hook() {
@@ -6383,6 +6413,20 @@ mod crear_equipo_tests {
     use super::fallos_orquestacion_tests::{rt, vivo};
     use super::tests_fantasmas::daemon_con;
     use super::*;
+
+    /// Un agente creado con su MCP y hooks va en un shell (`zsh -i -c`): el daemon debe contarlo como agente, o la
+    /// GUI no lo lista en AGENTES.
+    #[test]
+    fn un_agente_lanzado_desde_un_shell_cuenta_como_agente() {
+        let envuelto: Vec<String> = ["/bin/zsh", "-i", "-c", "'claude' '--settings' '{}' '--mcp-config' '{}'"].iter().map(|s| s.to_string()).collect();
+        assert!(is_agent_cmd(&envuelto), "zsh -c 'claude …' es un agente");
+        let directo: Vec<String> = vec!["/usr/local/bin/codex".into(), "--x".into()];
+        assert!(is_agent_cmd(&directo));
+        let shell: Vec<String> = ["/bin/zsh", "-i"].iter().map(|s| s.to_string()).collect();
+        assert!(!is_agent_cmd(&shell), "un shell sin agente no lo es");
+        let otro: Vec<String> = ["/bin/zsh", "-c", "'ls' -la"].iter().map(|s| s.to_string()).collect();
+        assert!(!is_agent_cmd(&otro), "un guion de otro comando no es un agente");
+    }
 
     fn agente(nombre: &str, programa: &str, modelo: Option<&str>) -> galgo_proto::AgentePropuesto {
         galgo_proto::AgentePropuesto { nombre: nombre.into(), papel: "revisor".into(), instrucciones: None, modelo: modelo.map(String::from), programa: Some(programa.into()) }
