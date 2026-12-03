@@ -3274,7 +3274,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.error = Some(mensaje_equipo(&e));
             Task::none()
         }
-        Message::SelectRowAt(n) => match app.layouts.en_orden().get(n).map(|(k, i)| ((*k).clone(), *i)) {
+        Message::SelectRowAt(n) => match chrome::pestanas_visibles(app).get(n).cloned() {
             Some((key, i)) => update(app, Message::SelectTabIn(key, i)),
             None => Task::none(),
         },

@@ -119,7 +119,7 @@ fn rail_view(app: &App) -> Element<'_, Message> {
         col = col.push(b);
     }
     col = col.push(Space::with_height(6));
-    for pane in sidebar::agents_sorted(&app.panes).into_iter().filter(|p| p.agent) {
+    for pane in sidebar::agents_sorted(&app.panes).into_iter().filter(|p| es_en_agentes(p)) {
         let provider = sidebar::provider(pane);
         let color = theme::status_color(pane.status);
         let anillo = container(badge(&provider))
@@ -155,6 +155,7 @@ pub fn programa_visible(provider: &str) -> &str {
         "pi" => "PI",
         "opencode" => "OpenCode",
         "codex" => "Codex",
+        "shell" => "Terminal",
         otro => otro,
     }
 }
@@ -163,9 +164,17 @@ pub fn programa_visible(provider: &str) -> &str {
 pub fn nombre_de_pestana(p: &PaneInfo, rol: Option<&str>) -> String {
     if p.agent {
         p.name.clone()
+    } else if sidebar::provider(p) == "shell" {
+        // Una terminal se nombra «terminal» con su nombre, no por el programa del shell («zsh · proyecto»).
+        format!("terminal · {}", p.name)
     } else {
         crate::etiqueta_pestana(p, rol)
     }
+}
+
+/// Entra en AGENTES de la barra lateral: los agentes y las terminales (shells), que también son paneles del equipo.
+pub fn es_en_agentes(p: &PaneInfo) -> bool {
+    p.agent || sidebar::provider(p) == "shell"
 }
 
 /// Tarjeta de un agente: anillo de estado alrededor de la insignia, nombre (recortado con «…»), programa entero,
@@ -291,8 +300,8 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
         list = list.push(item);
     }
     // AGENTES: los de todos los proyectos, por prioridad. Programa real, estado en palabras, tarea y «espera a X».
-    if app.panes.iter().any(|p| p.agent) {
-        let agentes: Vec<&PaneInfo> = sidebar::agents_sorted(&app.panes).into_iter().filter(|p| p.agent).collect();
+    if app.panes.iter().any(es_en_agentes) {
+        let agentes: Vec<&PaneInfo> = sidebar::agents_sorted(&app.panes).into_iter().filter(|p| es_en_agentes(p)).collect();
         let pendientes = agentes.iter().filter(|p| p.status == Status::Blocked).count();
         list = list.push(lower_section(&format!("AGENTES · {}", agentes.len()), Some("por prioridad")));
         for pane in agentes {
@@ -580,11 +589,30 @@ fn ancho_pestana(app: &App, tab: &layout::Tab) -> f32 {
 }
 
 /// Todas las pestañas y pastillas, en el orden de la barra (sin encajar).
+/// Proyecto de una clave de pestaña: lo que va antes de la barra («nexo/agente» → «nexo»).
+pub fn proyecto_de_clave(key: &str) -> &str {
+    key.split('/').next().unwrap_or(key)
+}
+
+/// Las pestañas que se muestran y numeran (⌥1…⌥9): solo las del proyecto enfocado, en su orden. Sin proyecto enfocado,
+/// todas. Así la tira no mezcla proyectos ni se desborda con los de otros.
+pub fn pestanas_visibles(app: &App) -> Vec<(String, usize)> {
+    let proyecto = focus_key(app).map(|k| proyecto_de_clave(&k).to_string());
+    app.layouts
+        .en_orden()
+        .into_iter()
+        .filter(|(k, _)| proyecto.as_deref().is_none_or(|p| proyecto_de_clave(k) == p))
+        .map(|(k, i)| (k.clone(), i))
+        .collect()
+}
+
 fn items_de_pestanas(app: &App) -> Vec<Item<'_>> {
     let focus = focus_key(app);
     let mut items = Vec::new();
     let mut agrupados: Vec<&str> = Vec::new();
-    for (key, i) in app.layouts.en_orden() {
+    let pestanas = pestanas_visibles(app);
+    for (key, i) in pestanas.iter() {
+        let i = *i;
         let tab = &app.layouts.by_key[key].tabs[i];
         let active = focus.as_deref() == Some(key.as_str()) && i == app.layouts.by_key[key].active;
         if app.explicit.contains_key(key) {
@@ -1447,6 +1475,38 @@ mod barra_tests {
 }
 
 #[cfg(test)]
+mod barra_tests_f8 {
+    use super::*;
+
+    /// UX 8: la tira y ⌥N solo tienen las pestañas del proyecto enfocado; sin proyecto enfocado, todas.
+    #[test]
+    fn la_tira_muestra_solo_las_pestanas_del_proyecto_enfocado() {
+        let mut a = crate::tests::pane_info(1, "agente-nexo", Status::Idle);
+        a.workspace = Some("nexo".into());
+        a.agent = true;
+        let mut b = crate::tests::pane_info(2, "agente-otro", Status::Idle);
+        b.workspace = Some("otro".into());
+        b.agent = true;
+        let mut app = App { panes: vec![a, b], selected: Some(1), ..Default::default() };
+        app.layouts.sync_nombrado(&crate::pane_nombres(&app));
+        let visibles = pestanas_visibles(&app);
+        assert!(!visibles.is_empty());
+        assert!(visibles.iter().all(|(k, _)| proyecto_de_clave(k) == "nexo"), "solo nexo: {visibles:?}");
+        app.selected = None;
+        assert!(pestanas_visibles(&app).len() >= visibles.len(), "sin proyecto enfocado, todas");
+    }
+
+    /// UX 8: una terminal (shell) se nombra «terminal · nombre», sale en AGENTES y su programa es «Terminal».
+    #[test]
+    fn las_terminales_se_nombran_y_entran_en_agentes() {
+        let mut sh = crate::tests::pane_info(3, "shell-1", Status::Idle);
+        sh.cmd = vec!["/bin/zsh".into(), "-l".into()];
+        assert_eq!(nombre_de_pestana(&sh, None), "terminal · shell-1", "no «zsh · proyecto»");
+        assert!(es_en_agentes(&sh), "la terminal aparece en AGENTES");
+        assert_eq!(programa_visible("shell"), "Terminal");
+    }
+}
+
 mod barra_tests_f2 {
     use super::*;
 
