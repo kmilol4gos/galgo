@@ -1,6 +1,7 @@
 //! Retomar una sesión de Claude tras un reinicio del daemon. Nada se lanza solo: la persona lo pide desde la GUI, y la
 //! orden se escribe en la shell del panel solo si la terminal está libre. Aquí viven las validaciones y la orden.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Un id de sesión de Claude es un UUID (8-4-4-4-12 hexadecimales). Cualquier otra cosa se rechaza antes de que llegue a
@@ -134,6 +135,12 @@ pub fn argv_retomar_agente(agente: &str, argv: &[String], id: &str) -> Result<Ve
     }
 }
 
+/// La sesión de OpenCode que es de este panel: una que no existía al arrancarlo (`base`) y que no tiene ya otro panel
+/// (`asignadas`). Si dos OpenCode arrancan en la misma carpeta, el segundo no toma la sesión del primero.
+pub fn elegir_sesion_opencode(base: &HashSet<String>, ahora: &[String], asignadas: &HashSet<String>) -> Option<String> {
+    ahora.iter().find(|s| !base.contains(*s) && !asignadas.contains(*s)).cloned()
+}
+
 /// Sesiones de OpenCode de un directorio, por su CLI (solo lectura), con su id. Vacío si el CLI no responde.
 pub fn sesiones_opencode(cwd: &str) -> Vec<String> {
     let salida = std::process::Command::new("opencode")
@@ -148,6 +155,31 @@ pub fn sesiones_opencode(cwd: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conjunto(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn dos_opencode_en_la_misma_carpeta_no_toman_la_misma_sesion() {
+        let base = conjunto(&[]);
+        let primera = elegir_sesion_opencode(&base, &["ses_a".to_string(), "ses_b".to_string()], &conjunto(&[]));
+        assert_eq!(primera.as_deref(), Some("ses_a"));
+        // El segundo panel ya ve la sesión del primero como asignada: se queda con la suya.
+        let segunda = elegir_sesion_opencode(&base, &["ses_a".to_string(), "ses_b".to_string()], &conjunto(&["ses_a"]));
+        assert_eq!(segunda.as_deref(), Some("ses_b"));
+        assert_eq!(elegir_sesion_opencode(&base, &["ses_a".to_string()], &conjunto(&["ses_a"])), None, "todas asignadas: no hay nada que tomar");
+    }
+
+    #[test]
+    fn la_sesion_que_aparece_con_el_primer_mensaje_tambien_se_captura() {
+        // Al arrancar no hay sesión nueva (OpenCode la crea con el primer encargo): la búsqueda no la encuentra...
+        let base = conjunto(&["ses_vieja"]);
+        assert_eq!(elegir_sesion_opencode(&base, &["ses_vieja".to_string()], &conjunto(&[])), None);
+        // ...y cuando el primer encargo llega, un nuevo intento la ve.
+        let despues = ["ses_vieja".to_string(), "ses_nueva".to_string()];
+        assert_eq!(elegir_sesion_opencode(&base, &despues, &conjunto(&[])).as_deref(), Some("ses_nueva"));
+    }
 
     #[test]
     fn el_id_de_sesion_es_un_uuid_estricto() {

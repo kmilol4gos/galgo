@@ -1528,11 +1528,20 @@ fn plan_de_retoma(nombre: &str, guardado: Option<Retomable>, argv_claude: Option
     }
 }
 
+/// Captura pendiente de la sesión de un OpenCode: `base` solo se conoce tras el primer listado; `buscando` evita lanzar
+/// dos búsquedas a la vez para el mismo panel.
+struct PendienteOpenCode {
+    base: Option<std::collections::HashSet<String>>,
+    buscando: bool,
+}
+
 struct Daemon {
     state: Mutex<State>,
     /// Dónde se guarda el estado entre reinicios, y un candado para escribirlo en orden.
     state_path: PathBuf,
     persist_lock: Mutex<()>,
+    /// OpenCode: paneles cuya sesión aún no se ha capturado. `base` son las sesiones que ya existían al lanzarlo.
+    opencode_pend: Mutex<std::collections::HashMap<u32, PendienteOpenCode>>,
     /// Avisa al hilo de guardado de que hubo cambios. Enviar no bloquea.
     persist_tx: std::sync::mpsc::Sender<()>,
     /// Uso vivo por panel y cuotas: en memoria, fuera de `state` y de `state.json`.
@@ -2885,41 +2894,72 @@ impl Daemon {
         Ok(())
     }
 
-    /// OpenCode no deja elegir su id: se toma la sesión nueva de su carpeta (la que no existía al arrancar). Se busca
-    /// unos segundos, sin bloquear; el id se guarda en el panel para retomarla tras un reinicio.
+    /// OpenCode no deja elegir su id: se toma la sesión nueva de su carpeta, la que no existía al arrancar y que no
+    /// tiene ya otro panel. OpenCode crea la sesión con el primer encargo, así que la búsqueda se repite en cada primer
+    /// encargo o cambio a «trabajando» hasta encontrarla (`reintentar_captura_opencode`). Sin bloquear la interfaz.
     fn capturar_sesion_opencode(self: &Arc<Self>, id: u32, cwd: Option<String>, argv: Vec<String>) {
+        let Some(dir) = cwd else { return };
+        {
+            let mut m = self.opencode_pend.lock().unwrap();
+            let e = m.entry(id).or_insert(PendienteOpenCode { base: None, buscando: false });
+            if e.buscando {
+                return;
+            }
+            e.buscando = true;
+        }
         let d = Arc::clone(self);
         tokio::spawn(async move {
-            let Some(dir) = cwd else { return };
-            let antes: std::collections::HashSet<String> = tokio::task::spawn_blocking({
-                let dir = dir.clone();
-                move || retomar::sesiones_opencode(&dir)
-            })
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+            let listar = move || retomar::sesiones_opencode(&dir);
+            let base = d.opencode_pend.lock().unwrap().get(&id).and_then(|e| e.base.clone());
+            let base = match base {
+                Some(b) => b,
+                None => {
+                    let b: std::collections::HashSet<String> = tokio::task::spawn_blocking(listar.clone()).await.unwrap_or_default().into_iter().collect();
+                    if let Some(e) = d.opencode_pend.lock().unwrap().get_mut(&id) {
+                        e.base = Some(b.clone());
+                    }
+                    b
+                }
+            };
+            let mut encontrada = false;
             for _ in 0..30 {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let ahora = tokio::task::spawn_blocking({
-                    let dir = dir.clone();
-                    move || retomar::sesiones_opencode(&dir)
-                })
-                .await
-                .unwrap_or_default();
-                if let Some(nueva) = ahora.into_iter().find(|s| !antes.contains(s)) {
-                    let mut st = d.state.lock().unwrap();
-                    if let Some(p) = st.panes.get_mut(&id) {
+                let ahora = tokio::task::spawn_blocking(listar.clone()).await.unwrap_or_default();
+                let mut st = d.state.lock().unwrap();
+                // Se decide y se asigna con el estado bloqueado: dos paneles no pueden tomar la misma sesión.
+                let asignadas: std::collections::HashSet<String> = st.panes.iter().filter(|(k, _)| **k != id).filter_map(|(_, p)| p.session_id.clone()).collect();
+                let Some(nueva) = retomar::elegir_sesion_opencode(&base, &ahora, &asignadas) else { continue };
+                if let Some(p) = st.panes.get_mut(&id) {
+                    if p.session_id.is_none() {
                         p.session_id = Some(nueva);
                         p.session_agente = Some("opencode".into());
                         p.claude_argv = Some(argv.clone());
+                        encontrada = true;
                     }
+                }
+                if encontrada {
                     st.touch();
                     d.notify.notify_waiters();
-                    return;
+                    break;
                 }
             }
+            let mut m = d.opencode_pend.lock().unwrap();
+            if encontrada {
+                m.remove(&id);
+            } else if let Some(e) = m.get_mut(&id) {
+                e.buscando = false;
+            }
         });
+    }
+
+    /// Un primer encargo o un cambio a «trabajando» vuelve a buscar la sesión de un OpenCode que aún no la tiene.
+    fn reintentar_captura_opencode(self: &Arc<Self>, id: u32, cwd: Option<String>, argv: Option<Vec<String>>) {
+        let pendiente = self.opencode_pend.lock().unwrap().get(&id).is_some_and(|e| e.base.is_some() && !e.buscando);
+        if pendiente {
+            if let Some(argv) = argv {
+                self.capturar_sesion_opencode(id, cwd, argv);
+            }
+        }
     }
 
     async fn handle(self: &Arc<Self>, sender: Option<u32>, req: Request) -> Result<Value> {
@@ -3297,6 +3337,9 @@ impl Daemon {
                             p.last_blocked = None;
                             p.status = Status::Working;
                             p.listo_desde = None;
+                            // OpenCode crea su sesión con el primer encargo: aquí se vuelve a buscar si aún no está.
+                            let (cwd, argv) = (p.cwd.clone(), p.claude_argv.clone());
+                            self.reintentar_captura_opencode(id, cwd, argv);
                         }
                         HookEvent::Working => {
                             // Una herramienta que termina no cambia un resultado ya entregado.
@@ -3304,6 +3347,8 @@ impl Daemon {
                             p.listo_desde = None;
                             if !matches!(p.status, Status::Done | Status::Failed) {
                                 p.status = Status::Working;
+                                let (cwd, argv) = (p.cwd.clone(), p.claude_argv.clone());
+                                self.reintentar_captura_opencode(id, cwd, argv);
                             }
                         }
                         HookEvent::Idle => {
@@ -4724,6 +4769,7 @@ async fn main() -> Result<()> {
         state: Mutex::new(state),
         state_path,
         persist_lock: Mutex::new(()),
+        opencode_pend: Mutex::new(std::collections::HashMap::new()),
         persist_tx,
         usage: usage::UsageLive::new(usage_tx),
         notify: Notify::new(),
@@ -5043,6 +5089,7 @@ mod tests_fantasmas {
             state: Mutex::new(state),
             state_path,
             persist_lock: Mutex::new(()),
+            opencode_pend: Mutex::new(std::collections::HashMap::new()),
             persist_tx: tx,
             usage: usage::UsageLive::new(std::sync::mpsc::channel().0),
             notify: Notify::new(),
