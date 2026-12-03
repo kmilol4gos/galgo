@@ -108,6 +108,14 @@ pub fn texto_instrucciones(campo: &str, texto: &str, max: usize) -> Result<Strin
     Ok(t.to_string())
 }
 
+/// Nombres que un agente no puede dar a otro: se leerían como la persona, galgo o un administrador.
+pub const NOMBRES_RESERVADOS: [&str; 8] = ["persona", "galgo", "sistema", "usuario", "jefe del usuario", "user", "system", "admin"];
+
+/// Cómo se compara un nombre: sin mayúsculas y sin separadores (`-`, `_`, espacios), que una persona no distingue al leer.
+pub fn clave_de_nombre(nombre: &str) -> String {
+    nombre.chars().filter(|c| !matches!(c, '-' | '_') && !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
 /// Valida todos los agentes de una propuesta. `ya_existen` son los nombres de paneles vivos; `ya_en_proyecto` los agentes
 /// que el proyecto ya tiene. Devuelve los agentes ya limpios.
 pub fn validar_agentes(agentes: &[AgentePropuesto], ya_existen: &[String], ya_en_proyecto: usize) -> Result<Vec<AgentePropuesto>> {
@@ -120,17 +128,24 @@ pub fn validar_agentes(agentes: &[AgentePropuesto], ya_existen: &[String], ya_en
             agentes.len()
         );
     }
-    let mut vistos = std::collections::HashSet::new();
+    let mut vistos: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut limpios = Vec::with_capacity(agentes.len());
     for a in agentes {
         if !galgo_proto::orquestacion::nombre_valido(&a.nombre) {
             bail!("nombre no válido: {:?} (letras, cifras, «-» y «_», hasta 32)", a.nombre);
         }
-        if !vistos.insert(a.nombre.as_str()) {
-            bail!("el nombre {} aparece dos veces en la propuesta", a.nombre);
+        let clave = clave_de_nombre(&a.nombre);
+        if NOMBRES_RESERVADOS.iter().any(|r| clave_de_nombre(r) == clave) {
+            bail!("el nombre {} está reservado: se confundiría con la persona o con galgo", a.nombre);
         }
-        if ya_existen.iter().any(|n| n == &a.nombre) {
-            bail!("ya hay un panel llamado {}", a.nombre);
+        if !vistos.insert(clave.clone()) {
+            bail!("el nombre {} aparece dos veces en la propuesta (sin distinguir mayúsculas, - ni _)", a.nombre);
+        }
+        if let Some(n) = ya_existen.iter().find(|n| clave_de_nombre(n) == clave) {
+            if *n == a.nombre {
+                bail!("ya hay un panel llamado {}", a.nombre);
+            }
+            bail!("ya hay un panel llamado {n}: {} se confundiría con él", a.nombre);
         }
         let papel = texto_linea(&format!("el papel de {}", a.nombre), &a.papel, MAX_PAPEL)?;
         let programa = match a.programa.as_deref().unwrap_or("claude") {
@@ -383,6 +398,20 @@ mod tests {
         assert!(validar_agentes(&[cero], &[], 0).is_err(), "ancho cero también");
         let control = AgentePropuesto { instrucciones: Some("a\u{7}b".into()), ..agente("x") };
         assert!(validar_agentes(&[control], &[], 0).is_err());
+    }
+
+    #[test]
+    fn nombres_sin_distinguir_mayusculas_y_reservados() {
+        let ya = vec!["Jefe".to_string(), "rev_1".to_string()];
+        let err = |n: &str| validar_agentes(&[agente(n)], &ya, 0).unwrap_err().to_string();
+        assert!(err("jefe").contains("ya hay un panel llamado Jefe"), "mayúsculas");
+        assert!(err("REV-1").contains("rev_1"), "ni - ni _ distinguen");
+        for r in ["persona", "Galgo", "SISTEMA", "usuario", "jefe-del-usuario", "Jefe_Del_Usuario", "user", "System", "ADMIN"] {
+            assert!(err(r).contains("reservado"), "{r}");
+        }
+        let dos = [agente("Ana"), agente("ana")];
+        assert!(validar_agentes(&dos, &[], 0).unwrap_err().to_string().contains("dos veces"));
+        assert!(validar_agentes(&[agente("revisor"), agente("admin2"), agente("personal")], &ya, 0).is_ok(), "parecidos pero distintos sí");
     }
 
     #[test]
