@@ -695,6 +695,8 @@ enum Message {
     FuenteEscaneada(String, Vec<String>),
     /// «Detener» del aviso de equipo: detiene a sus agentes (sin quitar paneles) y avisa a quien los creó.
     DetenerEquipo,
+    /// «Limpiar» del grupo Terminados: quita de la barra los paneles cerrados.
+    LimpiarTerminados,
     /// «Ver instrucciones» del aviso de equipo: despliega o pliega el texto de cada agente creado.
     AlternarInstrucciones,
     PedirReinicio,
@@ -3280,6 +3282,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::AccionVueltas { workspace, accion } => send_request(Request::AccionVueltas { workspace: Some(workspace), accion }, Message::AccionVueltasHecha),
         // Tras Seguir/Parar se vuelve a leer el estado: la pastilla refleja lo que el daemon dejó.
         Message::AccionVueltasHecha(_) => send_request(Request::Vueltas, Message::VueltasLeidas),
+        Message::LimpiarTerminados => {
+            let ids = chrome::ids_terminados(&app.panes);
+            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+        }
         Message::OcultarEquipo => {
             if !app.equipos_avisos.is_empty() {
                 app.equipos_avisos.remove(0);

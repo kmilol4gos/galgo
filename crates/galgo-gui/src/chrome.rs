@@ -182,6 +182,19 @@ pub fn borde_de_proyecto(activo: bool) -> Color {
     if activo { theme::acento() } else { theme::borde() }
 }
 
+/// Cabecera del grupo «Terminados»: su cuenta y «Limpiar», que quita de la barra los paneles cerrados (un clic).
+fn cabecera_terminados(n: usize) -> Element<'static, Message> {
+    let limpiar = theme::btn(text("Limpiar").size(theme::SMALL_SIZE).color(theme::texto_suave())).padding([2, 8]).on_press(Message::LimpiarTerminados);
+    container(row![text(format!("Terminados · {n}")).size(theme::SMALL_SIZE + 1.0).color(theme::apagado()), Space::with_width(Length::Fill), limpiar].align_y(Alignment::Center))
+        .padding(iced::Padding { top: 14.0, bottom: 6.0, left: 10.0, right: 10.0 })
+        .into()
+}
+
+/// Los paneles cerrados de la barra: lo que «Limpiar» quita.
+pub fn ids_terminados(panes: &[PaneInfo]) -> Vec<u32> {
+    agentes_vivos_y_cerrados(panes).1.iter().map(|p| p.id).collect()
+}
+
 /// Los agentes de la barra partidos en vivos (por prioridad) y cerrados (por prioridad, al final). Los cerrados no
 /// cuentan en «AGENTES · N» ni empujan a los vivos.
 pub fn agentes_vivos_y_cerrados(panes: &[PaneInfo]) -> (Vec<&PaneInfo>, Vec<&PaneInfo>) {
@@ -321,7 +334,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             list = list.push(agent_row(app, pane));
         }
         if !cerrados.is_empty() {
-            list = list.push(lower_section(&format!("Terminados · {}", cerrados.len()), None));
+            list = list.push(cabecera_terminados(cerrados.len()));
             for pane in cerrados {
                 list = list.push(agent_row(app, pane));
             }
@@ -1608,6 +1621,16 @@ mod carpeta_proyecto_tests {
         assert!(texto_sin_equipo(0).starts_with("Aún no hay equipos"));
         assert!(texto_sin_equipo(3).starts_with("Hay 3 agentes en la barra"));
         assert!(texto_sin_equipo(1).contains("jefe con trabajadores"));
+    }
+
+    /// «Limpiar» quita solo los cerrados; los vivos se quedan.
+    #[test]
+    fn limpiar_quita_solo_los_cerrados() {
+        let mut muerto = crate::tests::pane_info(1, "viejo", Status::Exited);
+        muerto.agent = true;
+        let mut vivo = crate::tests::pane_info(2, "nuevo", Status::Working);
+        vivo.agent = true;
+        assert_eq!(ids_terminados(&[muerto, vivo]), vec![1]);
     }
 
     /// El proyecto seleccionado usa el acento del tema, no el ámbar de «espera».
