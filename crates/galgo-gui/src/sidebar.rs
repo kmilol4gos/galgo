@@ -78,14 +78,16 @@ pub fn workspaces(panes: &[PaneInfo]) -> Vec<Workspace<'_>> {
 }
 
 
-/// Prioridad de un agente en la lista «agents»: bloqueado primero, luego error, trabajando, terminado e inactivo.
+/// Prioridad de un agente en la lista «agents»: bloqueado primero, luego error, trabajando, terminado, inactivo y cerrado.
 pub fn priority(status: Status) -> u8 {
     match status {
         Status::Blocked => 0,
-        Status::Failed | Status::Exited => 1,
+        Status::Failed => 1,
         Status::Working => 2,
         Status::Done => 3,
         Status::Idle => 4,
+        // Un panel cerrado no compite con los vivos: va al final, en «Terminados».
+        Status::Exited => 5,
     }
 }
 
@@ -196,6 +198,14 @@ mod tests {
         let panes = vec![pane(1, None, Status::Idle), pane(2, None, Status::Working), pane(3, None, Status::Blocked), pane(4, None, Status::Done)];
         let ids: Vec<u32> = agents_sorted(&panes).iter().map(|p| p.id).collect();
         assert_eq!(ids, vec![3, 2, 4, 1], "bloqueado, trabajando, terminado, inactivo");
+    }
+
+    /// El panel cerrado va al final, después de los inactivos: nunca empuja a un vivo.
+    #[test]
+    fn cerrados_van_al_final() {
+        let panes = vec![pane(1, None, Status::Exited), pane(2, None, Status::Idle), pane(3, None, Status::Failed), pane(4, None, Status::Working)];
+        let ids: Vec<u32> = agents_sorted(&panes).iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![3, 4, 2, 1], "error, trabajando, inactivo, cerrado");
     }
 
     #[test]

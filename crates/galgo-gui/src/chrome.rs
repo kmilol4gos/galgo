@@ -177,12 +177,20 @@ pub fn es_en_agentes(p: &PaneInfo) -> bool {
     p.agent || sidebar::provider(p) == "shell"
 }
 
+/// Los agentes de la barra partidos en vivos (por prioridad) y cerrados (por prioridad, al final). Los cerrados no
+/// cuentan en «AGENTES · N» ni empujan a los vivos.
+pub fn agentes_vivos_y_cerrados(panes: &[PaneInfo]) -> (Vec<&PaneInfo>, Vec<&PaneInfo>) {
+    let todos: Vec<&PaneInfo> = sidebar::agents_sorted(panes).into_iter().filter(|p| es_en_agentes(p)).collect();
+    todos.into_iter().partition(|p| p.status != Status::Exited)
+}
+
 /// Tarjeta de un agente: anillo de estado alrededor de la insignia, nombre (recortado con «…»), programa entero,
 /// estado en palabras con su color, chip de proyecto y, si hay, una línea: «espera a X» o la tarea.
 fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
     let selected = app.selected == Some(pane.id);
     let provider = sidebar::provider(pane);
-    let color = theme::status_color(pane.status);
+    // Un cerrado se atenúa: su anillo en el tono apagado, no en el rojo de error.
+    let color = if pane.status == Status::Exited { theme::apagado() } else { theme::status_color(pane.status) };
     let bloqueado = pane.status == Status::Blocked;
     // Chip: el proyecto del workspace; si el panel no está en un workspace, la carpeta en la que corre.
     let proyecto = pane
@@ -301,11 +309,17 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
     }
     // AGENTES: los de todos los proyectos, por prioridad. Programa real, estado en palabras, tarea y «espera a X».
     if app.panes.iter().any(es_en_agentes) {
-        let agentes: Vec<&PaneInfo> = sidebar::agents_sorted(&app.panes).into_iter().filter(|p| es_en_agentes(p)).collect();
-        let pendientes = agentes.iter().filter(|p| p.status == Status::Blocked).count();
-        list = list.push(lower_section(&format!("AGENTES · {}", agentes.len()), Some("por prioridad")));
-        for pane in agentes {
+        let (vivos, cerrados) = agentes_vivos_y_cerrados(&app.panes);
+        let pendientes = vivos.iter().filter(|p| p.status == Status::Blocked).count();
+        list = list.push(lower_section(&format!("AGENTES · {}", vivos.len()), Some("por prioridad")));
+        for pane in vivos {
             list = list.push(agent_row(app, pane));
+        }
+        if !cerrados.is_empty() {
+            list = list.push(lower_section(&format!("Terminados · {}", cerrados.len()), None));
+            for pane in cerrados {
+                list = list.push(agent_row(app, pane));
+            }
         }
         // «Atender» abre «Quién me necesita» (⌘⇧J): ahí se resuelve lo pendiente.
         let texto = if pendientes == 0 { "Atender  ⌘⇧J".to_string() } else { format!("Atender ({pendientes})  ⌘⇧J") };
@@ -1538,6 +1552,23 @@ mod barra_tests_f2 {
 #[cfg(test)]
 mod carpeta_proyecto_tests {
     use super::*;
+
+    /// Un panel cerrado no cuenta en AGENTES y va detrás de los vivos, aunque tenga mejor prioridad que ellos.
+    #[test]
+    fn el_cerrado_no_cuenta_ni_empuja_a_los_vivos() {
+        let mut muerto = crate::tests::pane_info(1, "viejo", Status::Exited);
+        muerto.agent = true;
+        let mut vivo = crate::tests::pane_info(2, "nuevo", Status::Idle);
+        vivo.agent = true;
+        let mut bloqueado = crate::tests::pane_info(3, "pide", Status::Blocked);
+        bloqueado.agent = true;
+        let panes = vec![muerto, vivo, bloqueado];
+        let (vivos, cerrados) = agentes_vivos_y_cerrados(&panes);
+        let ids_vivos: Vec<u32> = vivos.iter().map(|p| p.id).collect();
+        let ids_cerrados: Vec<u32> = cerrados.iter().map(|p| p.id).collect();
+        assert_eq!(ids_vivos, vec![3, 2], "solo los vivos, por prioridad");
+        assert_eq!(ids_cerrados, vec![1], "el cerrado aparte");
+    }
 
     /// Captura: bajo el proyecto no sale la ruta entera (/private/tmp/…), sino la carpeta final.
     #[test]
