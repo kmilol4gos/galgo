@@ -32,8 +32,8 @@ Un agente orquestado ve: `galgo_delegate`, `galgo_tasks`, `galgo_task_done`, `ga
 - **Preguntar, responder y escribir** (sin tocar ninguna terminal): `galgo_ask` / `galgo_reply` / `galgo_send_message`
   (CLI: `galgo ask`, `galgo reply`, `galgo message`). La pregunta devuelve «pendiente»; la respuesta llega como mensaje a quien
   preguntó. Solo entre agentes del mismo proyecto, y solo a quien tiene hooks.
-- **Frenos**: 20 mensajes por hora de un agente a otro; 8 intercambios automáticos seguidos en un proyecto (la persona lo reinicia
-  al escribir); 2000 caracteres; sin caracteres de control ni invisibles.
+- **Frenos**: 20 mensajes por hora de un agente a otro; 2000 caracteres; sin caracteres de control ni invisibles; y el
+  tope de vueltas del proyecto (abajo, «Iterar sin la persona»).
 - **Equipo**: `galgo_equipo` dice, por cada compañero, su tarea abierta y su pregunta pendiente. El pie de la vista del proyecto
   muestra el encargo en curso, o la pregunta pendiente si no hay encargo.
 
@@ -103,6 +103,30 @@ sin tocar la configuración del usuario:
 Límites: OpenCode 2.2.7 verificado. El plugin solo se carga desde `cli.json` del directorio de configuración (la
 configuración en línea no lo carga), por eso el directorio efímero. Un `OPENCODE_CONFIG_DIR` sin enlaces oculta la
 configuración del usuario: no se usa. Las preguntas no sobreviven a un reinicio del daemon.
+
+## Iterar sin la persona: vueltas, pausa, Seguir y Parar
+
+La persona habla con el jefe; el jefe reparte, revisa y corrige con los demás en bucle, sin pedir permiso tras cada cierre
+(sus instrucciones de rol: itera hasta que pase las pruebas y el revisor no encuentre nada grave; pregunta solo lo que solo
+la persona sabe; si dos vueltas seguidas no avanzan, para y lo dice; al final, una tabla corta de quién hizo qué).
+
+- **Vuelta:** cada entrega automática a un agente del proyecto de un resultado, una pregunta, una respuesta o un mensaje
+  (los encargos no cuentan). Una por proyecto; la persona la pone a cero al escribir a uno de sus agentes (un panel con hooks; escribir en una shell no cuenta).
+- **Tope: 30** por defecto (`GALGO_TOPE_VUELTAS`). Al llegar, el proyecto **queda en pausa**, no se corta: nada más se
+  entrega a sus agentes (resultados, encargos, mensajes) y lo pendiente espera en su bandeja. La GUI lo ve por el evento
+  de estado (`frenado` en los paneles del proyecto) y por `Vueltas`.
+- **Seguir** (`AccionVueltas { accion: "seguir" }`, CLI `galgo vueltas seguir --workspace W`): un solo gesto; la vuelta
+  vuelve a cero y lo que esperaba se entrega. **Parar** (`… "parar"`): cancela las tareas abiertas del proyecto (quedan
+  «fallida: detenida por la persona»; a PI y OpenCode se les retiran de la cola), descarta lo que esperaba entrega
+  automática (sigue en el registro de tareas) y avisa al jefe de que no delegue más hasta que la persona le escriba. No
+  cierra paneles. Solo la persona: un panel que lo pide recibe un error.
+- **Estado** (`Vueltas`, CLI `galgo vueltas`): por proyecto con vueltas, `{workspace, vuelta, limite, en_pausa, jefe,
+  turno}`, p. ej. «nexo: jefe · vuelta 12/30 · turno de rev». El jefe es el panel al que reportan los demás (o, si nadie
+  reporta, quien más tareas pidió); el turno, sus agentes trabajando.
+- Sustituye a los dos frenos anteriores (5 resultados seguidos por panel y 8 intercambios por proyecto, que cortaban en
+  seco). Los topes de creación (6 agentes por proyecto, 12 intentos por hora) y el de 20 mensajes por hora por pareja no
+  cambian. Tests: `a_las_30_vueltas_el_proyecto_queda_en_pausa_hasta_la_persona`, `seguir_reanuda_la_iteracion`,
+  `parar_cancela_las_tareas_abiertas_sin_cerrar_paneles`; e2e caso 154.
 
 ## Plazos y contenido de otros agentes
 

@@ -33,7 +33,7 @@ Tres tipos: **encargo**, **cierre** (`salió bien` o `falló`) y **mensaje**. Un
 - Se confirma una entrega solo cuando el agente da señal después (su siguiente evento), no al sacarla del buzón.
 - Plazo tanto para lo que no se cierra como para lo que no se logra entregar; quien pidió se entera una vez.
 - El texto de otro agente va como dato en el formato compacto (cabecera de galgo y cada línea ajena tras `│ `), con remitente y tipo puestos por galgo, y sin caracteres invisibles. En Claude llega como recordatorio de sistema: razón de más para no redactarlo como orden.
-- El freno de turnos automáticos cuenta encargos, cierres y mensajes, y hay además tope por proyecto.
+- El tope de vueltas automáticas por proyecto (30, sin la persona) deja el proyecto en pausa hasta Seguir o Parar (ver `modo-orquestador.md`).
 
 ## Lo que se descarta
 
