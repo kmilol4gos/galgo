@@ -181,3 +181,10 @@ La selección congela la imagen visible mientras está activa; el proceso puede 
 4. Si reinicias el daemon, los mensajes sin confirmar persisten, pero los procesos de los paneles no se reanudan: los paneles reaparecen como `exited`. Crea de nuevo el panel que necesites. El estado está en `~/.galgo/state.json` junto al socket por defecto; `GALGO_STATE` puede cambiar la ruta. Consulta la sección «Estado entre reinicios» del [README](../README.md).
 
 Para verificar cualquier opción de tu versión, usa `galgo --help` y la ayuda del subcomando correspondiente.
+
+## Tras reabrir galgo
+
+- Un panel con sesión de Claude guardada se retoma solo al volver galgo (`claude --resume <id>` con sus mismos argumentos). Si la terminal aún está ocupada, se reintenta unas veces sin avisar.
+- Si la sesión ya no existe, la barra avisa: abre una nueva con «Nueva».
+- Los paneles cerrados van al grupo «Terminados» de la barra; «Limpiar» los quita.
+- Pendiente: PI y OpenCode aún no se retoman solos (solo Claude guarda su sesión).
