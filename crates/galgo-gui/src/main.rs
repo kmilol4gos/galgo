@@ -416,6 +416,8 @@ struct App {
     reinicio_confirmar: Option<(usize, usize)>,
     /// Equipos que un agente acaba de crear y que la persona aún no ha visto.
     equipos_avisos: Vec<AvisoEquipo>,
+    /// Iteración automática de cada proyecto (vuelta, pausa, jefe, turno), tal como la reporta el daemon.
+    vueltas: Vec<galgo_proto::VueltasInfo>,
     /// La pastilla del equipo muestra el texto de las instrucciones de cada agente creado.
     equipo_instrucciones_abiertas: bool,
     /// Agentes recién creados por un equipo (ids) y cuándo empezó el resalte de 2 s.
@@ -676,6 +678,11 @@ enum Message {
     ProgramasLeidos(Result<serde_json::Value, String>),
     VersionLeida(Result<serde_json::Value, String>),
     EquiposLeidos(Result<serde_json::Value, String>),
+    /// Vueltas de los proyectos (se piden en cada tick de la lista).
+    VueltasLeidas(Result<serde_json::Value, String>),
+    /// Seguir o Parar la iteración de un proyecto (solo la persona; ⌘⇧S / ⌘⇧P o los botones de la pastilla).
+    AccionVueltas { workspace: String, accion: String },
+    AccionVueltasHecha(Result<serde_json::Value, String>),
     OcultarEquipo,
     /// Fin del resalte de 2 s de los agentes nuevos; solo vale si es el resalte vigente (mismo instante).
     FinResalte(std::time::Instant),
@@ -3263,6 +3270,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::EquiposLeidos(Err(_)) => Task::none(),
+        Message::VueltasLeidas(Ok(v)) => {
+            if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::VueltasInfo>>(v) {
+                app.vueltas = lista;
+            }
+            Task::none()
+        }
+        Message::VueltasLeidas(Err(_)) => Task::none(),
+        Message::AccionVueltas { workspace, accion } => send_request(Request::AccionVueltas { workspace: Some(workspace), accion }, Message::AccionVueltasHecha),
+        // Tras Seguir/Parar se vuelve a leer el estado: la pastilla refleja lo que el daemon dejó.
+        Message::AccionVueltasHecha(_) => send_request(Request::Vueltas, Message::VueltasLeidas),
         Message::OcultarEquipo => {
             if !app.equipos_avisos.is_empty() {
                 app.equipos_avisos.remove(0);
@@ -3347,7 +3364,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
             let version = if app.build_daemon.is_none() { send_request(Request::Version, Message::VersionLeida) } else { Task::none() };
             let equipos = send_request(Request::EquiposNuevos, Message::EquiposLeidos);
-            Task::batch([load_panes(), load_limits(), cargar_tareas(), cargar_preguntas(), programas, version, equipos])
+            let vueltas = send_request(Request::Vueltas, Message::VueltasLeidas);
+            Task::batch([load_panes(), load_limits(), cargar_tareas(), cargar_preguntas(), programas, version, equipos, vueltas])
         }
         Message::TareasLeidas(Ok(v)) => {
             if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
@@ -4635,6 +4653,19 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     }
                 }
             }
+            // Pausa de la iteración del proyecto enfocado: ⌘⇧S sigue, ⌘⇧P para. Solo mientras la pastilla la muestra.
+            if modifiers.command() && modifiers.shift() && app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
+                if let (Key::Character(c), Some(workspace)) = (&key, pausa_de_foco(app)) {
+                    let accion = match c.to_lowercase().as_str() {
+                        "s" => Some("seguir"),
+                        "p" => Some("parar"),
+                        _ => None,
+                    };
+                    if let Some(accion) = accion {
+                        return update(app, Message::AccionVueltas { workspace, accion: accion.into() });
+                    }
+                }
+            }
             // Atajos de proyecto (⌘1…⌘9 eligen proyecto, ⌘J, Ctrl+Tab, ⌘⌥←/→): solo sin diálogos abiertos.
             if app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
                 if let Some(message) = proyecto::atajo(app, &key, modifiers) {
@@ -5269,12 +5300,51 @@ pub fn texto_visible(texto: &str) -> String {
     }
 }
 
+/// Línea de la pastilla mientras el jefe itera: «jefe · vuelta N/30 · turno de rev». En pausa, «jefe lleva 30 vueltas».
+pub fn ciclo_texto(jefe: &str, vuelta: u32, limite: u32, turno: Option<&str>, en_pausa: bool) -> String {
+    if en_pausa {
+        return format!("{jefe} lleva {limite} vueltas");
+    }
+    let mut t = format!("{jefe} · vuelta {vuelta}/{limite}");
+    if let Some(quien) = turno {
+        t.push_str(&format!(" · turno de {quien}"));
+    }
+    t
+}
+
 /// Aviso corto y no bloqueante de un equipo creado por un agente: «claude creó planner, impl y rev».
 /// Resalta 2 s los agentes nuevos: guarda sus ids y programa el fin (solo el resalte vigente se apaga).
 fn resaltar(app: &mut App, ids: Vec<u32>) -> Task<Message> {
     let t = std::time::Instant::now();
     app.resaltes_equipo = Some((ids, t));
     Task::perform(async move { tokio::time::sleep(Duration::from_secs(2)).await; t }, Message::FinResalte)
+}
+
+/// Vueltas del proyecto enfocado, si tiene iteración visible (con jefe y al menos una vuelta, o en pausa).
+fn vueltas_de_foco(app: &App) -> Option<&galgo_proto::VueltasInfo> {
+    let ws = focus_key(app)?;
+    app.vueltas.iter().find(|v| v.workspace.as_deref() == Some(ws.as_str()) && v.jefe.is_some() && (v.en_pausa || v.vuelta > 0))
+}
+
+/// El proyecto enfocado si está en pausa: el destino de ⌘⇧S / ⌘⇧P.
+fn pausa_de_foco(app: &App) -> Option<String> {
+    vueltas_de_foco(app).filter(|v| v.en_pausa).and_then(|v| v.workspace.clone())
+}
+
+/// Línea del ciclo bajo el aviso: «jefe · vuelta N/30 · turno de rev», o en pausa «jefe lleva 30 vueltas» con Seguir y Parar.
+fn aviso_ciclo(app: &App) -> Option<Element<'_, Message>> {
+    use iced::widget::{button, row, Space};
+    use iced::Alignment;
+    let v = vueltas_de_foco(app)?;
+    let turno = (!v.turno.is_empty()).then(|| v.turno.join(", "));
+    let linea = ciclo_texto(v.jefe.as_deref().unwrap_or(""), v.vuelta, v.limite, turno.as_deref(), v.en_pausa);
+    let mut fila = row![text(linea).size(theme::BODY_SIZE).color(theme::texto())].spacing(12).align_y(Alignment::Center);
+    if let (true, Some(ws)) = (v.en_pausa, v.workspace.clone()) {
+        fila = fila.push(Space::with_width(Length::Fill));
+        fila = fila.push(button(text("Seguir  ⌘⇧S").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws.clone(), accion: "seguir".into() }).padding([4, 10]));
+        fila = fila.push(button(text("Parar  ⌘⇧P").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws, accion: "parar".into() }).padding([4, 10]));
+    }
+    Some(container(fila).padding([6, 12]).width(Length::Fill).into())
 }
 
 fn aviso_equipo(app: &App) -> Element<'_, Message> {
@@ -5399,7 +5469,11 @@ fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .padding(OUTER_PAD),
     ];
-    let avisos = container(column![aviso_version(app), aviso_equipo(app)])
+    let mut avisos_col = column![aviso_version(app), aviso_equipo(app)];
+    if let Some(ciclo) = aviso_ciclo(app) {
+        avisos_col = avisos_col.push(ciclo);
+    }
+    let avisos = container(avisos_col)
         .width(Length::Fill)
         .padding(iced::Padding { top: area_y(), right: 0.0, bottom: 0.0, left: 0.0 })
         .align_y(iced::alignment::Vertical::Top);
@@ -7657,6 +7731,33 @@ mod tests {
     }
 
     /// El texto de una instrucción en la pastilla es plano: sin control (ESC, saltos), sin espacios dobles y recortado.
+    /// Forma de la línea del ciclo: con turno, en pausa y con el límite visible.
+    #[test]
+    fn ciclo_texto_muestra_vuelta_turno_y_pausa() {
+        assert_eq!(ciclo_texto("jefe", 12, 30, Some("rev"), false), "jefe · vuelta 12/30 · turno de rev");
+        assert_eq!(ciclo_texto("jefe", 12, 30, None, false), "jefe · vuelta 12/30");
+        assert_eq!(ciclo_texto("jefe", 30, 30, None, true), "jefe lleva 30 vueltas");
+    }
+
+    /// Iteración en pausa: la pastilla del proyecto enfocado lo dice y ofrece Seguir/Parar; el estado llega del daemon.
+    #[test]
+    fn la_pastilla_muestra_la_pausa_y_el_estado_del_daemon() {
+        let mut p = crate::tests::pane_info(1, "jefe", Status::Idle);
+        p.workspace = Some("proj/main".into());
+        let mut app = App { window: (1100.0, 700.0), panes: vec![p], selected: Some(1), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let json = serde_json::json!([{"workspace": "proj/main", "vuelta": 30, "limite": 30, "en_pausa": true, "jefe": "jefe", "turno": []}]);
+        let _ = update(&mut app, Message::VueltasLeidas(Ok(json)));
+        assert_eq!(pausa_de_foco(&app).as_deref(), Some("proj/main"), "en pausa: ⌘⇧S y ⌘⇧P tienen destino");
+        assert!(aviso_ciclo(&app).is_some(), "la línea del ciclo se muestra");
+        // Sin pausa (vuelta 12, turno de rev): no hay destino de Seguir/Parar, pero sí la línea.
+        let json = serde_json::json!([{"workspace": "proj/main", "vuelta": 12, "limite": 30, "en_pausa": false, "jefe": "jefe", "turno": ["rev"]}]);
+        let _ = update(&mut app, Message::VueltasLeidas(Ok(json)));
+        assert_eq!(pausa_de_foco(&app), None, "sin pausa no hay destino");
+        assert!(aviso_ciclo(&app).is_some());
+        assert_eq!(app.vueltas[0].turno, vec!["rev".to_string()]);
+    }
+
     #[test]
     fn el_texto_de_instruccion_no_interpreta_nada() {
         let v = texto_visible("revisa\u{1b}[31m el\n\tmódulo \u{7}");
