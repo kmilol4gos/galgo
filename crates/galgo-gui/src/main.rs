@@ -510,6 +510,8 @@ struct App {
     others: std::collections::HashMap<u32, Snapshot>,
     others_gen: std::collections::HashMap<u32, u64>,
     others_loading: std::collections::HashSet<u32>,
+    /// Paneles sin foco que avisaron de un cambio mientras se cargaba su pantalla: se vuelven a pedir al terminar.
+    others_pendiente: std::collections::HashSet<u32>,
     /// Foco que toma el hermano o la pestaña vecina al cerrar el panel enfocado (M1).
     pending_focus: Option<u32>,
     /// Panel maximizado dentro de su split (⌘⇧Enter): ocupa toda el área y los demás se ocultan.
@@ -3021,7 +3023,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::batch([focus_task])
         }
         Message::OtherChanged(id) => {
+            // Ya hay una carga en curso: el aviso no se pierde, se atiende en cuanto termine (OtherScreen).
             if app.others_loading.contains(&id) {
+                app.others_pendiente.insert(id);
                 return Task::none();
             }
             app.others_loading.insert(id);
@@ -3029,6 +3033,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::OtherScreen(id, result) => {
             app.others_loading.remove(&id);
+            let repedir = if app.others_pendiente.remove(&id) {
+                app.others_loading.insert(id);
+                Some(load_other(id, app.others_gen.get(&id).copied()))
+            } else {
+                None
+            };
             if let Ok(ScreenReply::Full(mut snap)) = result {
                 // Un panel en segundo plano que pidió copiar: el texto no se pierde al no estar enfocado.
                 let copiar = match snap.portapapeles.take() {
@@ -3037,9 +3047,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 };
                 app.others_gen.insert(id, snap.gen);
                 app.others.insert(id, snap);
-                return copiar;
+                return Task::batch([copiar, repedir.unwrap_or_else(Task::none)]);
             }
-            Task::none()
+            repedir.unwrap_or_else(Task::none)
         }
         Message::NextTab(delta) => {
             let Some(key) = focus_key(app) else { return Task::none() };
@@ -7010,6 +7020,24 @@ mod tests {
         assert!(app.others.contains_key(&2));
         assert!(!app.others_loading.contains(&2));
         assert_eq!(app.others_gen.get(&2).copied(), Some(snap(&["hola"], 20).gen));
+    }
+
+    /// Hallazgo 2 (revisión 2): un aviso de cambio que llega durante una carga no se pierde: al terminar, se vuelve a pedir.
+    #[test]
+    fn un_aviso_durante_una_carga_se_atiende_al_terminar() {
+        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle)], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        app.layouts.split(1, true, 2);
+        app.panes.push(pane_info(2, "b", Status::Idle));
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        app.others_loading.insert(2);
+        let _ = update(&mut app, Message::OtherChanged(2));
+        assert!(app.others_pendiente.contains(&2), "el aviso queda pendiente, no se descarta");
+        let _ = update(&mut app, Message::OtherScreen(2, Ok(ScreenReply::Full(snap(&["vieja"], 20)))));
+        assert!(app.others_loading.contains(&2), "al terminar, se vuelve a pedir la pantalla");
+        assert!(!app.others_pendiente.contains(&2));
+        let _ = update(&mut app, Message::OtherScreen(2, Ok(ScreenReply::Full(snap(&["nueva"], 21)))));
+        assert!(!app.others_loading.contains(&2), "sin más avisos, no se pide otra vez");
     }
 
     /// E: Cmd+] y Cmd+[ cambian de pestaña y el foco va a su panel.
