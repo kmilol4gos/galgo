@@ -2295,6 +2295,14 @@ fn estado_stream() -> impl iced::futures::Stream<Item = Message> {
 }
 
 /// Una conexión de suscripción: pide `Watch` y reenvía cada aviso de cambio a la app.
+/// Envía la vista pendiente (si la hay) antes de cerrar el stream: el límite de tasa no puede tirar el último estado.
+async fn enviar_pendiente(pane: u32, pendiente: &mut Option<Box<Snapshot>>, salida: &mut iced::futures::channel::mpsc::Sender<Message>) {
+    use iced::futures::SinkExt;
+    if let Some(snap) = pendiente.take() {
+        let _ = salida.send(Message::PaneSnapshot(pane, snap)).await;
+    }
+}
+
 async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<Message>) -> WatchEnd {
     use iced::futures::SinkExt;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -2335,7 +2343,10 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
         };
         let linea = match leido {
             Ok(Some(linea)) => linea,
-            _ => return WatchEnd::Cayo,
+            _ => {
+                enviar_pendiente(pane, &mut pendiente, salida).await;
+                return WatchEnd::Cayo;
+            }
         };
         match leer_aviso(&linea) {
             Aviso::Cambio(gen) => {
@@ -2354,8 +2365,14 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
                 }
             }
             Aviso::Inicio => {}
-            Aviso::Cerrado => return WatchEnd::Cerrado,
-            Aviso::Fallo => return WatchEnd::Cayo,
+            Aviso::Cerrado => {
+                enviar_pendiente(pane, &mut pendiente, salida).await;
+                return WatchEnd::Cerrado;
+            }
+            Aviso::Fallo => {
+                enviar_pendiente(pane, &mut pendiente, salida).await;
+                return WatchEnd::Cayo;
+            }
         }
     }
 }
@@ -7190,6 +7207,19 @@ mod tests {
         assert!(app.forzar_recarga, "y su pantalla se pide");
         let _ = update(&mut app, Message::Screen(2, 0, None, Ok(ScreenReply::Full(snap(&["primera"], tamano.1)))));
         assert!(app.snap.is_some(), "la primera lectura completa se pinta");
+    }
+
+    /// Hallazgo 3 (revisión 2): al cerrarse el stream, la vista que esperaba al límite de tasa se envía antes de salir.
+    #[test]
+    fn la_vista_pendiente_se_envia_al_cerrar() {
+        let (mut tx, mut rx) = iced::futures::channel::mpsc::channel::<Message>(4);
+        let mut pendiente = Some(Box::new(snap(&["ultima"], 30)));
+        iced::futures::executor::block_on(enviar_pendiente(7, &mut pendiente, &mut tx));
+        assert!(pendiente.is_none(), "la pendiente sale del estado");
+        match iced::futures::executor::block_on(iced::futures::StreamExt::next(&mut rx)) {
+            Some(Message::PaneSnapshot(7, snap_enviada)) => assert_eq!(snap_enviada.gen, snap(&["ultima"], 30).gen),
+            otro => panic!("se esperaba la vista pendiente, llegó {:?}", otro.is_some()),
+        }
     }
 
     /// Límite de tasa de la pantalla: sin repintado previo se envía ya; dentro del intervalo no; pasado, sí.
