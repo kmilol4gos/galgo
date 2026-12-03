@@ -5416,7 +5416,15 @@ fn main() -> iced::Result {
             });
             fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
             // Ajustes del usuario: un archivo ausente o roto da los valores por defecto (sin pánico).
-            let ajustes_cargados = ajustes::ruta_por_defecto().map(|r| ajustes::cargar(&r).0).unwrap_or_default();
+            // Un archivo dañado se copia a `.roto` antes de que el primer guardado lo sobrescriba, y se avisa.
+            let (ajustes_cargados, avisos_ajustes) = match ajustes::ruta_por_defecto() {
+                Some(r) => {
+                    let (a, avisos) = ajustes::cargar(&r);
+                    (a, ajustes::guardar_copia_si_roto(&r, &avisos).map(|_| avisos))
+                }
+                None => (ajustes::Ajustes::default(), None),
+            };
+            let aviso_roto = avisos_ajustes.map(|_| "ajustes.toml estaba dañado: se guardó una copia en ajustes.toml.roto".to_string());
             aplicar_tema_de_ajustes(&ajustes_cargados);
             set_term_prefs(ajustes_cargados.terminal.tamano, ajustes_cargados.terminal.altura_linea);
             CURSOR_PARPADEO.with(|c| c.set(ajustes_cargados.terminal.cursor_parpadeo));
@@ -5433,6 +5441,7 @@ fn main() -> iced::Result {
             ZOOM.store(zoom_guardado.clamp(ZOOM_MIN, ZOOM_MAX), std::sync::atomic::Ordering::Relaxed);
             let app = App {
                 ajustes: ajustes_cargados,
+                error: aviso_roto,
                 window: (1100.0, 700.0),
                 focused: true,
                 font_installed: installed,

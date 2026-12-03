@@ -163,6 +163,23 @@ pub fn cargar(ruta: &Path) -> (Ajustes, Vec<Aviso>) {
     desde_texto(&texto, Some(ruta))
 }
 
+/// Archivo de copia de un `ajustes.toml` dañado (`ajustes.toml.roto`).
+pub fn ruta_roto(ruta: &Path) -> PathBuf {
+    let mut n = ruta.as_os_str().to_os_string();
+    n.push(".roto");
+    PathBuf::from(n)
+}
+
+/// Si el archivo de ajustes está dañado, guarda una copia (`.roto`) antes de que nada lo sobrescriba. Devuelve la
+/// ruta de la copia, o `None` si no hay nada que copiar o la copia falla.
+pub fn guardar_copia_si_roto(ruta: &Path, avisos: &[Aviso]) -> Option<PathBuf> {
+    if !avisos.iter().any(|a| a.mensaje.contains("dañado")) {
+        return None;
+    }
+    let destino = ruta_roto(ruta);
+    std::fs::copy(ruta, &destino).ok().map(|_| destino)
+}
+
 /// Interpreta el contenido de un `ajustes.toml`. Separado de `cargar` para poder probarlo sin archivos.
 pub fn desde_texto(texto: &str, ruta: Option<&Path>) -> (Ajustes, Vec<Aviso>) {
     let raiz: toml::Table = match texto.parse() {
@@ -362,6 +379,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Un ajustes.toml dañado se copia a `.roto` antes del primer guardado; uno sano no se copia.
+    #[test]
+    fn el_archivo_roto_se_copia_antes_de_sobrescribirlo() {
+        let dir = std::env::temp_dir().join(format!("galgo-roto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ruta = dir.join("ajustes.toml");
+        std::fs::write(&ruta, "[terminal
+fuente = \"x\"").unwrap();
+        let (_, avisos) = cargar(&ruta);
+        let copia = guardar_copia_si_roto(&ruta, &avisos).expect("hay copia");
+        assert_eq!(copia, ruta_roto(&ruta));
+        assert_eq!(std::fs::read_to_string(&copia).unwrap(), "[terminal\nfuente = \"x\"", "la copia es el original");
+        std::fs::write(&ruta, "[terminal]\nfuente = \"Menlo\"\n").unwrap();
+        let (_, sanos) = cargar(&ruta);
+        assert!(guardar_copia_si_roto(&ruta, &sanos).is_none(), "un archivo sano no se copia");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
