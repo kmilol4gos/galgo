@@ -10,7 +10,6 @@ use std::path::Path;
 
 mod ajustes;
 mod ajustes_ui;
-mod filas;
 mod fuentes;
 mod temas;
 mod attention;
@@ -46,7 +45,8 @@ use galgo_proto::{MouseTracking, Run, Snapshot};
 use galgo_usage::Limits;
 use iced::keyboard::{self, key::Named, Key};
 use iced::mouse;
-use iced::widget::{stack, text};
+use iced::widget::text::Span;
+use iced::widget::{rich_text, span, stack, text};
 use iced::{event, font, Event, Point, Subscription};
 use std::sync::{mpsc, OnceLock};
 
@@ -4930,19 +4930,19 @@ fn is_symbol(ch: char) -> bool {
         || matches!(ch, '\u{25CF}' | '\u{25A0}' | '\u{2016}')
 }
 
-/// Una pieza de fila: un tramo con un mismo estilo, en su columna `x` y de `ancho` píxeles (su celda o celdas).
-fn pieza_de_tramo(texto: String, x: f32, ancho: f32, r: &Run, mark: Mark, symbol: bool) -> filas::Pieza {
+fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Message> {
     let (mut fg, mut bg) = (term::color(r.fg), term::color(r.bg));
     if r.inverse {
         let (f, b) = (bg.unwrap_or(term::default_bg()), fg.unwrap_or(term::default_fg()));
         fg = Some(f);
         bg = Some(b);
     }
-    // Cursor de bloque: el acento bajo el carácter, y el carácter sale en el color de fondo (sobre el acento sólido se lee).
+    // Cursor de bloque: el acento semitransparente bajo el carácter, que sigue con su color (no se invierte).
     // Subrayado: el cursor no pinta relleno sino el subrayado del carácter. Barra y bloque (de momento) pintan el relleno.
     let subrayado = mark == Mark::Cursor && CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado;
     if mark == Mark::Cursor && !subrayado {
         bg = Some(theme::cursor());
+        // El carácter bajo el cursor sale en el color de fondo: sobre el acento sólido se lee (ver el test del tema).
         fg = Some(theme::paleta().term_bg);
     } else if mark == Mark::CursorIdle {
         bg = Some(theme::cursor_inactivo());
@@ -4955,24 +4955,25 @@ fn pieza_de_tramo(texto: String, x: f32, ancho: f32, r: &Run, mark: Mark, symbol
         bg = Some(theme::coincidencia_actual());
         fg = Some(theme::sobre_acento());
     }
-    // Atenuado (SGR 2) y parpadeo en su mitad apagada: el color se atenúa. El tachado (SGR 9) es un atributo del texto.
+    // Atenuado (SGR 2) y parpadeo en su mitad apagada (el tick de pantalla redibuja cada 250 ms): el color se
+    // atenúa. El tachado (SGR 9) es un atributo del texto.
     let color = fg.unwrap_or(term::default_fg());
     let atenuado = r.dim || (r.blink && !blink_on());
     let color = if atenuado { color.scale_alpha(0.55) } else { color };
-    let (mut fuente, mut tamano) = (terminal_font(), font_size());
+    let mut sp: Span<'static, Message> = span(text).color(color).underline(r.underline || subrayado).strikethrough(r.strike);
+    if let Some(b) = bg { sp = sp.background(b); }
     if symbol && !fonts::is_nerd(fonts::current()) {
         // La fuente de símbolos mide 1 em por glifo; la celda, `metrics().0` em. Se escala para que cada glifo
         // ocupe exactamente una celda: si no, la fila se desborda y el prompt se parte.
-        fuente = Font::with_name(SYMBOLS_FAMILY);
-        tamano = font_size() * fonts::metrics().0;
+        sp = sp.font(Font::with_name(SYMBOLS_FAMILY)).size(font_size() * fonts::metrics().0);
     } else if r.bold || r.italic {
-        fuente = Font {
+        sp = sp.font(Font {
             weight: if r.bold { font::Weight::Bold } else { font::Weight::Normal },
             style: if r.italic { font::Style::Italic } else { font::Style::Normal },
             ..terminal_font()
-        };
+        });
     }
-    filas::Pieza { x, ancho, texto, color, fondo: bg, fuente, tamano, subrayado: r.underline || subrayado, tachado: r.strike }
+    sp
 }
 
 /// Color de trazo de una celda (con inversa, el fondo): lo que pinta el canvas de cajas.
@@ -5005,15 +5006,13 @@ fn quitar_cajas(runs: &[Run], fila: u16, capa: &mut cajas::Capa) -> Vec<Run> {
         .collect()
 }
 
-/// Piezas de una fila: tramos de un mismo estilo, cada uno en su columna de la rejilla (`col × cw`).
-fn piezas_de_linea(runs: &[Run], cursor: Option<(u16, Mark)>, sel: Option<(u16, u16)>, hits: &[(u16, u16, bool)], cw: f32) -> Vec<filas::Pieza> {
+fn spans_for_line(runs: &[Run], cursor: Option<(u16, Mark)>, sel: Option<(u16, u16)>, hits: &[(u16, u16, bool)]) -> Vec<Span<'static, Message>> {
     let mut out = Vec::new();
     let mut col: u16 = 0;
     for r in runs {
         let mut chunk = String::new();
         let mut chunk_mark = Mark::Normal;
         let mut chunk_symbol = false;
-        let (mut x0, mut celdas) = (col, 0u16);
         for ch in r.t.chars() {
             let mark = if cursor.is_some_and(|(c, _)| c == col) {
                 cursor.map_or(Mark::Cursor, |(_, m)| m)
@@ -5026,23 +5025,19 @@ fn piezas_de_linea(runs: &[Run], cursor: Option<(u16, Mark)>, sel: Option<(u16, 
             };
             let symbol = is_symbol(ch);
             if !chunk.is_empty() && (mark != chunk_mark || symbol != chunk_symbol) {
-                out.push(pieza_de_tramo(std::mem::take(&mut chunk), x0 as f32 * cw, celdas as f32 * cw, r, chunk_mark, chunk_symbol));
-                celdas = 0;
-            }
-            if chunk.is_empty() {
-                x0 = col;
+                out.push(styled(std::mem::take(&mut chunk), r, chunk_mark, chunk_symbol));
             }
             chunk_mark = mark;
             chunk_symbol = symbol;
             chunk.push(ch);
             // Punto 4: avanza lo que ocupa en la celda (2 para CJK, 0 para combinados), como el parser vt100.
-            celdas += cells_of(ch);
             col += cells_of(ch);
         }
         if !chunk.is_empty() {
-            out.push(pieza_de_tramo(chunk, x0 as f32 * cw, celdas as f32 * cw, r, chunk_mark, chunk_symbol));
+            out.push(styled(chunk, r, chunk_mark, chunk_symbol));
         }
     }
+    if out.is_empty() { out.push(span(" ".to_string())); }
     out
 }
 
@@ -5059,6 +5054,8 @@ pub struct Contadores {
 
 thread_local! {
     static CONTADORES: std::cell::Cell<Contadores> = const { std::cell::Cell::new(Contadores { filas_rehechas: 0, bytes_formados: 0 }) };
+    /// Dependencia de cada fila de la última vista de cada panel (por id): la que `lazy` compara para rehacerla.
+    static FILAS_PREVIAS: std::cell::RefCell<std::collections::HashMap<u32, Vec<u64>>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Suma `f` a los contadores de la vista de este hilo.
@@ -5075,13 +5072,13 @@ pub fn contadores() -> Contadores {
     CONTADORES.with(|c| c.get())
 }
 
-/// Pone a cero los contadores y vacía la caché de filas (para medir desde un estado conocido).
+/// Pone a cero los contadores y olvida las filas previas (para medir desde un estado conocido).
 pub fn reiniciar_contadores() {
     CONTADORES.with(|c| c.set(Contadores::default()));
-    filas::vaciar();
+    FILAS_PREVIAS.with(|f| f.borrow_mut().clear());
 }
 
-pub fn screen_view(_id: u32, snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resaltes: &[(u16, u16, u16, bool)]) -> Element<'static, Message> {
+pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resaltes: &[(u16, u16, u16, bool)]) -> Element<'static, Message> {
     let mut lines = column![].spacing(0);
     // El cursor solo se dibuja en la pantalla en vivo y si el panel lo muestra.
     let live = snap.scrollback == 0 && !snap.cursor_hidden;
@@ -5093,26 +5090,51 @@ pub fn screen_view(_id: u32, snap: &Snapshot, sel: Option<Selection>, style: Cur
         };
     let mark = if style == CursorStyle::Idle { Mark::CursorIdle } else { Mark::Cursor };
     let mut capa = cajas::Capa { cw: cell_w(), lh: line_h(), ligero: (font_size() / 12.0).max(1.0), ..Default::default() };
-    let cw = cell_w();
-    filas::inicio_vista();
     for (r, runs) in snap.lines.iter().enumerate() {
         let cursor = (visible && snap.cursor.0 as usize == r).then_some((snap.cursor.1, mark));
         let selected = sel.and_then(|s| selected_cols(s, r as u16, snap.cols));
         let sin_cajas = glifos_de_texto(quitar_cajas(runs, r as u16, &mut capa));
         let hits: Vec<(u16, u16, bool)> = resaltes.iter().filter(|h| h.0 as usize == r).map(|h| (h.1, h.2, h.3)).collect();
-        let bytes: u64 = sin_cajas.iter().map(|run| run.t.len() as u64).sum();
-        let piezas = piezas_de_linea(&sin_cajas, cursor, selected, &hits, cw);
-        // Una fila cuyo contenido no está en la caché se da forma; si ya estaba (p. ej. al subir por un scroll), no.
-        let (fila, nueva) = filas::fila(piezas, snap.cols as f32 * cw, line_h());
-        if nueva {
+        // Caché por fila: la fila se reconstruye solo si cambia su contenido o lo que la pinta (cursor, selección, resaltes,
+        // tamaño de letra). Una tecla cambia una fila; el resto de la pantalla no se vuelve a dar forma de texto.
+        let dep = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            sin_cajas.hash(&mut h);
+            cursor.map(|(c, m)| (c, std::mem::discriminant(&m))).hash(&mut h);
+            selected.hash(&mut h);
+            hits.hash(&mut h);
+            font_size().to_bits().hash(&mut h);
+            line_h().to_bits().hash(&mut h);
+            // El tema cambia los colores de cada celda: una fila cacheada con otro tema no se reutiliza.
+            theme::generacion().hash(&mut h);
+            // La forma del cursor cambia el aspecto de la fila del cursor.
+            (CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado).hash(&mut h);
+            h.finish()
+        };
+        // Contador: la fila cambia si su dependencia no es la que tenía en la vista anterior de este panel.
+        let cambio = FILAS_PREVIAS.with(|f| {
+            let mut f = f.borrow_mut();
+            let previas = f.entry(id).or_default();
+            if previas.len() <= r {
+                previas.resize(r + 1, u64::MAX);
+            }
+            let cambio = previas[r] != dep;
+            previas[r] = dep;
+            cambio
+        });
+        if cambio {
+            let bytes: u64 = sin_cajas.iter().map(|run| run.t.len() as u64).sum();
             contar(|c| {
                 c.filas_rehechas += 1;
                 c.bytes_formados += bytes;
             });
         }
-        lines = lines.push(fila);
+        lines = lines.push(iced::widget::lazy(dep, move |_| {
+            let spans = spans_for_line(&sin_cajas, cursor, selected, &hits);
+            rich_text(spans).size(font_size()).font(terminal_font()).line_height(iced::widget::text::LineHeight::Absolute(line_h().into())).wrapping(iced::widget::text::Wrapping::None)
+        }));
     }
-    filas::fin_vista();
     // Las cajas van encima del texto, en la misma rejilla: cada celda ocupa exactamente cw × lh.
     let (ancho, alto) = (snap.cols as f32 * cell_w(), snap.lines.len() as f32 * line_h());
     let dibujo = iced::widget::canvas(capa).width(Length::Fixed(ancho)).height(Length::Fixed(alto));
@@ -7655,8 +7677,7 @@ mod render {
         let filas = snap.lines.len() as u64;
         reiniciar_contadores();
         let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
-        // Se da forma cada contenido distinto una vez: las filas vacías iguales comparten la misma.
-        assert!(contadores().filas_rehechas > 0 && contadores().filas_rehechas <= filas, "la primera vista da forma a las filas distintas");
+        assert_eq!(contadores().filas_rehechas, filas, "la primera vista construye todas las filas");
 
         let antes = contadores();
         let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
@@ -7672,32 +7693,6 @@ mod render {
         assert_eq!(despues.filas_rehechas - antes.filas_rehechas, 1, "una fila cambiada, una fila rehecha");
         let texto_fila: u64 = snap.lines[2].iter().map(|r| r.t.len() as u64).sum();
         assert_eq!(despues.bytes_formados - antes.bytes_formados, texto_fila, "solo los bytes de esa fila");
-    }
-
-    /// Scroll: cada fila sube una posición y llega una línea nueva abajo. Las filas que suben ya estaban dadas de
-    /// forma (su contenido no cambió), así que solo se da forma la línea nueva.
-    #[test]
-    fn el_scroll_no_vuelve_a_dar_forma_las_filas_que_suben() {
-        let mut snap = shell_snap(80);
-        reiniciar_contadores();
-        let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
-        snap.lines.remove(0);
-        let nueva: Run = serde_json::from_str(r#"{"t":"linea-nueva-unica-del-scroll"}"#).unwrap();
-        snap.lines.push(vec![nueva]);
-        let antes = contadores();
-        let _ = screen_view(1, &snap, None, CursorStyle::Off, &[]);
-        assert_eq!(contadores().filas_rehechas - antes.filas_rehechas, 1, "solo la línea nueva se da forma");
-    }
-
-    /// Cada tramo cae en su columna de la rejilla (`col × cw`), también después de un carácter ancho.
-    #[test]
-    fn los_tramos_caen_en_su_columna() {
-        let a: Run = serde_json::from_str(r#"{"t":"ab"}"#).unwrap();
-        let b: Run = serde_json::from_str(r#"{"t":"界c"}"#).unwrap();
-        let piezas = piezas_de_linea(&[a, b], None, None, &[], 10.0);
-        assert_eq!(piezas.len(), 2, "un tramo por cada serie de estilo");
-        assert_eq!((piezas[0].x, piezas[0].ancho), (0.0, 20.0));
-        assert_eq!((piezas[1].x, piezas[1].ancho), (20.0, 30.0), "«界» ocupa 2 celdas; «c» cae en la 4.ª");
     }
 
     fn shell_snap(cols: u16) -> Snapshot {
