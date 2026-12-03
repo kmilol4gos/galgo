@@ -337,6 +337,10 @@ struct App {
     /// Llegó un aviso mientras había una lectura en vuelo: al volver, se pide otra (el daemon no avisa dos veces del
     /// mismo cambio, así que sin esto la pantalla se quedaría vieja).
     refresh_wanted: bool,
+    /// Último repintado pedido al daemon para el panel enfocado (límite de tasa).
+    ultimo_pedido: Option<std::time::Instant>,
+    /// Hay un repintado aplazado por el límite de tasa (un solo aplazo a la vez).
+    pantalla_diferida: bool,
     /// La suscripción al panel enfocado no funciona: se sondea su pantalla hasta que vuelva a funcionar.
     watch_down: bool,
     /// Workspaces explícitos (con nombre y carpeta propios): clave → carpeta. Los demás salen de la etiqueta del repo.
@@ -528,6 +532,8 @@ enum Message {
     AskClose,
     /// El daemon avisa que la pantalla de un panel cambió (suscripción `Watch`): se pide la nueva.
     PaneChanged(u32, u64),
+    /// El límite de tasa aplazó un repintado: toca pedir la pantalla del panel ya.
+    PantallaDiferida(u32),
     /// Con la suscripción `push`, el aviso trae la vista en vivo: se aplica sin pedirla otra vez.
     PaneSnapshot(u32, Box<galgo_proto::Snapshot>),
     /// No hubo forma de suscribirse al panel: mientras tanto, la pantalla se sondea.
@@ -1592,6 +1598,53 @@ enum ScreenReply {
     Full(Snapshot),
 }
 
+/// Intervalo mínimo entre dos repintados pedidos al daemon para el panel enfocado: como mucho 10 por segundo. Un
+/// panel con ~20 líneas/s no repinta a esa tasa; con el intervalo, el coste de la GUI queda acotado por panel.
+const INTERVALO_PANTALLA: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Aplica una vista completa del panel enfocado (la empuja el daemon o llega de una lectura).
+fn aplicar_vista(app: &mut App, id: u32, mut snap: Snapshot) -> Task<Message> {
+    let copiar = match snap.portapapeles.take() {
+        Some(texto) => copia_desde_programa(app, id, texto),
+        None => Task::none(),
+    };
+    app.error = None;
+    app.snap_gen = Some(snap.gen);
+    app.snap_offset = 0;
+    app.snap = Some(snap);
+    copiar
+}
+
+/// ¿Ha pasado el intervalo mínimo desde el último repintado? Sin repintado previo, sí.
+fn intervalo_cumplido(ultimo: Option<std::time::Instant>, ahora: std::time::Instant) -> bool {
+    ultimo.map_or(true, |u| ahora.duration_since(u) >= INTERVALO_PANTALLA)
+}
+
+/// Pide la pantalla del panel enfocado respetando el límite de tasa. Si hay una lectura en vuelo, marca que hay que
+/// repetir; si llega antes del intervalo, aplaza el pedido hasta cumplirlo (un solo aplazo a la vez).
+fn pedir_pantalla(app: &mut App, id: u32) -> Task<Message> {
+    if app.loading {
+        app.refresh_wanted = true;
+        return Task::none();
+    }
+    let ahora = std::time::Instant::now();
+    if let Some(ultimo) = app.ultimo_pedido {
+        let falta = INTERVALO_PANTALLA.saturating_sub(ahora.duration_since(ultimo));
+        if !falta.is_zero() {
+            if app.pantalla_diferida {
+                return Task::none();
+            }
+            app.pantalla_diferida = true;
+            return Task::perform(async move { tokio::time::sleep(falta).await }, move |_| Message::PantallaDiferida(id));
+        }
+    }
+    app.ultimo_pedido = Some(ahora);
+    app.loading = true;
+    // Solo se pide "lo que cambió" si la última respuesta completa es del mismo desplazamiento.
+    let since = if app.snap_offset == app.scroll { app.snap_gen } else { None };
+    load_screen(id, app.scroll, since)
+}
+
 /// Pide la pantalla de un panel. `since` solo se envía con el mismo `offset` que la última respuesta completa.
 fn snapshot_request(id: u32, offset: u16, since: Option<u64>) -> Result<ScreenReply, String> {
     let req = Request::Snapshot { pane: id.to_string(), offset, since };
@@ -2218,8 +2271,33 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
         return WatchEnd::Cayo;
     }
     let mut lineas = tokio::io::BufReader::new(r).lines();
+    // Límite de tasa: como mucho una vista cada INTERVALO_PANTALLA. Un panel que escribe sin parar empuja decenas de
+    // vistas por segundo; las intermedias se descartan (se guarda la más reciente) y se envía la última al cumplirse
+    // el intervalo. Así la GUI no recibe ni repinta cada una. `next_line` es cancelable: el `timeout` no pierde líneas.
+    let mut pendiente: Option<Box<Snapshot>> = None;
+    let mut ultimo_envio: Option<std::time::Instant> = None;
     loop {
-        let linea = match lineas.next_line().await {
+        let proximo = match (&pendiente, ultimo_envio) {
+            (Some(_), Some(u)) => Some(u + INTERVALO_PANTALLA),
+            (Some(_), None) => Some(std::time::Instant::now()),
+            _ => None,
+        };
+        let leido = match proximo {
+            Some(cuando) => match tokio::time::timeout_at(tokio::time::Instant::from_std(cuando), lineas.next_line()).await {
+                Ok(l) => l,
+                Err(_) => {
+                    if let Some(snap) = pendiente.take() {
+                        ultimo_envio = Some(std::time::Instant::now());
+                        if salida.send(Message::PaneSnapshot(pane, snap)).await.is_err() {
+                            return WatchEnd::Cerrado;
+                        }
+                    }
+                    continue;
+                }
+            },
+            None => lineas.next_line().await,
+        };
+        let linea = match leido {
             Ok(Some(linea)) => linea,
             _ => return WatchEnd::Cayo,
         };
@@ -2230,8 +2308,13 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
                 }
             }
             Aviso::Vista(snap) => {
-                if salida.send(Message::PaneSnapshot(pane, snap)).await.is_err() {
-                    return WatchEnd::Cerrado;
+                if intervalo_cumplido(ultimo_envio, std::time::Instant::now()) && pendiente.is_none() {
+                    ultimo_envio = Some(std::time::Instant::now());
+                    if salida.send(Message::PaneSnapshot(pane, snap)).await.is_err() {
+                        return WatchEnd::Cerrado;
+                    }
+                } else {
+                    pendiente = Some(snap);
                 }
             }
             Aviso::Inicio => {}
@@ -2768,16 +2851,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if app.snap_gen.is_some_and(|g| snap.gen <= g) {
                 return Task::none();
             }
-            let mut snap = *snap;
-            let copiar = match snap.portapapeles.take() {
-                Some(texto) => copia_desde_programa(app, id, texto),
-                None => Task::none(),
-            };
-            app.error = None;
-            app.snap_gen = Some(snap.gen);
-            app.snap_offset = 0;
-            app.snap = Some(snap);
-            copiar
+            // El límite de tasa de las vistas empujadas está en la suscripción (`watch_once`): aquí llega una cada 100 ms.
+            aplicar_vista(app, id, *snap)
+        }
+        Message::PantallaDiferida(id) => {
+            app.pantalla_diferida = false;
+            if app.selected == Some(id) {
+                return pedir_pantalla(app, id);
+            }
+            Task::none()
         }
         Message::PaneChanged(id, gen) => {
             app.watch_down = false;
@@ -2786,10 +2868,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     app.refresh_wanted = true;
                     return Task::none();
                 }
-                app.loading = true;
-                // Solo se pide "lo que cambió" si la última respuesta completa es del mismo desplazamiento.
-                let since = if app.snap_offset == app.scroll { app.snap_gen } else { None };
-                return load_screen(id, app.scroll, since);
+                return pedir_pantalla(app, id);
             }
             Task::none()
         }
@@ -4067,9 +4146,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             // Un aviso llegó durante esta lectura: ahora se pide la pantalla que ya cambió.
             if let (true, Some(sel)) = (repetir, app.selected) {
-                app.loading = true;
-                let since = if app.snap_offset == app.scroll { app.snap_gen } else { None };
-                return Task::batch([copiar, load_screen(sel, app.scroll, since)]);
+                return Task::batch([copiar, pedir_pantalla(app, sel)]);
             }
             copiar
         }
@@ -6927,6 +7004,16 @@ mod tests {
         app.palette = Some(String::new());
         let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))));
         assert_eq!(app.selected, Some(1), "con la paleta abierta el clic no cambia el foco");
+    }
+
+    /// Límite de tasa de la pantalla: sin repintado previo se envía ya; dentro del intervalo no; pasado, sí.
+    #[test]
+    fn el_limite_de_tasa_espacia_los_repintados() {
+        let t0 = std::time::Instant::now();
+        assert!(intervalo_cumplido(None, t0), "sin repintado previo, se envía ya");
+        assert!(!intervalo_cumplido(Some(t0), t0 + std::time::Duration::from_millis(40)), "a 40 ms no");
+        assert!(intervalo_cumplido(Some(t0), t0 + INTERVALO_PANTALLA), "al cumplirse el intervalo, sí");
+        assert!(INTERVALO_PANTALLA.as_millis() >= 50, "como mucho 20 por segundo");
     }
 
     /// F3: un equipo nuevo resalta sus agentes 2 s; repetir la lista no reinicia el resalte; un fin viejo no lo apaga.
