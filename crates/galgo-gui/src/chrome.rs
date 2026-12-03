@@ -221,7 +221,7 @@ fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
     }
     // Resalte de 2 s de los agentes que acaba de crear un equipo: borde ámbar mientras dura.
     let nuevo = app.resaltes_equipo.as_ref().is_some_and(|(ids, _)| ids.contains(&pane.id));
-    let fondo = if selected { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::superficie() };
+    let fondo = if selected { theme::seleccion() } else { theme::superficie() };
     let borde = if nuevo || bloqueado { theme::bloqueado() } else { theme::borde() };
     let tarjeta = container(cuerpo)
         .width(Length::Fill)
@@ -279,7 +279,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             .padding([7, 10])
             .clip(true)
             .style(move |_| container::Style {
-                background: Some((if activo { Color::from_rgb(0.271, 0.227, 0.169) } else { theme::lateral() }).into()),
+                background: Some((if activo { theme::seleccion() } else { theme::lateral() }).into()),
                 border: Border { color: if activo { theme::bloqueado() } else { theme::borde() }, width: 1.0, radius: 12.0.into() },
                 text_color: Some(theme::texto()),
                 ..Default::default()
@@ -308,12 +308,12 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
 /// Insignia del programa real: la letra o símbolo de su agente, en el color de su marca.
 fn badge(provider: &str) -> Element<'static, Message> {
     let (glifo, color) = match provider {
-        "claude" => ("C", iced::Color::from_rgb(0.85, 0.47, 0.34)),
-        "pi" => ("π", iced::Color::from_rgb(0.62, 0.55, 0.85)),
-        "opencode" => (">_", iced::Color::from_rgb(0.42, 0.70, 0.65)),
+        "claude" => ("C", theme::MARCA_CLAUDE),
+        "pi" => ("π", theme::MARCA_PI),
+        "opencode" => (">_", theme::MARCA_OPENCODE),
         _ => ("·", theme::apagado()),
     };
-    container(text(glifo).size(theme::SMALL_SIZE).color(iced::Color::from_rgb(0.12, 0.10, 0.09)).wrapping(iced::widget::text::Wrapping::None))
+    container(text(glifo).size(theme::SMALL_SIZE).color(theme::SOBRE_MARCA).wrapping(iced::widget::text::Wrapping::None))
         .width(Length::Fixed(18.0))
         .height(Length::Fixed(18.0))
         .align_x(Alignment::Center)

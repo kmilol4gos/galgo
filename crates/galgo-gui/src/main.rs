@@ -4630,11 +4630,6 @@ pub fn blink_on() -> bool {
         .unwrap_or(true)
 }
 
-/// Fondo de la selección: el acento translúcido sobre el fondo del terminal, con el texto en su color.
-const SELECTION_BG: Color = Color::from_rgb(0.153, 0.243, 0.420);
-/// Resaltado de las coincidencias de la búsqueda (Cmd+F): la actual, más viva.
-const HIT_BG: Color = Color::from_rgb(0.330, 0.290, 0.120);
-const HIT_CURRENT_BG: Color = Color::from_rgb(0.760, 0.560, 0.160);
 
 /// Un tramo de texto con el estilo de `r` y la marca de celda.
 /// Familia de los símbolos Nerd Font empaquetados (Symbols Nerd Font Mono, licencia OFL en `assets/`).
@@ -4685,11 +4680,12 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
         bg = Some(theme::cursor_inactivo());
     }
     if mark == Mark::Selected {
-        bg = Some(SELECTION_BG);
+        bg = Some(theme::seleccion_terminal());
     } else if mark == Mark::Hit {
-        bg = Some(HIT_BG);
+        bg = Some(theme::coincidencia());
     } else if mark == Mark::HitCurrent {
-        bg = Some(HIT_CURRENT_BG);
+        bg = Some(theme::coincidencia_actual());
+        fg = Some(theme::sobre_acento());
     }
     // Atenuado (SGR 2) y parpadeo en su mitad apagada (el tick de pantalla redibuja cada 250 ms): el color se
     // atenúa. El tachado (SGR 9) es un atributo del texto.

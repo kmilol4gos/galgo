@@ -21,7 +21,6 @@ pub struct Paleta {
     pub elevada: Color,
     pub seleccion: Color,
     pub borde: Color,
-    pub control: Color,
     pub texto: Color,
     pub apagado: Color,
     pub acento: Color,
@@ -58,7 +57,6 @@ impl Paleta {
             elevada: c_rgb(k.elevada),
             seleccion: c_rgb(k.seleccion),
             borde: c_rgb(k.borde),
-            control: c_rgb(k.control),
             texto: c_rgb(k.texto),
             apagado: c_rgb(k.apagado),
             acento: c_rgb(k.acento),
@@ -109,6 +107,20 @@ pub fn lateral() -> Color { paleta().lateral }
 pub fn superficie() -> Color { paleta().superficie }
 pub fn elevada() -> Color { paleta().elevada }
 pub fn seleccion() -> Color { paleta().seleccion }
+/// Texto sobre el acento (el botón primario y el relleno del acento).
+pub fn sobre_acento() -> Color { paleta().sobre_acento }
+/// Selección del terminal: el acento mezclado con el fondo del terminal (legible en claro y en oscuro).
+pub fn seleccion_terminal() -> Color { mezcla(paleta().term_bg, paleta().acento, 0.35) }
+/// Coincidencias de la búsqueda (⌘F): el amarillo de la paleta ANSI sobre el fondo del terminal.
+pub fn coincidencia() -> Color { mezcla(paleta().term_bg, paleta().ansi[3], 0.40) }
+/// La coincidencia actual: el acento, con su texto en `sobre_acento` (como en el resto de la interfaz).
+pub fn coincidencia_actual() -> Color { paleta().acento }
+/// Color de marca de cada programa de agente (la insignia). Fijos: son la marca, no el tema.
+pub const MARCA_CLAUDE: Color = Color { r: 0.85, g: 0.47, b: 0.34, a: 1.0 };
+pub const MARCA_PI: Color = Color { r: 0.62, g: 0.55, b: 0.85, a: 1.0 };
+pub const MARCA_OPENCODE: Color = Color { r: 0.42, g: 0.70, b: 0.65, a: 1.0 };
+/// Letra dentro de la insignia de marca (oscura sobre las marcas claras).
+pub const SOBRE_MARCA: Color = Color { r: 0.12, g: 0.10, b: 0.09, a: 1.0 };
 /// Fila o botón al pasar el puntero: a medio camino entre la barra y la selección.
 pub fn hover() -> Color { mezcla(paleta().lateral, paleta().seleccion, 0.5) }
 pub fn borde() -> Color { paleta().borde }
@@ -275,7 +287,7 @@ pub fn keycap<'a, M: 'a>(spec: &str) -> Element<'a, M> {
     container(iced::widget::text(keys(spec)).size(SMALL_SIZE).color(apagado()))
         .padding([1, 6])
         .style(|_| container::Style {
-            background: Some(Background::Color(Color { a: 0.04, ..Color::WHITE })),
+            background: Some(Background::Color(superficie())),
             border: Border { color: borde(), width: LINE, radius: RADIUS.into() },
             ..Default::default()
         })
@@ -426,6 +438,69 @@ mod tests {
     fn las_marcas_de_estado_llegan_a_3_a_1() {
         for s in [fondo(), lateral()] {
             assert!(razon(libre(), s) >= 3.0, "libre() sobre {s:?}: {:.2}:1", razon(libre(), s));
+        }
+    }
+
+    /// Ningún archivo de la interfaz pinta con un color literal: todo sale de la paleta del tema (o de una marca
+    /// de `theme`). Así un color fijo no sobrevive al cambiar de tema.
+    #[test]
+    fn la_interfaz_no_usa_colores_literales() {
+        let archivos = [
+            ("chrome.rs", include_str!("chrome.rs")),
+            ("main.rs", include_str!("main.rs")),
+            ("nuevo_proyecto_ui.rs", include_str!("nuevo_proyecto_ui.rs")),
+            ("usage.rs", include_str!("usage.rs")),
+            ("sidebar.rs", include_str!("sidebar.rs")),
+            ("ajustes_ui.rs", include_str!("ajustes_ui.rs")),
+        ];
+        let mut hallazgos = Vec::new();
+        for (nombre, texto) in archivos {
+            for (n, linea) in texto.lines().enumerate() {
+                let l = linea.trim_start();
+                if l.starts_with("//") || l.starts_with("///") { continue; }
+                if l.contains("from_rgb(") || l.contains("Color::WHITE") || l.contains("Color::BLACK") {
+                    hallazgos.push(format!("{nombre}:{}: {}", n + 1, l.chars().take(90).collect::<String>()));
+                }
+            }
+        }
+        assert!(hallazgos.is_empty(), "colores literales fuera de la paleta:\n{}", hallazgos.join("\n"));
+    }
+
+    /// Para cada tema incluido: el texto tiene 4,5:1 sobre cada superficie de la interfaz (incluida la seleccionada,
+    /// el terminal y sus selecciones), el texto sobre el acento también, y las marcas de estado 3:1 sobre la selección.
+    #[test]
+    fn cada_tema_cumple_contraste_en_todas_las_superficies() {
+        for t in crate::temas::incluidos() {
+            aplicar(Paleta::de_tema(&t));
+            let p = paleta();
+            // Interfaz: texto y texto apagado. Terminal: solo su texto (`term_fg`), sobre su fondo y sus selecciones.
+            let interfaz = [
+                ("fondo", fondo()), ("marco", marco()), ("lateral", lateral()), ("superficie", superficie()),
+                ("elevada", elevada()), ("seleccionada", seleccion()), ("hover", hover()),
+            ];
+            for (sn, bg) in interfaz {
+                for (tn, tc) in [("texto", texto()), ("apagado", apagado())] {
+                    let r = razon(tc, bg);
+                    assert!(r >= 4.5, "{}: {tn} sobre {sn}: {r:.2}:1 (hacen falta 4,5)", t.id);
+                }
+            }
+            let terminal = [("terminal", p.term_bg), ("selección terminal", seleccion_terminal()), ("coincidencia", coincidencia())];
+            for (sn, bg) in terminal {
+                let r = razon(p.term_fg, bg);
+                assert!(r >= 4.5, "{}: texto del terminal sobre {sn}: {r:.2}:1 (hacen falta 4,5)", t.id);
+            }
+            let r = razon(sobre_acento(), coincidencia_actual());
+            assert!(r >= 4.5, "{}: texto de la coincidencia actual: {r:.2}:1", t.id);
+            let r = razon(sobre_acento(), acento());
+            assert!(r >= 4.5, "{}: texto sobre acento: {r:.2}:1", t.id);
+            for (n, c) in [("bloqueado", bloqueado()), ("trabajando", trabajando()), ("hecho", hecho()), ("fallido", fallido()), ("libre", libre())] {
+                let r = razon(c, seleccion());
+                assert!(r >= 3.0, "{}: marca {n} sobre la tarjeta seleccionada: {r:.2}:1", t.id);
+            }
+            for (n, marca) in [("claude", MARCA_CLAUDE), ("pi", MARCA_PI), ("opencode", MARCA_OPENCODE)] {
+                let r = razon(SOBRE_MARCA, marca);
+                assert!(r >= 4.5, "{}: letra de la insignia {n}: {r:.2}:1", t.id);
+            }
         }
     }
 }

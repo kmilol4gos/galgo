@@ -8,8 +8,6 @@ use std::collections::BTreeSet;
 /// Hasta cuántas carpetas recientes se ofrecen como botones.
 const RECIENTES: usize = 4;
 
-/// Texto oscuro sobre el azul del botón «Crear» (como la maqueta): el contraste pasa de 4,5:1.
-const CREAR_TEXTO: iced::Color = iced::Color::from_rgb(0.110, 0.141, 0.188);
 
 fn campo<'a>(valor: &str, enfocado: bool, placeholder: &str) -> Element<'a, Message> {
     let vacio = valor.is_empty();
@@ -81,9 +79,9 @@ pub fn panel<'a>(app: &'a App, b: &proyecto_nuevo::Borrador) -> Element<'a, Mess
         text(ayuda).size(theme::SMALL_SIZE).color(theme::apagado()),
         Space::with_width(Length::Fill),
         text("Esc cancela").size(theme::SMALL_SIZE).color(theme::apagado()),
-        button(text("Crear · Enter").size(theme::BODY_SIZE).color(CREAR_TEXTO)).on_press(Message::CrearProyecto).padding([6, 12]).style(|_, _| button::Style {
+        button(text("Crear · Enter").size(theme::BODY_SIZE).color(theme::sobre_acento())).on_press(Message::CrearProyecto).padding([6, 12]).style(|_, _| button::Style {
             background: Some(iced::Background::Color(theme::acento())),
-            text_color: CREAR_TEXTO,
+            text_color: theme::sobre_acento(),
             border: iced::Border { radius: theme::RADIUS.into(), ..Default::default() },
             ..Default::default()
         }),
@@ -114,7 +112,7 @@ mod tests {
     /// El texto del botón «Crear» llega a 4,5:1 sobre su azul (WCAG).
     #[test]
     fn el_texto_de_crear_cumple_4_5_sobre_el_azul() {
-        let (a, b) = (luminancia(theme::acento()), luminancia(CREAR_TEXTO));
+        let (a, b) = (luminancia(theme::acento()), luminancia(theme::sobre_acento()));
         let r = (a.max(b) + 0.05) / (a.min(b) + 0.05);
         assert!(r >= 4.5, "Crear: {r:.2}:1");
     }
