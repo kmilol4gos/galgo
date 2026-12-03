@@ -375,6 +375,11 @@ struct App {
     papel_en_edicion: Option<(u32, String)>,
     /// Redimensionados vistos pero aún no enviados: panel → (tamaño, desde cuándo se pidió). Solo se envían estables.
     resize_pendiente: std::collections::HashMap<u32, ((u16, u16), std::time::Instant)>,
+    /// Paneles cuyo tamaño real ya salió hacia el daemon. Hasta entonces su pantalla (a 140×40 o al tamaño provisional)
+    /// no se pinta: saldría desordenada.
+    tamano_enviado: std::collections::HashSet<u32>,
+    /// El panel enfocado acaba de recibir su tamaño real: hay que volver a leer su pantalla (lo consume el tick).
+    forzar_recarga: bool,
     /// Agentes instalados según el PATH del daemon (claude, opencode, pi), leídos al abrir «+ Agregar».
     programas: Vec<String>,
     /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
@@ -2645,6 +2650,14 @@ fn asentar(app: &mut App) -> Vec<Request> {
 /// Envía los `Resize` pendientes del layout (llamado desde el tick de pantalla y al escribir o cambiar la ventana).
 fn resize_if_needed(app: &mut App) {
     for req in layout_resizes(app) {
+        if let Request::Resize { pane, .. } = &req {
+            if let Ok(id) = pane.parse::<u32>() {
+                app.tamano_enviado.insert(id);
+                if app.selected == Some(id) {
+                    app.forzar_recarga = true;
+                }
+            }
+        }
         let _ = outbox().send(req);
     }
 }
@@ -2870,7 +2883,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::PaneSnapshot(id, snap) => {
             app.watch_down = false;
             // Solo la vista en vivo del panel enfocado; una respuesta más nueva que la guardada es la que vale.
-            if app.selected != Some(id) || app.scroll != 0 {
+            if app.selected != Some(id) || app.scroll != 0 || !app.tamano_enviado.contains(&id) {
                 return Task::none();
             }
             if app.snap_gen.is_some_and(|g| snap.gen <= g) {
@@ -2976,6 +2989,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::TickScreen => {
             if let Some(e) = outbox_error().lock().unwrap().take() {
                 app.error = Some(format!("no se envió: {e}"));
+            }
+            // El panel enfocado acaba de recibir su tamaño real: se lee su pantalla ya a ese tamaño.
+            if std::mem::take(&mut app.forzar_recarga) && !app.loading {
+                if let Some(id) = app.selected {
+                    app.snap_gen = None;
+                    return pedir_pantalla(app, id);
+                }
             }
             // M3: los paneles del layout se redimensionan a su rectángulo cuando cambia (split, cierre, ventana).
             resize_if_needed(app);
@@ -4151,6 +4171,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let mut copiar: Task<Message> = Task::none();
             let repetir = std::mem::take(&mut app.refresh_wanted);
             if app.selected == Some(id) {
+                // Antes de que el tamaño real del panel haya salido, la pantalla no se pinta (sale al tamaño provisional).
+                let result = match result {
+                    Ok(ScreenReply::Full(_)) if !app.tamano_enviado.contains(&id) => Ok(ScreenReply::Unchanged(0)),
+                    otro => otro,
+                };
                 match result {
                     // Sin cambios. Solo vale si esta respuesta corresponde a la vista que se muestra
                     // ahora: una respuesta en vuelo de antes de seleccionar otro panel no la puede
@@ -7083,6 +7108,20 @@ mod tests {
         app.palette = Some(String::new());
         let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))));
         assert_eq!(app.selected, Some(1), "con la paleta abierta el clic no cambia el foco");
+    }
+
+    /// Tamaño provisional: la pantalla del panel no se pinta hasta que su tamaño real ha salido, y al salir se vuelve a
+    /// leer la del enfocado. Así no aparece un fotograma desordenado a 140×40.
+    #[test]
+    fn la_pantalla_no_se_pinta_antes_del_tamano_real() {
+        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle)], selected: Some(1), ..Default::default() };
+        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["provisional"], 140)))));
+        assert!(app.snap.is_none(), "sin tamaño real no se pinta");
+        let _ = update(&mut app, Message::PaneSnapshot(1, Box::new(snap(&["provisional"], 140))));
+        assert!(app.snap.is_none(), "tampoco la vista empujada");
+        app.tamano_enviado.insert(1);
+        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["real"], 100)))));
+        assert!(app.snap.is_some(), "con el tamaño real enviado, sí se pinta");
     }
 
     /// Límite de tasa de la pantalla: sin repintado previo se envía ya; dentro del intervalo no; pasado, sí.
