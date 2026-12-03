@@ -212,14 +212,47 @@ fn escritura_de_ajustes_permitida() -> bool {
 }
 
 /// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
+/// Espera a que no llegue ningún valor nuevo durante `quieto` y devuelve el último de la ráfaga. `None` si el canal se cierra.
+fn ultimo_de_la_rafaga<T>(rx: &std::sync::mpsc::Receiver<T>, quieto: std::time::Duration) -> Option<T> {
+    let mut ultimo = rx.recv().ok()?;
+    loop {
+        match rx.recv_timeout(quieto) {
+            Ok(nuevo) => ultimo = nuevo,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Some(ultimo),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Some(ultimo),
+        }
+    }
+}
+
+/// Retardo del guardado: los cambios seguidos (p. ej. arrastrar un tamaño) se escriben una sola vez.
+const RETARDO_GUARDADO: std::time::Duration = std::time::Duration::from_millis(400);
+/// Último error de escritura en segundo plano; el tick de pantalla lo pasa a la barra de error.
+static ERROR_GUARDADO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Hilo que escribe ajustes.toml: el fsync no bloquea la interfaz, y una ráfaga de cambios se escribe una vez.
+fn escritor_de_ajustes() -> &'static std::sync::mpsc::Sender<(std::path::PathBuf, ajustes::Ajustes)> {
+    static ESCRITOR: std::sync::OnceLock<std::sync::mpsc::Sender<(std::path::PathBuf, ajustes::Ajustes)>> = std::sync::OnceLock::new();
+    ESCRITOR.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, ajustes::Ajustes)>();
+        std::thread::spawn(move || {
+            while let Some((ruta, a)) = ultimo_de_la_rafaga(&rx, RETARDO_GUARDADO) {
+                if let Err(e) = ajustes::guardar(&ruta, &a) {
+                    if let Ok(mut err) = ERROR_GUARDADO.lock() {
+                        *err = Some(format!("no se guardaron los ajustes: {e}"));
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
 fn guardar_ajustes(app: &mut App) {
     if !escritura_de_ajustes_permitida() {
         return;
     }
     let Some(ruta) = ajustes::ruta_por_defecto() else { return };
-    if let Err(e) = ajustes::guardar(&ruta, &app.ajustes) {
-        app.error = Some(format!("no se guardaron los ajustes: {e}"));
-    }
+    let _ = escritor_de_ajustes().send((ruta, app.ajustes.clone()));
 }
 
 /// Guarda una preferencia de la GUI junto al socket (si hay dónde guardarla). Un fallo no detiene la app.
@@ -3039,6 +3072,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::TickScreen => {
+            if let Some(e) = ERROR_GUARDADO.lock().ok().and_then(|mut g| g.take()) {
+                app.error = Some(e);
+            }
             if let Some(e) = outbox_error().lock().unwrap().take() {
                 app.error = Some(format!("no se envió: {e}"));
             }
@@ -5436,8 +5472,19 @@ fn main() -> iced::Result {
                 let _ = fonts::save(&prefs, None);
             }
             let nombre = ajustes_cargados.terminal.fuente.clone();
-            let elegida = fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == nombre).filter(|f| installed.contains(f)).or_else(|| fuentes::instaladas().iter().find(|f| f.as_str() == nombre).map(|f| f.as_str()));
-            fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
+            // El catálogo se resuelve sin escanear; el escaneo de todas las instaladas se hace en segundo plano.
+            std::thread::spawn(|| {
+                let _ = fuentes::instaladas();
+            });
+            // Del catálogo, solo si está instalada. Fuera del catálogo se usa su nombre tal cual: si no existe, el
+            // renderizador cae a su respaldo (así no hace falta escanear para arrancar).
+            let elegida: &'static str = match fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == nombre) {
+                Some(f) if installed.contains(&f) => f,
+                Some(_) => fonts::automatic(&installed),
+                None if nombre.is_empty() => fonts::automatic(&installed),
+                None => Box::leak(nombre.clone().into_boxed_str()),
+            };
+            fonts::set_current(elegida);
             aplicar_tema_de_ajustes(&ajustes_cargados, &temas_disponibles);
             set_term_prefs(ajustes_cargados.terminal.tamano, ajustes_cargados.terminal.altura_linea);
             CURSOR_PARPADEO.with(|c| c.set(ajustes_cargados.terminal.cursor_parpadeo));
@@ -7077,6 +7124,20 @@ mod tests {
     }
 
     /// Hallazgo 2 (revisión 2): un aviso de cambio que llega durante una carga no se pierde: al terminar, se vuelve a pedir.
+    /// Hallazgo 8 (revisión 2): el guardado espera a que los cambios se detengan y escribe el último.
+    #[test]
+    fn el_guardado_escribe_una_vez_el_ultimo_de_la_rafaga() {
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        for n in 1..=3 {
+            tx.send(n).unwrap();
+        }
+        let t0 = std::time::Instant::now();
+        assert_eq!(ultimo_de_la_rafaga(&rx, std::time::Duration::from_millis(50)), Some(3), "el último de la ráfaga");
+        assert!(t0.elapsed() >= std::time::Duration::from_millis(50), "espera a que se detengan");
+        drop(tx);
+        assert_eq!(ultimo_de_la_rafaga(&rx, std::time::Duration::from_millis(50)), None, "canal cerrado");
+    }
+
     #[test]
     fn un_aviso_durante_una_carga_se_atiende_al_terminar() {
         let mut app = App { panes: vec![pane_info(1, "a", Status::Idle)], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
