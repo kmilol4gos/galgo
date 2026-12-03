@@ -1596,6 +1596,14 @@ mod carpeta_proyecto_tests {
         assert!(!migas_texto(&app).starts_with("plataforma"), "sin selector ya no nombra el proyecto nuevo");
     }
 
+    /// El mapa no dice «aún no hay equipos» cuando la barra sí lista agentes: explica por qué no hay árbol.
+    #[test]
+    fn el_mapa_explica_por_que_no_hay_equipo() {
+        assert!(texto_sin_equipo(0).starts_with("Aún no hay equipos"));
+        assert!(texto_sin_equipo(3).starts_with("Hay 3 agentes en la barra"));
+        assert!(texto_sin_equipo(1).contains("jefe con trabajadores"));
+    }
+
     /// El proyecto seleccionado usa el acento del tema, no el ámbar de «espera».
     #[test]
     fn el_borde_del_proyecto_seleccionado_es_el_acento() {
@@ -1623,12 +1631,22 @@ pub fn arbol_de_equipos(panes: &[PaneInfo]) -> Vec<(u32, Vec<u32>)> {
     arbol
 }
 
+/// Qué dice el mapa cuando no hay equipo. La barra lista agentes por prioridad, sin árbol: si hay agentes, se dice por
+/// qué el mapa está vacío (un equipo necesita un jefe con trabajadores), en vez de un «aún no hay» que contradice la barra.
+pub fn texto_sin_equipo(agentes_en_barra: usize) -> String {
+    match agentes_en_barra {
+        0 => "Aún no hay equipos. Levanta uno desde la paleta (⌘K).".to_string(),
+        1 => "Hay 1 agente en la barra, pero ningún equipo: un equipo es un jefe con trabajadores asignados.".to_string(),
+        n => format!("Hay {n} agentes en la barra, pero ningún equipo: un equipo es un jefe con trabajadores asignados."),
+    }
+}
+
 /// Mapa del equipo (⌘⇧M): jefes y trabajadores con su estado en palabras. Un clic selecciona el agente.
 pub fn mapa_panel(app: &App) -> Element<'_, Message> {
     let mut col = column![text("Mapa del equipo").size(theme::TITLE_SIZE).color(theme::texto())].spacing(8);
     let arbol = arbol_de_equipos(&app.panes);
     if arbol.is_empty() {
-        col = col.push(text("Aún no hay equipos. Levanta uno desde la paleta (⌘K).").size(theme::BODY_SIZE).color(theme::apagado()));
+        col = col.push(text(texto_sin_equipo(app.panes.iter().filter(|p| es_en_agentes(p)).count())).size(theme::BODY_SIZE).color(theme::apagado()));
     }
     let fila = |p: &PaneInfo, prefijo: &str| -> Element<'_, Message> {
         let color = theme::status_color(p.status);
