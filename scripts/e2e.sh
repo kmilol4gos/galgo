@@ -72,8 +72,10 @@ galgo spawn mgr5 --inject -- "$TMP/fake5/claude" >/dev/null
 galgo spawn w5 --manager mgr5 -- bash --norc >/dev/null
 sleep 4
 galgo send w5 'galgo done --summary "hecho5"'
-ok=0; for i in $(seq 1 60); do galgo read mgr5 | tr '\n' ' ' | grep -q "\[galgo\] w5 terminó (viene.*hecho5" && { ok=1; break; }; sleep 0.25; done
+ok=0; for i in $(seq 1 60); do galgo read mgr5 | tr '\n' ' ' | grep -q "⟦galgo w5 terminó⟧.*│ hecho5" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "mensaje inyectado" $?
+# El falso no activa el pegado delimitado y lee línea a línea: las reglas y el resultado le llegan en UNA línea.
+[ "$(wc -l < "$TMP/fake5/recibido" | tr -d ' ')" = 1 ] && grep -q "⟦galgo formato⟧ Entregas.*⟦galgo w5 terminó⟧ │ hecho5" "$TMP/fake5/recibido"; check "sin pegado delimitado, la entrega llega en una sola línea (un solo read)" $?
 
 echo "6. inject espera si el manager está trabajando y entrega al quedar idle"
 galgo spawn w6 --manager mgr5 -- bash --norc >/dev/null
@@ -82,7 +84,7 @@ galgo send w6 'galgo done --summary "hecho6"'
 sleep 4
 galgo read mgr5 | grep -q "hecho6"; [ $? -ne 0 ]; check "no interrumpe mientras trabaja" $?
 galgo status idle --pane mgr5
-ok=0; for i in $(seq 1 60); do galgo read mgr5 | tr '\n' ' ' | grep -q "\[galgo\] w6 terminó (viene.*hecho6" && { ok=1; break; }; sleep 0.25; done
+ok=0; for i in $(seq 1 60); do galgo read mgr5 | tr '\n' ' ' | grep -q "⟦galgo w6 terminó⟧.*│ hecho6" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "se entrega al quedar idle" $?
 
 echo "7. un worker que muere sin reportar avisa al manager"
@@ -1489,8 +1491,8 @@ while printf '> '; IFS= read -r linea; do
     *DELEGAR*)
       to=$(echo "$linea" | sed -n 's/.*DELEGAR:\([A-Za-z0-9_-]*\).*/\1/p'); [ -n "$to" ] || to="$DESTINO"
       galgo delegate "$to" crea x.txt --context "en la raíz" >"$TMP_ARGS_DIR/$GALGO_PANE_NAME.delegate.$to" 2>&1; emite Stop ;;
-    *"tarea #"*)
-      id=$(echo "$linea" | sed -n 's/.*tarea #\([0-9][0-9]*\).*/\1/p')
+    *"encargo⟧"*)
+      id=$(echo "$linea" | sed -n 's/.*⟦galgo #\([0-9][0-9]*\) .*/\1/p')
       galgo task done "$id" "hecho por $GALGO_PANE_NAME" >/dev/null 2>&1; emite Stop ;;
   esac
 done
@@ -1556,7 +1558,7 @@ galgo send jefe147 DELEGAR >/dev/null
 ok=0; for i in $(seq 1 60); do galgo read jefe147 2>/dev/null | grep -q "w147 terminó" && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "el manager delega, el worker recibe la tarea, responde y el resultado vuelve al manager" $?
 galgo tasks --pane jefe147 | grep -q "lista"; check "la tarea queda lista en el registro" $?
-galgo read w147 | grep -q "tarea #"; check "el texto llegó al worker pegado en su terminal" $?
+galgo read w147 | grep -q "encargo⟧"; check "el texto llegó al worker pegado en su terminal" $?
 grep -q "SessionStart" "$TMP/c147/jefe147.args" && grep -q "hook claude" "$TMP/c147/jefe147.args"; check "claude arranca con el hook SessionStart por --settings" $?
 ok=0; for i in $(seq 1 40); do [ "$(galgo read jefe147 2>/dev/null | grep -c 'w147 terminó')" -ge 1 ] && { ok=1; break; }; sleep 0.25; done
 [ $ok = 1 ]; check "el resultado entra en la terminal del manager (por la compuerta, no solo en la bandeja)" $?
@@ -1653,7 +1655,7 @@ emite SessionStart
 if [ "$1" = tenue ]; then tras='\033[2msugerencia del modelo\033[0m'; else tras='escribiendo a medias'; fi
 while printf '\r\033[2K❯ %b\r\033[2C' "$tras"; IFS= read -r linea; do
   case "$linea" in
-    *"tarea #"*) id=$(echo "$linea" | sed -n 's/.*tarea #\([0-9][0-9]*\).*/\1/p'); galgo task done "$id" "hecho" >/dev/null 2>&1; emite Stop ;;
+    *"encargo⟧"*) id=$(echo "$linea" | sed -n 's/.*⟦galgo #\([0-9][0-9]*\) .*/\1/p'); galgo task done "$id" "hecho" >/dev/null 2>&1; emite Stop ;;
   esac
 done
 FAKE_EOF
@@ -1682,9 +1684,9 @@ sys.exit(0 if all(p.get("hooked") for p in ps if p["name"] in ("tenue153","norma
 galgo send sh153 "galgo delegate tenue153 'crea tenue.txt' >/dev/null 2>&1; galgo delegate normal153 'crea normal.txt' >/dev/null 2>&1" >/dev/null
 for i in $(seq 1 80); do galgo tasks --all 2>/dev/null | grep "sh153 → tenue153" | grep -qiv pendiente && break; sleep 0.25; done
 galgo tasks --all | grep "sh153 → tenue153" | grep -qiv pendiente; check "el prompt con sugerencia atenuada recibe la tarea del arranque (sin esperar a un turno)" $?
-galgo read tenue153 | grep -q "tarea #"; check "la tarea llega pegada a la terminal del agente libre" $?
+galgo read tenue153 | grep -q "encargo⟧"; check "la tarea llega pegada a la terminal del agente libre" $?
 sleep 8; galgo tasks --all | grep "sh153 → normal153" | grep -q pendiente; check "texto normal tras el cursor no es prompt libre: la tarea espera" $?
-galgo read normal153 | grep -q "tarea #"; [ $? -ne 0 ]; check "el panel con texto a medias no recibe nada" $?
+galgo read normal153 | grep -q "encargo⟧"; [ $? -ne 0 ]; check "el panel con texto a medias no recibe nada" $?
 galgo send sh153 "echo UNA153" >/dev/null; sleep 1
 galgo read sh153 | grep -q "^UNA153"; check "un shell sigue recibiendo texto y Enter de una vez" $?
 galgo send rec153 "hola" >/dev/null; sleep 1
@@ -1731,18 +1733,18 @@ galgo spawn w154 --manager m154 -- bash --norc >/dev/null
 sleep 4
 for i in 1 2 3 4 5; do
   galgo send w154 "galgo done --summary \"r$i\"" >/dev/null
-  ok=0; for k in $(seq 1 100); do galgo read m154 | tr '\n' ' ' | grep -q "terminó (viene.*r$i </dato-de-agente>" && { ok=1; break; }; sleep 0.25; done
+  ok=0; for k in $(seq 1 100); do galgo read m154 | tr '\n' ' ' | grep -q "⟦galgo w154 terminó⟧ *│ r$i" && { ok=1; break; }; sleep 0.25; done
   [ $ok = 1 ] || break
 done
 [ $ok = 1 ]; check "cinco resultados automáticos seguidos llegan al manager" $?
 galgo send w154 'galgo done --summary "r6"' >/dev/null; sleep 8
-galgo read m154 | tr '\n' ' ' | grep -q "r6 </dato-de-agente>"; [ $? -ne 0 ]; check "el sexto espera en la bandeja (freno de turnos)" $?
+galgo read m154 | tr '\n' ' ' | grep -q "│ r6"; [ $? -ne 0 ]; check "el sexto espera en la bandeja (freno de turnos)" $?
 galgo inbox --pane m154 | grep -q "r6"; check "el sexto sigue visible en galgo inbox" $?
 galgo tasks --pane m154 2>&1 | grep -q "freno de turnos"; check "galgo tasks avisa del freno" $?
 galgo send m154 "LEER" --no-enter >/dev/null; sleep 0.5
 galgo send m154 "" >/dev/null; sleep 8
 grep -q "r6" "$TMP/fake154/leido" 2>/dev/null; check "el manager lee su inbox por sí mismo (galgo inbox dentro del panel)" $?
-galgo read m154 | tr '\n' ' ' | grep -q "r6 </dato-de-agente>"; [ $? -ne 0 ]; check "lo que el manager leyó no se vuelve a pegar (confirmado al leerlo él)" $?
+galgo read m154 | tr '\n' ' ' | grep -q "│ r6"; [ $? -ne 0 ]; check "lo que el manager leyó no se vuelve a pegar (confirmado al leerlo él)" $?
 galgo inbox --pane m154 | grep -q "r6"; [ $? -ne 0 ]; check "después de leerlo ya no aparece en el inbox" $?
 galgo spawn rec154 -- "$TMP/fake154/rec/claude" >/dev/null; sleep 1
 galgo status blocked --pane rec154 >/dev/null
@@ -1776,8 +1778,8 @@ while printf '> '; IFS= read -r linea; do
     *DELEGAR:*)
       to=$(echo "$linea" | sed -n 's/.*DELEGAR:\([A-Za-z0-9_-]*\).*/\1/p')
       galgo delegate "$to" crea x.txt >"$TMP_ARGS_DIR/$GALGO_PANE_NAME.delegate.$to" 2>&1; emite Stop ;;
-    *"tarea #"*)
-      id=$(echo "$linea" | sed -n 's/.*tarea #\([0-9][0-9]*\).*/\1/p')
+    *"encargo⟧"*)
+      id=$(echo "$linea" | sed -n 's/.*⟦galgo #\([0-9][0-9]*\) .*/\1/p')
       galgo task done "$id" "hecho" >/dev/null 2>&1 ;;
   esac
   emite Stop   # cada entrada (tarea, resultado o aviso) cierra un turno, como en Claude
@@ -1867,7 +1869,7 @@ emite() { echo "{\"hook_event_name\":\"$1\"}" | galgo hook claude >/dev/null 2>&
 echo '{"hook_event_name":"SessionStart","source":"startup"}' | galgo hook claude >/dev/null 2>&1   # arranque: libre, sin turno
 while printf '> '; IFS= read -r linea; do
   case "$linea" in
-    *"tarea #"*) id=$(echo "$linea" | sed -n 's/.*tarea #\([0-9][0-9]*\).*/\1/p'); galgo task done "$id" "hecho158" >/dev/null 2>&1 ;;
+    *"encargo⟧"*) id=$(echo "$linea" | sed -n 's/.*⟦galgo #\([0-9][0-9]*\) .*/\1/p'); galgo task done "$id" "hecho158" >/dev/null 2>&1 ;;
   esac
   emite Stop   # cada entrada cierra un turno, como en Claude; el texto final del turno es el del Stop
 done
