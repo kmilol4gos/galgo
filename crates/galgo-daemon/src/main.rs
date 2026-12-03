@@ -6468,6 +6468,23 @@ mod crear_equipo_tests {
         assert!(d.state.lock().unwrap().creando.is_empty());
     }
 
+    /// Los intentos que fallan también cuentan para el límite por hora: insistir con nombres o modelos inválidos se frena.
+    #[test]
+    fn los_intentos_fallidos_cuentan_para_el_limite_por_hora() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let d = daemon_con(st);
+        for _ in 0..propuestas::MAX_CREACIONES_HORA {
+            let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("mal nombre", "pi", None)] })).unwrap_err().to_string();
+            assert!(err.contains("nombre no válido"), "{err}");
+        }
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("bien", "pi", None)] })).unwrap_err().to_string();
+        assert!(err.contains("en la última hora"), "el decimotercer intento ya no se valida: {err}");
+        // Los frenos previos (no es Claude, otro proyecto) no consumen el cupo de nadie.
+        assert_eq!(d.state.lock().unwrap().creaciones[&1].len(), propuestas::MAX_CREACIONES_HORA);
+    }
+
     /// Modelos según el programa: claude con los suyos, opencode sin modelo; también se comprueba antes de crear.
     #[test]
     fn el_modelo_depende_del_programa_antes_de_crear() {

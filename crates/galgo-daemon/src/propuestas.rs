@@ -7,7 +7,7 @@ use galgo_proto::{AgentePropuesto, PropuestaInfo};
 
 /// Tope de agentes por proyecto, contando los que ya existen.
 pub const MAX_AGENTES_PROYECTO: usize = 6;
-/// Creaciones de agentes por agente y hora.
+/// Intentos de crear agentes por agente y hora. Cuenta cada intento que llega a validarse, también los que fallan.
 pub const MAX_CREACIONES_HORA: usize = 12;
 /// Modelos permitidos: lista cerrada.
 pub const MODELOS: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
@@ -221,7 +221,8 @@ impl Pane {
 impl State {
     /// Reserva una creación de agentes de `from` en el proyecto `ws`. Se llama con el candado del estado tomado: el
     /// límite por hora, el tope del proyecto y los nombres se comprueban y se reservan en el mismo paso, así que dos
-    /// llamadas a la vez no pueden pasar las dos por el mismo hueco. Devuelve los agentes validados; la reserva se suelta con
+    /// llamadas a la vez no pueden pasar las dos por el mismo hueco. Cada intento cuenta para el límite por hora aunque
+    /// luego falle la validación (reintentar no sale gratis). Devuelve los agentes validados; la reserva se suelta con
     /// `liberar_creacion` al terminar.
     pub fn reservar_creacion(&mut self, from: u32, ws: &str, agentes: &[AgentePropuesto], ahora: std::time::Instant) -> Result<Vec<AgentePropuesto>> {
         let hora = self.creaciones.entry(from).or_default();
@@ -229,14 +230,15 @@ impl State {
             hora.pop_front();
         }
         if hora.len() >= MAX_CREACIONES_HORA {
-            bail!("ya has creado agentes {MAX_CREACIONES_HORA} veces en la última hora: espera un poco");
+            bail!("ya has intentado crear agentes {MAX_CREACIONES_HORA} veces en la última hora: espera un poco");
         }
+        // El intento cuenta aunque luego falle la validación: reintentar no sale gratis.
+        hora.push_back(ahora);
         let en_curso = self.creando.get(ws).map(Vec::as_slice).unwrap_or_default();
         let vivos = self.panes.values().filter(|q| q.workspace.as_deref() == Some(ws) && !q.exited && !q.ghost).count();
         let mut nombres: Vec<String> = self.panes.values().map(|q| q.name.clone()).collect();
         nombres.extend(self.creando.values().flatten().cloned());
         let validados = validar_agentes(agentes, &nombres, vivos + en_curso.len())?;
-        self.creaciones.entry(from).or_default().push_back(ahora);
         self.creando.entry(ws.to_string()).or_default().extend(validados.iter().map(|a| a.nombre.clone()));
         Ok(validados)
     }
