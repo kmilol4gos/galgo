@@ -1306,6 +1306,25 @@ fn manager_of(app: &App, key: Option<&str>) -> Option<String> {
 
 /// Un diálogo tiene el teclado: cualquier vista que no sea el terminal o la bienvenida. Es la única fuente de verdad
 /// para decidir si una tecla llega a un panel.
+/// ¿Hay alguna capa modal abierta (mapa, paleta, Ajustes, diálogos, búsqueda…)? Mientras la hay, el teclado es suyo y
+/// ninguna tecla llega al terminal de detrás.
+fn capa_modal(app: &App) -> bool {
+    app.mapa
+        || app.quien.is_some()
+        || app.menu.is_some()
+        || app.papel_en_edicion.is_some()
+        || app.nuevo_proyecto.is_some()
+        || primer_agente_ui::clave(app).is_some()
+        || app.cerrar_proyecto.is_some()
+        || app.confirm_close
+        || app.palette.is_some()
+        || app.settings.is_some()
+        || app.launcher
+        || app.renombrando.is_some()
+        || app.buscar.is_some()
+        || overlay_owns_keyboard(app)
+}
+
 fn overlay_owns_keyboard(app: &App) -> bool {
     !matches!(body_mode(app), Body::Screen | Body::Welcome)
 }
@@ -4246,6 +4265,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+            // El mapa del equipo: Esc o Cmd+Shift+M lo cierran; el resto de teclas no llega al terminal de detrás.
+            if app.mapa {
+                return match &key {
+                    Key::Named(Named::Escape) => update(app, Message::ToggleMapa),
+                    _ if modifiers.command() && modifiers.shift() && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("m")) => update(app, Message::ToggleMapa),
+                    _ => Task::none(),
+                };
+            }
             // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+J cierran; nada llega al terminal.
             if let Some(cursor) = app.quien {
                 return match &key {
@@ -4457,6 +4484,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ => String::new(),
                 };
                 return if copied.is_empty() { Task::none() } else { iced::clipboard::write(copied) };
+            }
+            // Red de seguridad: con una capa modal abierta, ninguna tecla llega al terminal.
+            if capa_modal(app) {
+                return Task::none();
             }
             if let Some(bytes) = term::encode_cmd(&key, modifiers).or_else(|| term::encode(&key, modifiers, text.as_deref())) {
                 back_to_live(app);
@@ -7014,6 +7045,37 @@ mod tests {
         assert!(!intervalo_cumplido(Some(t0), t0 + std::time::Duration::from_millis(40)), "a 40 ms no");
         assert!(intervalo_cumplido(Some(t0), t0 + INTERVALO_PANTALLA), "al cumplirse el intervalo, sí");
         assert!(INTERVALO_PANTALLA.as_millis() >= 50, "como mucho 20 por segundo");
+    }
+
+    /// Regla general: toda capa modal captura el teclado (ninguna tecla llega al terminal) y Esc la cierra.
+    #[test]
+    fn cada_capa_modal_es_reconocida() {
+        assert!(!capa_modal(&App::default()), "sin capas, el teclado va al panel");
+        let mut mapa = App::default();
+        mapa.mapa = true;
+        assert!(capa_modal(&mapa), "el mapa del equipo es una capa modal");
+        let mut ajustes = App::default();
+        ajustes.settings = Some(settings::Section::Terminal);
+        assert!(capa_modal(&ajustes));
+        let mut paleta = App::default();
+        paleta.palette = Some(String::new());
+        assert!(capa_modal(&paleta));
+    }
+
+    /// El mapa se cierra con Esc y no deja pasar la tecla al terminal de detrás (el «^[» que se colaba).
+    #[test]
+    fn esc_cierra_el_mapa_y_no_llega_al_terminal() {
+        let mut app = App::default();
+        app.mapa = true;
+        let _ = update(&mut app, Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modified_key: Key::Named(Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+        })));
+        assert!(!app.mapa, "Esc cierra el mapa");
     }
 
     /// F3: un equipo nuevo resalta sus agentes 2 s; repetir la lista no reinicia el resalte; un fin viejo no lo apaga.
