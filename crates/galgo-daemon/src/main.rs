@@ -3635,7 +3635,7 @@ impl Daemon {
                     if let Some(m) = &a.modelo {
                         cmd.extend(["--model".to_string(), m.clone()]);
                     }
-                    match galgo_proto::orquestacion::argv_con_extra(&cmd, &a.nombre, "libre", &mcp, &sock, &galgo, a.instrucciones.as_deref()) {
+                    match galgo_proto::orquestacion::argv_con_extra(&cmd, &a.nombre, "libre", &mcp, &sock, &galgo, extra_de(&creador, a)) {
                         Ok(v) => (v.clone(), true, Some(v)),
                         Err(e) => { fallidos.push(json!({ "nombre": a.nombre, "motivo": e })); continue; }
                     }
@@ -3646,7 +3646,7 @@ impl Daemon {
                         Some(u) => u,
                         None => { fallidos.push(json!({ "nombre": a.nombre, "motivo": "no encuentro la configuración de OpenCode" })); continue; }
                     };
-                    match galgo_proto::orquestacion::argv_opencode(&["opencode".to_string()], &a.nombre, "libre", a.instrucciones.as_deref(), &mcp, &sock, &galgo, &runtime, &user) {
+                    match galgo_proto::orquestacion::argv_opencode(&["opencode".to_string()], &a.nombre, "libre", extra_de(&creador, a), &mcp, &sock, &galgo, &runtime, &user) {
                         Ok(v) => (v, true, None),
                         Err(e) => { fallidos.push(json!({ "nombre": a.nombre, "motivo": e })); continue; }
                     }
@@ -3973,6 +3973,11 @@ impl Daemon {
             }
         }
     }
+}
+
+/// Las instrucciones de un agente creado, marcadas con su autor (el agente que lo crea), no como algo de la persona.
+fn extra_de<'a>(creador: &'a str, a: &'a galgo_proto::AgentePropuesto) -> Option<galgo_proto::orquestacion::Extra<'a>> {
+    a.instrucciones.as_deref().map(|texto| galgo_proto::orquestacion::Extra { creador, texto })
 }
 
 /// Intervalo mínimo entre avisos de una suscripción: agrupa los trozos de salida (un PTY entrega ~1 KB cada vez).
