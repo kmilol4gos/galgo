@@ -3240,6 +3240,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let mut tareas = Vec::new();
             for e in v.as_array().cloned().unwrap_or_default() {
                 let creador = e["creador"].as_str().unwrap_or("").to_string();
+                let creador_id = e["creador_id"].as_u64().and_then(|n| u32::try_from(n).ok());
                 let nombres: Vec<String> = e["nombres"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 let ids: Vec<u32> = e["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
                 let instrucciones: Vec<(String, String)> = e["instrucciones"]
@@ -3251,7 +3252,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 if !ids.is_empty() && !ya {
                     tareas.push(resaltar(app, ids.clone()));
                 }
-                app.equipos_avisos.push(AvisoEquipo { creador, nombres, ids, instrucciones });
+                app.equipos_avisos.push(AvisoEquipo { creador, creador_id, nombres, ids, instrucciones });
             }
             Task::batch(tareas)
         }
@@ -3291,9 +3292,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let Some(aviso) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
             app.equipo_instrucciones_abiertas = false;
             let mut tareas: Vec<Task<Message>> = aviso.ids.iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: false, descartar: false }, |_| Message::Echo)).collect();
-            if let Some(creador) = app.panes.iter().find(|p| p.name == aviso.creador).map(|p| p.name.clone()) {
-                let aviso_texto = format!("Galgo: la persona detuvo el equipo {}. Sus paneles siguen abiertos.", aviso.nombres.join(", "));
-                tareas.push(send_request(Request::Send { pane: creador, text: aviso_texto, enter: true }, |_| Message::Echo));
+            // El aviso va al panel del creador por su id (nunca a otro que se llame igual), y el daemon solo lo escribe si su
+            // agente sigue en primer plano. Sin id (daemon anterior), no se avisa.
+            if let Some(creador) = aviso.creador_id {
+                tareas.push(send_request(Request::AvisarCreador { creador, nombres: aviso.nombres.clone() }, |_| Message::Echo));
             }
             Task::batch(tareas)
         }
@@ -5246,6 +5248,8 @@ pub fn texto_reinicio(paneles: usize, claudes: usize) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AvisoEquipo {
     pub creador: String,
+    /// Panel del creador, para avisarle al detener su equipo.
+    pub creador_id: Option<u32>,
     pub nombres: Vec<String>,
     pub ids: Vec<u32>,
     /// (nombre, texto) de cada agente creado con instrucciones del creador.
@@ -7637,12 +7641,13 @@ mod tests {
     fn la_pastilla_muestra_instrucciones_y_detener_quita_el_aviso() {
         let mut app = App::default();
         let equipo = serde_json::json!([{
-            "creador": "jefe", "nombres": ["a", "b"], "ids": [7, 8],
+            "creador": "jefe", "creador_id": 3, "nombres": ["a", "b"], "ids": [7, 8],
             "instrucciones": [{ "nombre": "a", "texto": "revisa\u{1b}[31m el módulo" }, { "nombre": "b", "texto": "escribe" }]
         }]);
         let _ = update(&mut app, Message::EquiposLeidos(Ok(equipo)));
         assert_eq!(app.equipos_avisos.len(), 1);
         assert_eq!(app.equipos_avisos[0].instrucciones.len(), 2, "las instrucciones llegan con el aviso");
+        assert_eq!(app.equipos_avisos[0].creador_id, Some(3), "el aviso guarda el id del creador, no solo su nombre");
         assert!(!app.equipo_instrucciones_abiertas, "plegadas por defecto");
         let _ = update(&mut app, Message::AlternarInstrucciones);
         assert!(app.equipo_instrucciones_abiertas, "Ver instrucciones las despliega");

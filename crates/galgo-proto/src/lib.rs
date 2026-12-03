@@ -245,6 +245,10 @@ pub enum Request {
     Propuestas,
     /// Equipos creados desde la última vez (para el aviso de la persona). Solo la GUI lo pide.
     EquiposNuevos,
+    /// «Detener» del aviso de equipo: avisa al agente creador (por su id, no por su nombre) de que la persona detuvo a los
+    /// que creó. Solo la persona. El daemon escribe el aviso solo si ese panel sigue vivo y con su agente en primer plano;
+    /// si no, no escribe nada (un shell lo ejecutaría como orden).
+    AvisarCreador { creador: u32, nombres: Vec<String> },
     /// Lo siguiente que recibe el panel que lo pide (solo PI, cuando está libre): su tarea o sus resultados. El daemon
     /// no escribe nada en su terminal: la extensión lo envía con su propia API.
     Recoger,

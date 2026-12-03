@@ -3114,10 +3114,28 @@ impl Daemon {
                     .map(|e| {
                         // Las instrucciones van con su texto: la persona ve qué le dijo el agente a cada uno (y puede detenerlo).
                         let instrucciones: Vec<Value> = e.instrucciones.iter().map(|(n, t)| json!({ "nombre": n, "texto": t })).collect();
-                        json!({ "creador": e.creador, "nombres": e.nombres, "ids": e.ids, "instrucciones": instrucciones })
+                        json!({ "creador": e.creador, "creador_id": e.creador_id, "nombres": e.nombres, "ids": e.ids, "instrucciones": instrucciones })
                     })
                     .collect();
                 Ok(json!(nuevos))
+            }
+            Request::AvisarCreador { creador, nombres } => {
+                let escribir = {
+                    let st = self.state.lock().unwrap();
+                    st.panes.get(&creador).is_some_and(|p| !p.ghost && !p.exited && p.agente_en_primer_plano())
+                };
+                if !escribir {
+                    return Ok(json!({ "escrito": false }));
+                }
+                // El texto lo compone el daemon: de la GUI solo llegan nombres, con la forma de un nombre de agente (letras,
+                // cifras, `-` y `_`, hasta 32), nada que el terminal o el agente puedan leer como otra cosa.
+                let nombres: Vec<String> = nombres
+                    .into_iter()
+                    .filter(|n| (1..=32).contains(&n.chars().count()) && n.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
+                    .collect();
+                let texto = format!("Galgo: la persona detuvo el equipo {}. Sus paneles siguen abiertos.", nombres.join(", "));
+                Box::pin(self.handle(None, Request::Send { pane: creador.to_string(), text: texto, enter: true })).await?;
+                Ok(json!({ "escrito": true }))
             }
             Request::Retomar { pane, nueva } => {
                 let (id, sesion) = {
@@ -3723,7 +3741,7 @@ impl Daemon {
                 .filter(|a| nombres_creados.contains(&a.nombre))
                 .filter_map(|a| a.instrucciones.clone().filter(|t| !t.trim().is_empty()).map(|t| (a.nombre.clone(), t)))
                 .collect();
-            let e = EquipoNuevo { creador, proyecto: ws.clone(), nombres: nombres_creados, ids, instrucciones };
+            let e = EquipoNuevo { creador, creador_id: from, proyecto: ws.clone(), nombres: nombres_creados, ids, instrucciones };
             // Constancia en galgod.log: quién creó a quién y con qué instrucciones (una línea, texto escapado).
             anotar_cierre(&registro_creacion(&e));
             st.equipos_nuevos.push(e);
@@ -4030,6 +4048,8 @@ impl Daemon {
 #[derive(Debug, Clone, PartialEq)]
 struct EquipoNuevo {
     creador: String,
+    /// Panel del creador: el aviso de «Detener» va a este id, nunca a otro panel que se llame igual.
+    creador_id: u32,
     proyecto: String,
     nombres: Vec<String>,
     ids: Vec<u32>,
@@ -4072,7 +4092,7 @@ const COALESCE_MS: u64 = 12;
 
 /// Peticiones que solo hace la persona (la GUI): las propuestas, y crear agentes de una propuesta aprobada.
 fn es_solo_persona(req: &Request) -> bool {
-    matches!(req, Request::Propuestas | Request::EquiposNuevos | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Retomar { .. } | Request::Spawn { propuesta: Some(_), .. })
+    matches!(req, Request::Propuestas | Request::EquiposNuevos | Request::AvisarCreador { .. } | Request::DecidirPropuesta { .. } | Request::ResolverPropuesta { .. } | Request::Retomar { .. } | Request::Spawn { propuesta: Some(_), .. })
 }
 
 async fn serve(d: Arc<Daemon>, stream: UnixStream) {
@@ -5088,7 +5108,7 @@ mod agente_tests {
         aviso.as_mut().enable();
         {
             let mut st = d.state.lock().unwrap();
-            st.equipos_nuevos.push(EquipoNuevo { creador: "jefe".into(), proyecto: "eq".into(), nombres: vec!["rev".into()], ids: vec![2], instrucciones: vec![("rev".into(), "revisa".into())] });
+            st.equipos_nuevos.push(EquipoNuevo { creador: "jefe".into(), creador_id: 1, proyecto: "eq".into(), nombres: vec!["rev".into()], ids: vec![2], instrucciones: vec![("rev".into(), "revisa".into())] });
         }
         d.notify.notify_waiters();
         tokio::time::timeout(Duration::from_millis(500), &mut aviso).await.expect("el aviso de estado se despierta");
@@ -6735,6 +6755,44 @@ mod crear_equipo_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// «Detener»: el aviso va al creador por su id y solo si su agente está en primer plano. Un panel que se llama como el
+    /// creador pero es un shell, un creador que ya no existe o un creador cuyo agente salió no reciben nada.
+    #[test]
+    fn el_aviso_de_detener_solo_llega_al_creador_con_su_agente_delante() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
+        assert!(es_solo_persona(&Request::AvisarCreador { creador: 1, nombres: vec![] }), "solo la persona");
+        let r = rt();
+        let dir = std::env::temp_dir().join(format!("galgo-avisar-creador-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("zdot")).unwrap();
+        std::env::set_var("ZDOTDIR", dir.join("zdot"));
+        let stub = dir.join("claude");
+        std::os::unix::fs::symlink("/bin/sleep", &stub).unwrap();
+        let mut st = State { epoch: 3, ..State::default() };
+        st.next_pane = 100;
+        let d = daemon_con(st);
+        let avisar = |creador: u32| r.block_on(d.handle(None, Request::AvisarCreador { creador, nombres: vec!["rev".into(), "doc\u{1b}[2J".into()] })).unwrap()["escrito"].as_bool().unwrap();
+        // Creador con su agente corriendo: se escribe.
+        let jefe = lanzar(&r, &d, None, "jefe", galgo_proto::orquestacion::en_shell("/bin/zsh", &format!("'{}' '20'", stub.display())), &dir);
+        let hasta = Instant::now() + Duration::from_secs(5);
+        while !d.state.lock().unwrap().panes[&jefe].agente_en_primer_plano() && Instant::now() < hasta {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(avisar(jefe), "el creador con su agente delante recibe el aviso");
+        // Un shell (aunque se llamara como el creador): nada.
+        let shell = lanzar(&r, &d, None, "otro", vec!["/bin/zsh".into(), "-i".into()], &dir);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!avisar(shell), "un shell no recibe el aviso: lo ejecutaría");
+        // Un creador que ya no existe: nada.
+        assert!(!avisar(9999), "sin panel, nada");
+        for id in [jefe, shell] {
+            let _ = r.block_on(d.kill_pane(&id.to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// (a) y (d): paneles de la persona. En uno escribe `claude` a mano (una copia de sleep llamada claude, en primer plano) y en otro corre una
     /// copia de sleep llamada claude: los dos crean agentes (es la propia persona, el mismo nivel de confianza).
     /// (c): un panel lanzado con `galgo spawn` por un agente creado hereda su marca y no crea, aunque corra «claude».
@@ -6814,6 +6872,7 @@ mod crear_equipo_tests {
     fn el_registro_de_una_creacion_es_una_linea_con_el_texto_escapado() {
         let e = EquipoNuevo {
             creador: "jefe".into(),
+            creador_id: 1,
             proyecto: "plataforma".into(),
             nombres: vec!["a".into()],
             ids: vec![7],
