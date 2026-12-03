@@ -177,6 +177,11 @@ pub fn es_en_agentes(p: &PaneInfo) -> bool {
     p.agent || sidebar::provider(p) == "shell"
 }
 
+/// Borde de una tarjeta de proyecto: el seleccionado sale del acento del tema/ajuste (no del ámbar de «espera»).
+pub fn borde_de_proyecto(activo: bool) -> Color {
+    if activo { theme::acento() } else { theme::borde() }
+}
+
 /// Los agentes de la barra partidos en vivos (por prioridad) y cerrados (por prioridad, al final). Los cerrados no
 /// cuentan en «AGENTES · N» ni empujan a los vivos.
 pub fn agentes_vivos_y_cerrados(panes: &[PaneInfo]) -> (Vec<&PaneInfo>, Vec<&PaneInfo>) {
@@ -297,7 +302,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             .clip(true)
             .style(move |_| container::Style {
                 background: Some((if activo { theme::seleccion() } else { theme::lateral() }).into()),
-                border: Border { color: if activo { theme::bloqueado() } else { theme::borde() }, width: 1.0, radius: 12.0.into() },
+                border: Border { color: borde_de_proyecto(activo), width: 1.0, radius: 12.0.into() },
                 text_color: Some(theme::texto()),
                 ..Default::default()
             });
@@ -1568,6 +1573,13 @@ mod carpeta_proyecto_tests {
         let ids_cerrados: Vec<u32> = cerrados.iter().map(|p| p.id).collect();
         assert_eq!(ids_vivos, vec![3, 2], "solo los vivos, por prioridad");
         assert_eq!(ids_cerrados, vec![1], "el cerrado aparte");
+    }
+
+    /// El proyecto seleccionado usa el acento del tema, no el ámbar de «espera».
+    #[test]
+    fn el_borde_del_proyecto_seleccionado_es_el_acento() {
+        assert_eq!(borde_de_proyecto(true), theme::acento());
+        assert_ne!(borde_de_proyecto(true), theme::bloqueado(), "miel sería el color de «necesita decisión»");
     }
 
     /// Captura: bajo el proyecto no sale la ruta entera (/private/tmp/…), sino la carpeta final.
