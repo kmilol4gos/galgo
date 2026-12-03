@@ -143,11 +143,16 @@ pub struct Ajustes {
 
 /// `~/.galgo/ajustes.toml`. `None` si no hay `HOME`.
 pub fn ruta_por_defecto() -> Option<PathBuf> {
-    // `GALGO_AJUSTES` aparta el archivo de ajustes (pruebas y capturas): así nada escribe en el HOME real.
-    if let Some(ruta) = std::env::var_os("GALGO_AJUSTES") {
+    ruta_con(std::env::var_os("GALGO_AJUSTES"), std::env::var_os("HOME"))
+}
+
+/// La lógica de `ruta_por_defecto` con sus entradas explícitas (para probarla sin depender del entorno).
+/// `GALGO_AJUSTES` aparta el archivo de ajustes (pruebas y capturas): así nada escribe en el HOME real.
+fn ruta_con(ajustes_env: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(ruta) = ajustes_env {
         return Some(PathBuf::from(ruta));
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".galgo").join("ajustes.toml"))
+    home.map(|h| PathBuf::from(h).join(".galgo").join("ajustes.toml"))
 }
 
 /// Lee los ajustes de `ruta`. Nunca falla: ante cualquier problema devuelve valores por defecto (o los corregidos)
@@ -432,11 +437,13 @@ fuente = \"x\"").unwrap();
         assert_eq!(b.terminal.fuente, "Menlo");
     }
 
+    /// Hallazgo 9 (revisión 2): la ruta por defecto no depende del entorno del proceso (GALGO_AJUSTES, HOME).
     #[test]
     fn ruta_por_defecto_va_en_galgo() {
-        if let Some(r) = ruta_por_defecto() {
-            assert!(r.ends_with(".galgo/ajustes.toml"), "{}", r.display());
-        }
+        let casa = std::ffi::OsString::from("/casa");
+        assert_eq!(ruta_con(None, Some(casa.clone())), Some(PathBuf::from("/casa/.galgo/ajustes.toml")));
+        assert_eq!(ruta_con(Some("/x/a.toml".into()), Some(casa)), Some(PathBuf::from("/x/a.toml")), "GALGO_AJUSTES manda");
+        assert_eq!(ruta_con(None, None), None, "sin HOME, no hay ruta");
     }
 
     #[test]
