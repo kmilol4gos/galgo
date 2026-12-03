@@ -4848,6 +4848,8 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
     let subrayado = mark == Mark::Cursor && CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado;
     if mark == Mark::Cursor && !subrayado {
         bg = Some(theme::cursor());
+        // El carácter bajo el cursor sale en el color de fondo: sobre el acento sólido se lee (ver el test del tema).
+        fg = Some(theme::paleta().term_bg);
     } else if mark == Mark::CursorIdle {
         bg = Some(theme::cursor_inactivo());
     }

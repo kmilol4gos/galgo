@@ -129,8 +129,8 @@ pub fn texto() -> Color { paleta().texto }
 pub fn texto_suave() -> Color { paleta().apagado }
 pub fn apagado() -> Color { paleta().apagado }
 pub fn acento() -> Color { paleta().acento }
-/// Relleno del cursor de bloque: el acento con transparencia.
-pub fn cursor() -> Color { Color { a: 0.55, ..paleta().acento } }
+/// Relleno del cursor de bloque: el acento sólido. El carácter que tapa se dibuja en el color de fondo (ver `main.rs`).
+pub fn cursor() -> Color { paleta().acento }
 /// Cursor de un panel sin foco: más tenue.
 pub fn cursor_inactivo() -> Color { Color { a: 0.22, ..paleta().acento } }
 pub fn trabajando() -> Color { paleta().trabajando }
@@ -464,6 +464,22 @@ mod tests {
             }
         }
         assert!(hallazgos.is_empty(), "colores literales fuera de la paleta:\n{}", hallazgos.join("\n"));
+    }
+
+    /// Cursor de bloque: sólido, con el acento, visible sobre el fondo del terminal (3:1), y el carácter que tapa se lee
+    /// en el color de fondo (4,5:1 sobre el acento), en los cuatro temas.
+    #[test]
+    fn cursor_de_bloque_visible_en_los_cuatro_temas() {
+        for t in crate::temas::incluidos() {
+            aplicar(Paleta::de_tema(&t));
+            let p = paleta();
+            let c = cursor();
+            assert!((c.a - 1.0).abs() < f32::EPSILON, "{}: el cursor es opaco", t.id);
+            let r = razon(c, p.term_bg);
+            assert!(r >= 3.0, "{}: cursor sobre el fondo: {r:.2}:1 (hacen falta 3:1)", t.id);
+            let r = razon(p.term_bg, c);
+            assert!(r >= 4.5, "{}: carácter bajo el cursor sobre el acento: {r:.2}:1 (hacen falta 4,5:1)", t.id);
+        }
     }
 
     /// Para cada tema incluido: el texto tiene 4,5:1 sobre cada superficie de la interfaz (incluida la seleccionada,
