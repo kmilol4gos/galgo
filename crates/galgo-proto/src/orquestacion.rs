@@ -9,6 +9,12 @@ use serde_json::json;
 pub const ROLES: [&str; 4] = ["manager", "worker", "reviewer", "libre"];
 
 /// Instrucciones de rol que se dan al agente al arrancar (en castellano, como el resto de la interfaz).
+/// Un programa dentro del shell de un panel: `shell -i -c "<guion>; exec shell -i"`. Al salir el programa queda el shell
+/// (con el mismo pid, por el `exec`). Es el único sitio que da esta forma: la usan la GUI y el daemon.
+pub fn en_shell(shell: &str, guion: &str) -> Vec<String> {
+    vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{guion}; exec {shell} -i")]
+}
+
 pub fn instrucciones(nombre: &str, rol: &str) -> String {
     let papel = match rol {
         "manager" => "Coordinas el trabajo: reparte tareas con galgo_delegate y revisa los resultados que te llegan. Si un compañero tarda o no da señal, no preguntes a la persona: espera el aviso de plazo y reintenta o cancela con galgo_plazo. Pregunta a la persona solo por decisiones de contenido, nunca por la logística del equipo (la carga de un agente, las colas, si alguien tarda).",

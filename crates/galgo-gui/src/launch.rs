@@ -91,7 +91,7 @@ pub fn spawn_request(name: &str, cmd: Vec<String>, cwd: &str, workspace: Option<
 /// Un agente arrancado dentro de un shell: al salir el agente, queda el shell (la terminal sigue). `programa` tiene que
 /// ser uno de los agentes conocidos (claude, opencode, pi): nunca texto libre. No se responde a ningún diálogo.
 pub fn programa_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<String>, programa: &str, rows: u16, cols: u16) -> Request {
-    let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{programa}; exec {shell} -i")];
+    let cmd = galgo_proto::orquestacion::en_shell(shell, programa);
     spawn_request(name, cmd, cwd, workspace, rows, cols)
 }
 
@@ -99,7 +99,7 @@ pub fn programa_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<S
 /// `shell -i -c "<argv citado>; exec shell -i"`. Al salir del programa queda el shell.
 pub fn comando_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<String>, argv: &[String], rows: u16, cols: u16) -> Request {
     let orden: Vec<String> = argv.iter().map(|a| citar_sh(a)).collect();
-    let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{}; exec {shell} -i", orden.join(" "))];
+    let cmd = galgo_proto::orquestacion::en_shell(shell, &orden.join(" "));
     spawn_request(name, cmd, cwd, workspace, rows, cols)
 }
 
@@ -113,7 +113,7 @@ pub fn citar_sh(palabra: &str) -> String {
 /// de arranque (MCP, rol y hook), que aquí se citan uno a uno.
 pub fn orquestado_en_shell(name: &str, shell: &str, cwd: &str, workspace: Option<String>, argv: &[String], rows: u16, cols: u16) -> Request {
     let orden: Vec<String> = argv.iter().map(|a| citar_sh(a)).collect();
-    let cmd = vec![shell.to_string(), "-i".to_string(), "-c".to_string(), format!("{}; exec {shell} -i", orden.join(" "))];
+    let cmd = galgo_proto::orquestacion::en_shell(shell, &orden.join(" "));
     let mut req = spawn_request(name, cmd, cwd, workspace, rows, cols);
     if let Request::Spawn { orquestador, claude_argv, .. } = &mut req {
         *orquestador = true;
@@ -130,6 +130,19 @@ pub fn shell_request(name: &str, shell: &str, cwd: &str, workspace: Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Los agentes en shell que lanza la GUI usan exactamente `en_shell` de galgo-proto: es el comando con el que el
+    /// daemon prueba A1 (`el_shell_que_queda_tras_salir_el_agente_no_recibe_entregas`).
+    #[test]
+    fn los_agentes_en_shell_usan_el_comando_comun() {
+        let argv = vec!["claude".to_string(), "--settings".into(), "{}".into()];
+        let Request::Spawn { cmd, .. } = programa_en_shell("a", "/bin/zsh", "/tmp", None, "claude", 24, 80) else { panic!() };
+        assert_eq!(cmd, galgo_proto::orquestacion::en_shell("/bin/zsh", "claude"));
+        let Request::Spawn { cmd, .. } = orquestado_en_shell("a", "/bin/zsh", "/tmp", None, &argv, 24, 80) else { panic!() };
+        assert_eq!(cmd, galgo_proto::orquestacion::en_shell("/bin/zsh", "'claude' '--settings' '{}'"));
+        let Request::Spawn { cmd, .. } = comando_en_shell("a", "/bin/zsh", "/tmp", None, &argv, 24, 80) else { panic!() };
+        assert_eq!(cmd, galgo_proto::orquestacion::en_shell("/bin/zsh", "'claude' '--settings' '{}'"));
+    }
 
     #[test]
     fn programa_en_shell_deja_el_shell_al_salir() {

@@ -298,6 +298,11 @@ impl Pane {
             && self.linea_de_prompt_libre()
     }
 
+    #[cfg(test)]
+    fn lanzado_en_lista(&self) -> bool {
+        lanzado_como_agente(&self.cmd)
+    }
+
     /// Nombre del programa en primer plano (`vim`, `claude`, o el shell si está libre).
     fn programa(&self) -> Option<String> {
         if self.ghost || self.exited {
@@ -1336,7 +1341,7 @@ impl State {
             titulo_osc: p.titulo_vigente(),
             usage: usage::merged(p.usage.as_ref(), p.usage_report.as_ref()),
             title: p.title.clone(),
-            agent: p.hooked || is_agent_cmd(&p.cmd) || p.usage.is_some() || p.usage_report.is_some(),
+            agent: p.hooked || lanzado_como_agente(&p.cmd) || p.usage.is_some() || p.usage_report.is_some(),
             hooked: p.hooked,
             frenado: p.turnos_automaticos >= FRENO_TURNOS,
             resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
@@ -1808,13 +1813,23 @@ fn es_agente_por_nombre(prog: &str) -> bool {
     std::path::Path::new(prog).file_name().is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "claude" | "codex" | "pi" | "opencode"))
 }
 
-/// Un agente creado por galgo se lanza dentro de un shell (`/bin/zsh -i -c "'claude' '--settings' …"`): el programa es el
-/// shell, así que el agente está en el guion del `-c`, en su primera palabra.
+/// El panel se lanzó directamente como agente (`claude …`, `env X=1 codex …`). Es lo que cuenta para «el agente tiene el
+/// terminal» cuando el proceso del panel está en primer plano (`fg_es_agente`). Un agente dentro de un shell
+/// (`zsh -i -c "claude …; exec zsh -i"`) **no**: al salir, `exec` deja el shell con el mismo pid, y ese shell no es el
+/// agente; lo que se le entregara se ejecutaría como órdenes. Mientras corre, ese agente se ve por su ruta o entre los
+/// descendientes del panel.
 fn is_agent_cmd(cmd: &[String]) -> bool {
-    let Some(prog) = programa_de(cmd) else { return false };
-    if es_agente_por_nombre(prog) {
+    programa_de(cmd).is_some_and(es_agente_por_nombre)
+}
+
+/// Para la lista (AGENTES): el panel se lanzó como agente, directamente o como primer programa del guion de un shell
+/// (`shell -i -c "'claude' …; exec shell -i"`, como lanzan la GUI y la creación de agentes). Solo para mostrar: nunca
+/// para decidir si se entrega algo a la terminal.
+fn lanzado_como_agente(cmd: &[String]) -> bool {
+    if is_agent_cmd(cmd) {
         return true;
     }
+    let Some(prog) = programa_de(cmd) else { return false };
     let es_shell = std::path::Path::new(prog).file_name().is_some_and(|n| matches!(n.to_string_lossy().as_ref(), "zsh" | "bash" | "sh"));
     if !es_shell {
         return false;
@@ -1822,7 +1837,7 @@ fn is_agent_cmd(cmd: &[String]) -> bool {
     let guion = cmd.iter().position(|a| a == "-c").and_then(|i| cmd.get(i + 1));
     guion
         .and_then(|g| g.split_whitespace().next())
-        .map(|primera| primera.trim_matches(|c| c == '\'' || c == '"'))
+        .map(|primera| primera.trim_matches(|c| c == '\'' || c == '"').trim_end_matches(';'))
         .is_some_and(es_agente_por_nombre)
 }
 
@@ -3310,7 +3325,7 @@ impl Daemon {
                         if c.chars().any(|ch| ch.is_control()) {
                             bail!("el comando no puede tener saltos de línea ni caracteres de control");
                         }
-                        vec![shell.clone(), "-i".into(), "-c".into(), format!("{c}; exec {shell} -i")]
+                        galgo_proto::orquestacion::en_shell(&shell, c)
                     }
                     None => vec![shell.clone(), "-i".into()],
                 };
@@ -3685,7 +3700,7 @@ impl Daemon {
                 }
             };
             let orden: Vec<String> = argv.iter().map(|x| format!("'{}'", x.replace('\'', "'\\''"))).collect();
-            let cmd = vec![shell.clone(), "-i".into(), "-c".into(), format!("{}; exec {shell} -i", orden.join(" "))];
+            let cmd = galgo_proto::orquestacion::en_shell(&shell, &orden.join(" "));
             match self.spawn_pane(a.nombre.clone(), cmd, Some(carpeta.clone()), None, false, 40, 140, Some(ws.clone()), None) {
                 Ok((id, _)) => {
                     let mut st = self.state.lock().unwrap();
@@ -6438,13 +6453,14 @@ mod crear_equipo_tests {
     #[test]
     fn un_agente_lanzado_desde_un_shell_cuenta_como_agente() {
         let envuelto: Vec<String> = ["/bin/zsh", "-i", "-c", "'claude' '--settings' '{}' '--mcp-config' '{}'"].iter().map(|s| s.to_string()).collect();
-        assert!(is_agent_cmd(&envuelto), "zsh -c 'claude …' es un agente");
+        assert!(lanzado_como_agente(&envuelto), "zsh -c 'claude …' sale como agente en la lista");
+        assert!(!is_agent_cmd(&envuelto), "pero el shell que lo envuelve no es el agente (A1)");
         let directo: Vec<String> = vec!["/usr/local/bin/codex".into(), "--x".into()];
-        assert!(is_agent_cmd(&directo));
+        assert!(is_agent_cmd(&directo) && lanzado_como_agente(&directo));
         let shell: Vec<String> = ["/bin/zsh", "-i"].iter().map(|s| s.to_string()).collect();
-        assert!(!is_agent_cmd(&shell), "un shell sin agente no lo es");
+        assert!(!lanzado_como_agente(&shell), "un shell sin agente no lo es");
         let otro: Vec<String> = ["/bin/zsh", "-c", "'ls' -la"].iter().map(|s| s.to_string()).collect();
-        assert!(!is_agent_cmd(&otro), "un guion de otro comando no es un agente");
+        assert!(!lanzado_como_agente(&otro), "un guion de otro comando no es un agente");
     }
 
     fn agente(nombre: &str, programa: &str, modelo: Option<&str>) -> galgo_proto::AgentePropuesto {
@@ -6659,6 +6675,64 @@ mod crear_equipo_tests {
             workspace: Some("plataforma".into()), worktree: None, orquestador: false, propuesta: None, claude_argv: None,
         };
         r.block_on(d.handle(desde, lanza)).unwrap()["id"].as_u64().unwrap() as u32
+    }
+
+    /// A1 con el comando real de la GUI (`en_shell`, el mismo que usa `launch.rs`): un agente dentro de un zsh sale y
+    /// `exec zsh -i` deja el shell con el mismo pid en primer plano. Ese shell no es el agente: no se le entrega nada
+    /// (un mensaje de otro agente se ejecutaría como órdenes).
+    #[test]
+    fn el_shell_que_queda_tras_salir_el_agente_no_recibe_entregas() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let r = rt();
+        let dir = std::env::temp_dir().join(format!("galgo-a1-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("zdot")).unwrap();
+        // Sin los archivos de inicio del usuario: un ZDOTDIR vacío.
+        std::env::set_var("ZDOTDIR", dir.join("zdot"));
+        let stub = dir.join("claude");
+        std::os::unix::fs::symlink("/bin/sleep", &stub).unwrap();
+        let mut st = State { epoch: 3, ..State::default() };
+        st.next_pane = 100;
+        let d = daemon_con(st);
+        let guion = format!("'{}' '2'", stub.display());
+        let cmd = galgo_proto::orquestacion::en_shell("/bin/zsh", &guion);
+        let id = lanzar(&r, &d, None, "jefe-gui", cmd, &dir);
+        let espera = |quiero: bool, segs: u64| {
+            let hasta = Instant::now() + Duration::from_secs(segs);
+            loop {
+                let v = d.state.lock().unwrap().panes[&id].agente_en_primer_plano();
+                if v == quiero || Instant::now() > hasta {
+                    return v;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        assert!(d.state.lock().unwrap().panes[&id].lanzado_en_lista(), "en la lista sale como agente");
+        assert!(espera(true, 5), "mientras corre, el agente tiene el terminal");
+        // Sale (sleep 2) y el `exec` deja el zsh: se espera a que se asiente y se mira durante un segundo entero.
+        let _ = espera(false, 10);
+        std::thread::sleep(Duration::from_millis(500));
+        let mut sigue = false;
+        for _ in 0..20 {
+            sigue |= d.state.lock().unwrap().panes[&id].agente_en_primer_plano();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        {
+            let st = d.state.lock().unwrap();
+            let p = &st.panes[&id];
+            assert_eq!(p.fg_pid(), p.pid.map(|x| x as i32), "tras salir, el zsh del exec (mismo pid) está en primer plano");
+        }
+        assert!(!sigue, "el shell que queda no es el agente");
+        {
+            let mut st = d.state.lock().unwrap();
+            st.panes.get_mut(&id).unwrap().hooked = true;
+            st.entregar(id);
+            assert!(!st.panes[&id].hooked, "la entrega lo ve fuera: deja de ser agente hasta su próximo hook");
+        }
+        let _ = r.block_on(d.kill_pane(&id.to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// (a) y (d): paneles de la persona. En uno escribe `claude` a mano (una copia de sleep llamada claude, en primer plano) y en otro corre una
