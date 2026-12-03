@@ -1638,6 +1638,7 @@ fn aplicar_vista(app: &mut App, id: u32, mut snap: Snapshot) -> Task<Message> {
     app.snap_gen = Some(snap.gen);
     app.snap_offset = 0;
     app.snap = Some(snap);
+    traza_tecla_vista();
     copiar
 }
 
@@ -1926,14 +1927,12 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     app.confirm_descarte = false;
     clear_selection(app);
     app.attention.mark_read(id);
-    if app.loading {
-        // Hay una carga en vuelo (de otro panel): al llegar, se pide la pantalla de este.
-        app.refresh_wanted = true;
-        Task::none()
-    } else {
-        app.loading = true;
-        load_screen(id, 0, None)
-    }
+    // No espera a una lectura en vuelo (de otro panel): la pantalla de este panel se pide ya, sin el límite de tasa
+    // (que es para los avisos del mismo panel). La respuesta de la lectura vieja no se aplica: `Screen` ignora lo que no
+    // es del panel enfocado.
+    app.loading = true;
+    app.ultimo_pedido = Some(std::time::Instant::now());
+    load_screen(id, 0, None)
 }
 
 /// Área donde viven los paneles: a la derecha de la barra lateral, entre la barra de pestañas y la de estado.
@@ -4177,6 +4176,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.snap_gen = Some(snap.gen);
                         app.snap_offset = offset;
                         app.snap = Some(snap);
+                        traza_tecla_vista();
                     }
                     Err(e) => {
                         app.error = Some(e);
@@ -4288,6 +4288,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
             // El mapa del equipo: Esc o Cmd+Shift+M lo cierran; el resto de teclas no llega al terminal de detrás.
+            marca_tecla();
             if app.mapa {
                 return match &key {
                     Key::Named(Named::Escape) => update(app, Message::ToggleMapa),
@@ -5225,6 +5226,25 @@ static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 static TRAZA_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// Hitos que solo se imprimen una vez: bit 0 primera vista, 1 lista de paneles, 2 primer snapshot, 3 primer pintado con texto.
 static HITOS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+thread_local! {
+    /// Cuándo llegó la última tecla, para medir hasta la vista que aplica su orden (solo con GALGO_TRACE_STARTUP).
+    static TECLA_T: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Marca la llegada de una tecla (medida de latencia tecla → vista; sin coste si la traza está apagada).
+fn marca_tecla() {
+    if *TRAZA_ON.get_or_init(|| std::env::var_os("GALGO_TRACE_STARTUP").is_some()) {
+        TECLA_T.with(|c| c.set(Some(std::time::Instant::now())));
+    }
+}
+
+/// Si hay una tecla pendiente de ver, imprime cuánto tardó hasta la vista que la aplica.
+fn traza_tecla_vista() {
+    if let Some(t) = TECLA_T.with(|c| c.take()) {
+        eprintln!("LATENCIA tecla->vista {:>7.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+}
 
 fn traza(fase: &str) {
     if !*TRAZA_ON.get_or_init(|| std::env::var_os("GALGO_TRACE_STARTUP").is_some()) {
@@ -6618,11 +6638,12 @@ mod tests {
     /// Si se enfoca otro panel mientras hay una carga en vuelo, la pantalla del nuevo se pide al llegar la otra
     /// (antes se perdía y el panel se quedaba sin contenido hasta que cambiara su salida).
     #[test]
-    fn enfocar_con_una_carga_en_vuelo_repite_la_del_nuevo() {
+    fn enfocar_con_una_carga_en_vuelo_pide_ya_la_del_nuevo() {
         let mut app = App { panes: vec![pane_info(1, "a", Status::Idle), pane_info(2, "b", Status::Idle)], selected: Some(1), ..Default::default() };
         app.loading = true;
         let _ = select(&mut app, 2);
-        assert!(app.refresh_wanted, "la carga del panel nuevo queda pendiente");
+        // Enfocar no espera a la lectura del panel anterior: pide ya la pantalla del nuevo (la vieja se descarta al llegar).
+        assert!(app.loading && !app.refresh_wanted, "la carga del panel nuevo sale ya");
         assert_eq!(app.selected, Some(2));
     }
 
