@@ -419,6 +419,8 @@ struct App {
     /// Carpeta del proyecto nuevo mientras no ha elegido quién trabaja. Hasta que se elige, el proyecto no existe en
     /// `explicit` ni en los diseños: cancelar no deja nada a medias.
     proyecto_nuevo_carpeta: Option<String>,
+    /// Última sección de Ajustes que se eligió: ⌘, vuelve a ella.
+    ultima_seccion_ajustes: Option<settings::Section>,
     /// Foco que había antes de «Nuevo proyecto», para restaurarlo si se cancela.
     foco_antes_de_nuevo: Option<u32>,
     /// Último clic en el nombre de una píldora: para detectar el doble clic.
@@ -3499,7 +3501,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             iced::window::get_latest().and_then(iced::window::drag)
         }
         Message::OpenSettings => {
-            app.settings = Some(settings::Section::General);
+            // ⌘, abre en la última sección que se usó (Terminal la primera vez), no en «Avanzado».
+            app.settings = Some(app.ultima_seccion_ajustes.unwrap_or(settings::Section::Terminal));
             Task::none()
         }
         Message::CloseSettings => {
@@ -3508,6 +3511,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::SettingsSection(section) => {
             app.settings = Some(section);
+            app.ultima_seccion_ajustes = Some(section);
             if section == settings::Section::Integrations {
                 return Task::batch(settings::AGENTS.iter().map(|a| hooks_task(a, settings::status_args(a))));
             }
@@ -7733,7 +7737,12 @@ mod ajustes_tests {
         assert!(matches!(shortcut(&coma, keyboard::Modifiers::COMMAND), Some(Message::OpenSettings)));
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::OpenSettings);
-        assert_eq!(app.settings, Some(settings::Section::General));
+        assert_eq!(app.settings, Some(settings::Section::Terminal), "la primera vez, Terminal (no Avanzado)");
+        let _ = update(&mut app, Message::CloseSettings);
+        let _ = update(&mut app, Message::SettingsSection(settings::Section::Temas));
+        let _ = update(&mut app, Message::CloseSettings);
+        let _ = update(&mut app, Message::OpenSettings);
+        assert_eq!(app.settings, Some(settings::Section::Temas), "⌘, vuelve a la última sección usada");
         let _ = update(&mut app, Message::SettingsSection(settings::Section::Shortcuts));
         assert_eq!(app.settings, Some(settings::Section::Shortcuts));
         let _ = update(&mut app, Message::CloseSettings);
