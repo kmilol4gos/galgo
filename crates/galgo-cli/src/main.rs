@@ -712,6 +712,9 @@ fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
         Cmd::Ask { .. } | Cmd::Reply { .. } | Cmd::Message { .. } => {
             if let Some(id) = data["id"].as_u64() {
                 println!("pregunta #{id}: {}", data["estado"].as_str().unwrap_or("?"));
+                if let Some(nota) = data["nota"].as_str() {
+                    println!("{nota}");
+                }
             } else {
                 println!("enviado a {}", data["enviado_a"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
             }
