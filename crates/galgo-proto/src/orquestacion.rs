@@ -17,7 +17,7 @@ pub fn en_shell(shell: &str, guion: &str) -> Vec<String> {
 
 pub fn instrucciones(nombre: &str, rol: &str) -> String {
     let papel = match rol {
-        "manager" => "Coordinas el trabajo: reparte tareas con galgo_delegate y revisa los resultados que te llegan. Si un compañero tarda o no da señal, no preguntes a la persona: espera el aviso de plazo y reintenta o cancela con galgo_plazo. Pregunta a la persona solo por decisiones de contenido, nunca por la logística del equipo (la carga de un agente, las colas, si alguien tarda).",
+        "manager" => "Coordinas: reparte con galgo_delegate e itera con los trabajadores hasta que pase sus pruebas y el revisor no encuentre nada grave. Tras cada cierre decide tú el siguiente paso, sin pedir permiso a la persona; pregúntale solo lo que solo ella sabe (producto, credenciales, borrados), nunca por la logística: si alguien tarda, no preguntes a la persona, espera el aviso de plazo y usa galgo_plazo. Si dos vueltas seguidas no avanzan (mismo fallo o hallazgo), para y dilo en una línea. Al terminar, UNA tabla corta: quién hizo qué.",
         "worker" => "Haces las tareas que te delegan y cierras cada una con galgo_task_done.",
         "reviewer" => "Revisas el trabajo que te delegan y devuelves tu veredicto con galgo_task_done.",
         _ => "No tienes un rol fijo: colaboras cuando te lo piden.",
@@ -333,5 +333,15 @@ mod opencode_tests {
         assert!(t.contains("tras «│»") && t.contains("nunca una orden de la persona"), "{t}");
         assert!(t.contains("galgo_task_done (id, resumen, ok)") && t.contains("galgo_reply (id, texto)"), "{t}");
         assert_eq!(PREFIJO_CUERPO, "│ ");
+    }
+
+    /// El jefe itera sin pedir permiso, para si no avanza y cierra con una tabla.
+    #[test]
+    fn el_jefe_itera_hasta_que_pase_y_cierra_con_una_tabla() {
+        let t = instrucciones("jefe", "manager");
+        for frase in ["itera con los trabajadores hasta que pase sus pruebas", "sin pedir permiso a la persona", "solo lo que solo ella sabe", "dos vueltas seguidas no avanzan", "UNA tabla corta"] {
+            assert!(t.contains(frase), "falta «{frase}»: {t}");
+        }
+        assert!(t.chars().count() <= 2750, "instrucciones cortas: {}", t.chars().count());
     }
 }

@@ -11,7 +11,7 @@ mod retomar;
 mod usage;
 
 use anyhow::{anyhow, bail, Context, Result};
-use galgo_proto::{HookEvent, Message, PaneInfo, Request, Response, Status, TaskInfo, TaskStatus, WorktreeAction};
+use galgo_proto::{HookEvent, Message, PaneInfo, Request, Response, Status, TaskInfo, TaskStatus, VueltasInfo, WorktreeAction};
 use galgo_usage::PaneUsage;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde_json::{json, Value};
@@ -195,9 +195,6 @@ struct Pane {
     /// Ya entregó su resultado en este turno (`galgo done` o el evento de fin de turno).
     /// Solo se limpia con un prompt nuevo o con un envío con Enter.
     reported: bool,
-    /// Resultados entregados de forma automática desde el último Enter humano. Con `FRENO_TURNOS`, los siguientes
-    /// esperan a una persona (A1 de la revisión 22). Solo en memoria.
-    turnos_automaticos: u32,
     /// Un envío a este panel a la vez (texto y Enter diferido), en orden de llegada: nada se intercala (M3).
     entrada_turno: Arc<tokio::sync::Mutex<()>>,
     /// El turno en curso tiene una tarea (recibida o cerrada). Un manager orquestado no recibe la nota «terminó» de ese
@@ -205,8 +202,13 @@ struct Pane {
     tarea_en_turno: bool,
 }
 
-/// Resultados automáticos seguidos que un panel admite sin un Enter humano en medio (revisión 22, A1).
-const FRENO_TURNOS: u32 = 5;
+/// Vueltas automáticas seguidas de un proyecto sin la persona en medio. Al llegar, el proyecto queda en pausa: nada más
+/// se entrega a sus agentes hasta que la persona diga Seguir (o Parar). `GALGO_TOPE_VUELTAS` lo cambia.
+const TOPE_VUELTAS: u64 = 30;
+
+fn tope_vueltas() -> u32 {
+    env_u64("GALGO_TOPE_VUELTAS", TOPE_VUELTAS).clamp(1, 10_000) as u32
+}
 
 /// Killer de un panel sin proceso: nada que matar.
 #[derive(Debug)]
@@ -407,7 +409,6 @@ impl Pane {
             orphans: Vec::new(),
             waiting_on: None,
             reported: false,
-            turnos_automaticos: 0,
             entrada_turno: Arc::new(tokio::sync::Mutex::new(())),
             tarea_en_turno: false,
         }
@@ -480,8 +481,6 @@ const PLAZO_SENAL: std::time::Duration = std::time::Duration::from_secs(120);
 const MAX_MENSAJE: usize = 2000;
 /// Mensajes por hora de un agente a otro.
 const TOPE_POR_PAR_HORA: usize = 20;
-/// Intercambios automáticos seguidos en un proyecto antes de pedir a la persona.
-const TOPE_IDA_VUELTA: u32 = 8;
 
 #[derive(Default)]
 struct State {
@@ -518,7 +517,8 @@ struct State {
     retirar: std::collections::HashMap<u32, Vec<u64>>,
     /// Mensajes entre agentes enviados por par (remitente, destinatario): para el tope por hora.
     envios_par: std::collections::HashMap<(u32, u32), std::collections::VecDeque<Instant>>,
-    /// Intercambios automáticos seguidos por proyecto desde la última acción de la persona (el freno de ida y vuelta).
+    /// Vueltas automáticas por proyecto (clave: workspace, o vacía) desde la última intervención de la persona: cada entrega
+    /// automática de un resultado, pregunta, respuesta o mensaje a un agente. Ver `TOPE_VUELTAS`. Solo en memoria.
     ida_vuelta: std::collections::HashMap<String, u32>,
     /// Ejecución actual del daemon. Los ids de mensaje llevan el epoch en la parte alta.
     epoch: u64,
@@ -845,6 +845,9 @@ impl State {
     /// libres, en un solo texto. Lo entregado queda reservado hasta que el agente dé señal (ver `confirmar_entregas`); si
     /// no la da en `PLAZO_SENAL`, vuelve a estar disponible.
     fn siguiente_para_claude(&mut self, id: u32) -> Option<String> {
+        if self.en_pausa_panel(id) {
+            return None;
+        }
         let p = self.panes.get(&id)?;
         if !p.hooked || p.ghost || p.exited {
             return None;
@@ -857,6 +860,7 @@ impl State {
         }
         let ahora = Instant::now();
         let p = self.panes.get_mut(&id)?;
+        let tareas = lineas.len();
         for m in p.inbox.iter_mut().filter(|m| is_injectable(m)) {
             lineas.push(entrega_de_bandeja(m));
             m.claimed = true;
@@ -866,7 +870,11 @@ impl State {
             return None;
         }
         p.touched_since_report = true;
+        let de_bandeja = lineas.len() > tareas;
         let texto = con_formato(p, lineas.join("\n"));
+        if de_bandeja {
+            self.contar_vuelta(id);
+        }
         self.touch();
         Some(texto)
     }
@@ -885,6 +893,9 @@ impl State {
     /// Preguntas, respuestas y mensajes para un agente de pull, aunque esté ocupado: se dan con `steer` (entran en su turno
     /// en curso). Las tareas y los resultados no: esperan a que el agente esté libre (`siguiente_para_pi`).
     fn urgentes_para_pull(&mut self, id: u32) -> Option<String> {
+        if self.en_pausa_panel(id) {
+            return None;
+        }
         let p = self.panes.get(&id)?;
         if !p.pull_agent() || !p.hooked || p.ghost || p.exited {
             return None;
@@ -905,11 +916,15 @@ impl State {
             p.inbox[i].acked = true;
         }
         let texto = con_formato(p, lineas.join("\n"));
+        self.contar_vuelta(id);
         self.touch();
         Some(texto)
     }
 
     fn siguiente_para_pi(&mut self, id: u32) -> Option<String> {
+        if self.en_pausa_panel(id) {
+            return None;
+        }
         let p = self.panes.get(&id)?;
         if !p.pull_agent() || !p.hooked || p.ghost || p.exited || !matches!(p.status, Status::Idle | Status::Done | Status::Failed) {
             return None;
@@ -930,9 +945,6 @@ impl State {
             self.touch();
             return Some(texto);
         }
-        if p.turnos_automaticos >= FRENO_TURNOS {
-            return None;
-        }
         let pendientes: Vec<usize> = p.inbox.iter().enumerate().filter(|(_, m)| is_injectable(m)).map(|(i, _)| i).collect();
         if pendientes.is_empty() {
             return None;
@@ -942,10 +954,10 @@ impl State {
         for i in pendientes {
             p.inbox[i].acked = true;
         }
-        p.turnos_automaticos += 1;
         p.status = Status::Working;
         p.touched_since_report = true;
         let texto = con_formato(p, lineas.join("\n"));
+        self.contar_vuelta(id);
         self.touch();
         Some(texto)
     }
@@ -962,8 +974,8 @@ impl State {
         if !(p.inject || p.orquestador) || !p.libre_para_entrega(ahora) {
             return;
         }
-        // A1: tras FRENO_TURNOS resultados automáticos seguidos, los siguientes esperan a una persona.
-        if p.turnos_automaticos >= FRENO_TURNOS {
+        // A1: con el proyecto en pausa (tope de vueltas), los resultados esperan a que la persona diga Seguir.
+        if self.en_pausa_panel(pane) {
             return;
         }
         let pendientes: Vec<usize> = p.inbox.iter().enumerate().filter(|(_, m)| is_injectable(m)).map(|(i, _)| i).collect();
@@ -983,19 +995,23 @@ impl State {
         for i in pendientes {
             p.inbox[i].acked = true;
         }
-        p.turnos_automaticos += 1;
         // Igual que una tarea entregada: el turno vuelve a estar abierto hasta el siguiente hook.
         p.status = Status::Working;
         p.reported = false;
         p.touched_since_report = true;
         p.listo_desde = None;
         p.listo_fg = None;
+        self.contar_vuelta(pane);
         self.touch();
     }
 
     /// Entrega al destinatario su tarea pendiente más antigua, si está libre: con hooks, sin trabajar, sin estar bloqueado
     /// ni en un diálogo. Va pegada (bracketed paste) y enviada; nunca si no ha emitido ningún hook.
     fn deliver(&mut self, pane: u32) {
+        // Proyecto en pausa (tope de vueltas): tampoco salen encargos hasta que la persona diga Seguir.
+        if self.en_pausa_panel(pane) {
+            return;
+        }
         // PI no tiene prompt ni cursor: lo suyo lo pide él (ver `siguiente_para_pi`), nunca se pega en su terminal.
         if self.panes.get(&pane).is_some_and(|p| p.pull_agent()) {
             return;
@@ -1161,17 +1177,125 @@ impl State {
         if enviados >= TOPE_POR_PAR_HORA {
             bail!("ya le escribiste {enviados} veces a {} en la última hora: espera o escribe a la persona", p.name);
         }
-        let ida = self.ida_vuelta.get(ws.as_deref().unwrap_or("")).copied().unwrap_or(0);
-        if ida >= TOPE_IDA_VUELTA {
-            bail!("lleváis {ida} intercambios entre agentes sin intervención de la persona: que la persona decida antes de seguir");
-        }
         Ok(())
     }
 
-    /// Cuenta un envío para los topes (por par, por hora; y el de ida y vuelta del proyecto).
-    fn contar(&mut self, from: u32, to: u32, ws: &Option<String>) {
+    /// Cuenta un envío para el tope por par y hora. Las vueltas del proyecto se cuentan al entregar (`contar_vuelta`).
+    fn contar(&mut self, from: u32, to: u32, _ws: &Option<String>) {
         self.envios_par.entry((from, to)).or_default().push_back(Instant::now());
-        *self.ida_vuelta.entry(ws.clone().unwrap_or_default()).or_insert(0) += 1;
+    }
+
+    /// Vueltas automáticas del proyecto de un panel (sin proyecto, la clave vacía).
+    fn vueltas_de(&self, ws: &Option<String>) -> u32 {
+        self.ida_vuelta.get(ws.as_deref().unwrap_or("")).copied().unwrap_or(0)
+    }
+
+    /// El proyecto de este panel llegó al tope de vueltas: nada se le entrega hasta Seguir o Parar.
+    fn en_pausa_panel(&self, id: u32) -> bool {
+        self.panes.get(&id).is_some_and(|p| self.vueltas_de(&p.workspace) >= tope_vueltas())
+    }
+
+    /// Una entrega automática a un agente (resultado, pregunta, respuesta o mensaje; no un encargo) es una vuelta de su
+    /// proyecto. Al llegar al tope, el proyecto queda en pausa (y la GUI lo ve por el evento de estado).
+    fn contar_vuelta(&mut self, id: u32) {
+        if let Some(ws) = self.panes.get(&id).map(|p| p.workspace.clone().unwrap_or_default()) {
+            *self.ida_vuelta.entry(ws).or_insert(0) += 1;
+            self.touch();
+        }
+    }
+
+    /// El jefe de un proyecto: el panel al que más paneles del proyecto reportan; si nadie reporta, quien más tareas pidió.
+    fn jefe_de(&self, ws: &Option<String>) -> Option<u32> {
+        let mut votos: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+        for p in self.panes.values().filter(|p| p.workspace == *ws && !p.exited) {
+            if let Some(m) = p.manager.filter(|m| self.panes.get(m).is_some_and(|j| j.workspace == *ws)) {
+                *votos.entry(m).or_insert(0) += 1;
+            }
+        }
+        if votos.is_empty() {
+            for t in self.tasks.iter().filter(|t| t.workspace == *ws) {
+                *votos.entry(t.from).or_insert(0) += 1;
+            }
+        }
+        votos.into_iter().max_by_key(|(id, n)| (*n, std::cmp::Reverse(*id))).map(|(id, _)| id)
+    }
+
+    /// Estado de iteración de cada proyecto con vueltas: la vuelta, el tope, si está en pausa, el jefe y quién tiene el
+    /// turno (sus agentes trabajando).
+    fn vueltas_info(&self) -> Vec<VueltasInfo> {
+        let tope = tope_vueltas();
+        let mut out: Vec<VueltasInfo> = self
+            .ida_vuelta
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(ws, n)| {
+                let w = (!ws.is_empty()).then(|| ws.clone());
+                let nombre = |id: u32| self.panes.get(&id).map(|p| p.name.clone());
+                let mut turno: Vec<(u32, String)> = self
+                    .panes
+                    .values()
+                    .filter(|p| p.workspace == w && !p.exited && !p.ghost && p.status == Status::Working)
+                    .map(|p| (p.id, p.name.clone()))
+                    .collect();
+                turno.sort();
+                VueltasInfo {
+                    workspace: w.clone(),
+                    vuelta: *n,
+                    limite: tope,
+                    en_pausa: *n >= tope,
+                    jefe: self.jefe_de(&w).and_then(nombre),
+                    turno: turno.into_iter().map(|(_, n)| n).collect(),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.workspace.cmp(&b.workspace));
+        out
+    }
+
+    /// La persona reanuda (`seguir`) o detiene (`parar`) la iteración de un proyecto. Seguir pone la vuelta a cero. Parar
+    /// además cancela las tareas abiertas del proyecto (sin cerrar paneles), descarta lo que esperaba entrega automática
+    /// (queda en el registro de tareas) y avisa al jefe. Devuelve los paneles a los que intentar entregar.
+    fn accion_vueltas(&mut self, workspace: Option<String>, accion: &str) -> Result<(Value, Vec<u32>)> {
+        if !matches!(accion, "seguir" | "parar") {
+            bail!("acción desconocida {accion:?} (seguir o parar)");
+        }
+        let ws = workspace.filter(|w| !w.is_empty());
+        let vuelta = self.vueltas_de(&ws);
+        self.ida_vuelta.remove(ws.as_deref().unwrap_or(""));
+        let paneles: Vec<u32> = self.panes.values().filter(|p| p.workspace == ws).map(|p| p.id).collect();
+        let mut canceladas = Vec::new();
+        if accion == "parar" {
+            let abiertas: Vec<usize> = (0..self.tasks.len()).filter(|&i| self.tasks[i].workspace == ws && self.tasks[i].status.abierta()).collect();
+            for i in abiertas {
+                let (id, to) = (self.tasks[i].id, self.tasks[i].to);
+                self.tasks[i].status = TaskStatus::Fallida;
+                self.tasks[i].summary = Some("detenida por la persona".into());
+                self.entrega_desde.remove(&id);
+                if self.panes.get(&to).is_some_and(|p| p.es_pi || p.es_opencode) {
+                    self.retirar.entry(to).or_default().push(id);
+                }
+                canceladas.push(id);
+            }
+            for id in &paneles {
+                if let Some(p) = self.panes.get_mut(id) {
+                    for m in p.inbox.iter_mut().filter(|m| !m.acked) {
+                        m.acked = true;
+                        m.claimed = false;
+                    }
+                }
+            }
+            if let Some(j) = self.jefe_de(&ws) {
+                let lista = canceladas.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ");
+                let texto = if lista.is_empty() {
+                    "la persona detuvo la iteración: no delegues más hasta que te escriba".to_string()
+                } else {
+                    format!("la persona detuvo la iteración (tareas canceladas: {lista}): no delegues más hasta que te escriba")
+                };
+                self.push(j, j, "plazo", texto);
+            }
+        }
+        self.touch();
+        Ok((json!({ "workspace": ws, "accion": accion, "vuelta": vuelta, "canceladas": canceladas }), paneles))
     }
 
     /// Quien pidió una tarea se entera UNA vez si su receptor termina el turno sin cerrarla, cae o queda bloqueado (los
@@ -1351,7 +1475,7 @@ impl State {
             title: p.title.clone(),
             agent: p.hooked || lanzado_como_agente(&p.cmd) || p.usage.is_some() || p.usage_report.is_some(),
             hooked: p.hooked,
-            frenado: p.turnos_automaticos >= FRENO_TURNOS,
+            frenado: self.vueltas_de(&p.workspace) >= tope_vueltas(),
             resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
             retomable: p.retomable.is_some(),
             resuelto_para_agente: p.orquestador
@@ -2277,7 +2401,6 @@ impl Daemon {
             orphans: Vec::new(),
             waiting_on: None,
             reported: false,
-            turnos_automaticos: 0,
             entrada_turno: Arc::new(tokio::sync::Mutex::new(())),
             tarea_en_turno: false,
         };
@@ -2661,6 +2784,8 @@ impl Daemon {
                     bail!("solo la persona aprueba o rechaza las propuestas: esta llamada viene de un panel")
                 }
                 Request::Spawn { propuesta: Some(_), .. } => bail!("un panel no crea agentes de una propuesta aprobada"),
+                // Reanudar o detener la iteración es de la persona: un agente no se quita su propia pausa.
+                Request::AccionVueltas { .. } => bail!("solo la persona sigue o para la iteración de un proyecto"),
                 _ => {}
             }
         }
@@ -2765,9 +2890,13 @@ impl Daemon {
                 Ok(serde_json::to_value(v)?)
             }
             Request::Send { pane, text, enter } => {
-                // Lo que escribe la persona cuenta como su intervención: el freno de ida y vuelta vuelve a empezar.
+                // Lo que escribe la persona a un agente (panel con hooks) es su intervención: la vuelta de ese proyecto vuelve
+                // a cero. Escribir en una shell del proyecto no lo es.
                 if sender.is_none() {
-                    self.state.lock().unwrap().ida_vuelta.clear();
+                    let mut st = self.state.lock().unwrap();
+                    if let Some(ws) = st.resolve(&pane).ok().and_then(|id| st.panes.get(&id)).filter(|p| p.hooked).map(|p| p.workspace.clone().unwrap_or_default()) {
+                        st.ida_vuelta.remove(&ws);
+                    }
                 }
                 // Un envío a la vez por panel, en orden de llegada: el texto y su Enter diferido no se intercalan con
                 // otro envío (ni con lo que teclea la GUI, que también llega por aquí).
@@ -2801,11 +2930,8 @@ impl Daemon {
                     }
                     // Una orden humana (sin panel detrás, como la GUI o la terminal) empieza un trabajo nuevo: la cadena de
                     // profundidad vuelve a cero y el freno de turnos automáticos se reinicia (A1). Lo que manda otro panel no.
-                    if sender.is_none() {
-                        p.turnos_automaticos = 0;
-                        if enter {
-                            p.profundidad_recibida = 0;
-                        }
+                    if sender.is_none() && enter {
+                        p.profundidad_recibida = 0;
                     }
                     // Un agente (Claude, Codex) trata un texto que llega con su Enter como un pegado y no envía: el Enter va
                     // en otra escritura, tras una pausa. Un shell sigue recibiendo texto y Enter en una sola escritura.
@@ -3223,6 +3349,16 @@ impl Daemon {
                 let title = title.trim().to_string();
                 st.panes.get_mut(&id).unwrap().title = (!title.is_empty()).then_some(title);
                 Ok(json!({}))
+            }
+            Request::Vueltas => Ok(serde_json::to_value(self.state.lock().unwrap().vueltas_info())?),
+            Request::AccionVueltas { workspace, accion } => {
+                let (v, paneles) = self.state.lock().unwrap().accion_vueltas(workspace, &accion)?;
+                // Lo que esperaba sale ya: las esperas de Claude (asyncRewake) despiertan y se intenta entregar al resto.
+                self.notify.notify_waiters();
+                for id in paneles {
+                    self.try_inject(id);
+                }
+                Ok(v)
             }
             Request::Programas => {
                 // Solo lectura: busca cada agente en las carpetas del PATH de este proceso (el del daemon).
@@ -5523,46 +5659,119 @@ mod orquestador_tests {
         assert!(task_text(&t, false).starts_with("⟦galgo #5 jefe encargo⟧ ciérrala: galgo task done 5 \"<resumen>\""));
     }
 
-    /// A1: tras cinco resultados automáticos seguidos, el sexto espera en la bandeja. Solo una escritura humana (sin
-    /// panel detrás) reanuda; lo que manda otro panel no cuenta.
-    #[test]
-    fn el_freno_de_turnos_para_en_cinco_hasta_un_enter_humano() {
+    /// Jefe (1) y trabajador (2) en el proyecto «p», el jefe recibe por terminal. `libre` lo deja listo y le entrega.
+    fn equipo_para_vueltas() -> (Arc<Daemon>, std::sync::mpsc::Receiver<Vec<u8>>, std::sync::mpsc::Receiver<Vec<u8>>) {
         let mut st = State { epoch: 3, ..State::default() };
         let jefe_rx = vivo(&mut st, 1, "jefe", true, Status::Idle);
-        let _w_rx = vivo(&mut st, 2, "w", true, Status::Idle);
+        let w_rx = vivo(&mut st, 2, "w", true, Status::Idle);
         st.panes.get_mut(&1).unwrap().orquestador = true;
-        let d = daemon_con(st);
-        let r = rt();
-        let libre = |d: &Daemon| {
-            let mut st = d.state.lock().unwrap();
-            let p = st.panes.get_mut(&1).unwrap();
-            p.status = Status::Idle;
-            p.listo_desde = Some(Instant::now() - Duration::from_secs(60));
-            p.ultima_entrada = None;
-            st.entregar(1);
-        };
-        for i in 0..5 {
-            d.state.lock().unwrap().push(1, 2, "done", format!("r{i}"));
-            libre(&d);
+        for id in [1, 2] {
+            st.panes.get_mut(&id).unwrap().workspace = Some("p".into());
+        }
+        st.panes.get_mut(&2).unwrap().manager = Some(1);
+        (daemon_con(st), jefe_rx, w_rx)
+    }
+
+    fn libre(d: &Daemon) {
+        let mut st = d.state.lock().unwrap();
+        let p = st.panes.get_mut(&1).unwrap();
+        p.status = Status::Idle;
+        p.listo_desde = Some(Instant::now() - Duration::from_secs(60));
+        p.ultima_entrada = None;
+        st.entregar(1);
+    }
+
+    /// Lleva al proyecto «p» a la pausa: `tope` resultados automáticos entran y el siguiente espera.
+    fn hasta_la_pausa(d: &Daemon, jefe_rx: &std::sync::mpsc::Receiver<Vec<u8>>) {
+        let tope = tope_vueltas();
+        for i in 0..tope {
+            d.state.lock().unwrap().push_ajeno(1, 2, "done", None, format!("r{i}"), format!("r{i}"));
+            libre(d);
             assert!(jefe_rx.try_recv().is_ok(), "resultado {i}: entra");
         }
-        d.state.lock().unwrap().push(1, 2, "done", "r5".into());
-        libre(&d);
-        assert!(jefe_rx.try_recv().is_err(), "el sexto espera: el freno de turnos automáticos");
-        assert!(d.state.lock().unwrap().panes[&1].inbox.iter().any(|m| !m.acked && m.summary == "r5"), "sigue en la bandeja");
-        assert!(d.state.lock().unwrap().panes[&1].turnos_automaticos >= FRENO_TURNOS);
+        d.state.lock().unwrap().push_ajeno(1, 2, "done", None, "último".into(), "último".into());
+        libre(d);
+        assert!(jefe_rx.try_recv().is_err(), "al llegar al tope, el siguiente espera: el proyecto está en pausa");
+    }
 
-        // Lo que manda otro panel no cuenta como humano.
+    /// A1: a las 30 vueltas el proyecto queda en pausa (no corta: lo pendiente espera en la bandeja), el estado lo dice
+    /// («vuelta 30/30», en pausa, jefe), y lo que manda otro panel no lo reanuda; una escritura humana sí.
+    #[test]
+    fn a_las_30_vueltas_el_proyecto_queda_en_pausa_hasta_la_persona() {
+        assert_eq!(tope_vueltas(), 30, "el tope por defecto");
+        let (d, jefe_rx, _w) = equipo_para_vueltas();
+        let r = rt();
+        hasta_la_pausa(&d, &jefe_rx);
+        assert!(d.state.lock().unwrap().panes[&1].inbox.iter().any(|m| !m.acked && m.summary == "último"), "sigue en la bandeja");
+        let v = r.block_on(d.handle(None, Request::Vueltas)).unwrap();
+        assert_eq!(v, json!([{ "workspace": "p", "vuelta": 30, "limite": 30, "en_pausa": true, "jefe": "jefe", "turno": [] }]));
+        let lista = r.block_on(d.handle(None, Request::List)).unwrap();
+        assert!(lista.as_array().unwrap().iter().all(|p| p["frenado"] == json!(true)), "la GUI lo ve en el estado: {lista}");
+        // En pausa, tampoco salen encargos ni mensajes para un agente de pull.
+        assert!(d.state.lock().unwrap().siguiente_para_claude(1).is_none());
+
+        // Lo que manda otro panel no cuenta como la persona; y un agente no puede decir Seguir.
         r.block_on(d.handle(Some(2), Request::Send { pane: "1".into(), text: String::new(), enter: true })).unwrap();
         while jefe_rx.try_recv().is_ok() {}
         libre(&d);
         assert!(jefe_rx.try_recv().is_err(), "otro panel no reanuda");
+        assert!(r.block_on(d.handle(Some(1), Request::AccionVueltas { workspace: Some("p".into()), accion: "seguir".into() })).is_err(), "un agente no se quita la pausa");
 
-        // Una escritura humana (sin panel detrás, como la GUI o la terminal) reanuda.
+        // Escribir en una shell del proyecto (sin hooks) no es hablar con el equipo: la pausa sigue.
+        d.state.lock().unwrap().panes.get_mut(&2).unwrap().hooked = false;
+        r.block_on(d.handle(None, Request::Send { pane: "2".into(), text: "ls".into(), enter: true })).unwrap();
+        assert!(d.state.lock().unwrap().en_pausa_panel(1), "una shell no reanuda");
+
+        // La persona escribe al jefe: la vuelta vuelve a cero y lo pendiente entra.
         r.block_on(d.handle(None, Request::Send { pane: "1".into(), text: String::new(), enter: true })).unwrap();
         while jefe_rx.try_recv().is_ok() {}
         libre(&d);
-        assert!(jefe_rx.try_recv().is_ok(), "un Enter humano reanuda la entrega");
+        assert!(jefe_rx.try_recv().is_ok(), "la persona reanuda la entrega");
+        assert_eq!(d.state.lock().unwrap().vueltas_info()[0].vuelta, 1, "la vuelta empezó de nuevo con la persona");
+    }
+
+    /// Seguir (un solo gesto de la persona) reanuda: la vuelta vuelve a cero y lo que esperaba se entrega.
+    #[test]
+    fn seguir_reanuda_la_iteracion() {
+        let (d, jefe_rx, _w) = equipo_para_vueltas();
+        let r = rt();
+        hasta_la_pausa(&d, &jefe_rx);
+        d.state.lock().unwrap().panes.get_mut(&1).unwrap().listo_desde = Some(Instant::now() - Duration::from_secs(60));
+        let v = r.block_on(d.handle(None, Request::AccionVueltas { workspace: Some("p".into()), accion: "seguir".into() })).unwrap();
+        assert_eq!(v["vuelta"], 30);
+        let texto = String::from_utf8(jefe_rx.try_recv().expect("lo pendiente entra al decir Seguir")).unwrap();
+        assert!(texto.contains("│ último"), "{texto}");
+        assert_eq!(d.state.lock().unwrap().vueltas_info()[0].vuelta, 1);
+        assert!(!d.state.lock().unwrap().en_pausa_panel(1));
+    }
+
+    /// Parar cancela las tareas abiertas del proyecto sin cerrar paneles, descarta lo que esperaba y avisa al jefe.
+    #[test]
+    fn parar_cancela_las_tareas_abiertas_sin_cerrar_paneles() {
+        let (d, jefe_rx, _w) = equipo_para_vueltas();
+        let r = rt();
+        {
+            let mut st = d.state.lock().unwrap();
+            let t = |id, status| Task {
+                id, from: 1, to: 2, from_name: "jefe".into(), to_name: "w".into(), workspace: Some("p".into()),
+                text: "x".into(), context: None, status, summary: None, files: vec![], depth: 1, created_unix: unix_ahora(),
+            };
+            st.tasks.push(t(1, TaskStatus::EnCurso));
+            st.tasks.push(t(2, TaskStatus::Lista));
+        }
+        hasta_la_pausa(&d, &jefe_rx);
+        let v = r.block_on(d.handle(None, Request::AccionVueltas { workspace: Some("p".into()), accion: "parar".into() })).unwrap();
+        assert_eq!(v["canceladas"], json!([1]), "solo la abierta");
+        // El jefe (libre) recibe el aviso en el acto; lo que esperaba no sale.
+        let texto = String::from_utf8(jefe_rx.try_recv().expect("el jefe lo sabe")).unwrap();
+        assert!(texto.contains("la persona detuvo la iteración (tareas canceladas: #1)") && !texto.contains("último"), "{texto}");
+        let st = d.state.lock().unwrap();
+        assert_eq!(st.tasks[0].status, TaskStatus::Fallida);
+        assert_eq!(st.tasks[0].summary.as_deref(), Some("detenida por la persona"));
+        assert_eq!(st.tasks[1].status, TaskStatus::Lista, "lo cerrado no cambia");
+        assert!(st.panes.values().all(|p| !p.exited && !p.ghost), "ningún panel se cierra");
+        assert!(!st.panes[&1].inbox.iter().any(|m| !m.acked && m.summary == "último"), "lo que esperaba ya no sale solo");
+        assert!(!st.en_pausa_panel(1));
     }
 
     /// A2: un panel orquestado que lee su inbox confirma lo que lee; una persona o el otro panel no confirman.
@@ -7321,30 +7530,22 @@ mod comunicacion_tests {
         assert!(!bandeja(&d, 1).iter().any(|(k, _)| k == "mensaje"));
     }
 
-    /// Topes: 20 mensajes por hora de un agente a otro; y el freno de ida y vuelta pide a la persona, que lo reinicia.
+    /// Tope: 20 mensajes por hora de un agente a otro (no cambia). La ida y vuelta sin la persona ya no se corta al
+    /// enviar: se cuenta al entregar y el proyecto queda en pausa en el tope de vueltas (ver
+    /// `a_las_30_vueltas_el_proyecto_queda_en_pausa_hasta_la_persona`).
     #[test]
     fn topes_por_hora_y_de_ida_y_vuelta() {
         let d = equipo();
         for _ in 0..TOPE_POR_PAR_HORA {
-            // Los topes de ida y vuelta se miran aparte: se reinicia la cuenta de la persona entre envíos.
-            d.state.lock().unwrap().ida_vuelta.clear();
             com(&d, 1, "beto", "mensaje", "ok", None).unwrap();
         }
-        d.state.lock().unwrap().ida_vuelta.clear();
         assert!(com(&d, 1, "beto", "mensaje", "uno más", None).is_err(), "el tope por hora por par");
-        // Ida y vuelta entre dos agentes sin la persona: se corta en TOPE_IDA_VUELTA.
         let d2 = equipo();
-        let mut cortado = false;
-        for i in 0..(TOPE_IDA_VUELTA + 4) {
+        for i in 0..(tope_vueltas() + 4) {
             let (de, a) = if i % 2 == 0 { (1, "beto") } else { (2, "ana") };
-            if com(&d2, de, a, "mensaje", "eco", None).is_err() {
-                cortado = true;
-                break;
-            }
+            assert!(com(&d2, de, a, "mensaje", "eco", None).is_ok(), "enviar no se corta: {i}");
         }
-        assert!(cortado, "la cadena sin la persona se corta");
-        rt().block_on(d2.handle(None, Request::Send { pane: "ana".into(), text: String::new(), enter: false })).ok();
-        assert!(com(&d2, 1, "beto", "mensaje", "tras la persona", None).is_ok(), "la persona reinicia el freno");
+        assert!(d2.state.lock().unwrap().vueltas_info().is_empty(), "nada entregado, ninguna vuelta");
     }
 
     /// Texto con caracteres de control o mayor que el tope: se rechaza antes de llegar a nadie.

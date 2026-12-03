@@ -496,6 +496,15 @@ pub enum Request {
     Shutdown,
     /// Qué agentes están instalados según el PATH del daemon (claude, opencode, pi). Solo lectura.
     Programas,
+    /// Iteración de cada proyecto con vueltas automáticas: vuelta, tope, pausa, jefe y quién tiene el turno (`VueltasInfo`).
+    Vueltas,
+    /// La persona reanuda (`seguir`) o detiene (`parar`) la iteración de un proyecto en pausa (o en curso). Solo la persona:
+    /// un agente no puede reanudarse a sí mismo. Parar cancela las tareas abiertas del proyecto sin cerrar paneles.
+    AccionVueltas {
+        #[serde(default)]
+        workspace: Option<String>,
+        accion: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -634,6 +643,20 @@ pub struct LimitReport {
     pub name: String,
     pub used_pct: f32,
     pub resets_at: Option<u64>,
+}
+
+/// Iteración automática de un proyecto: cada entrega automática a un agente (resultado, pregunta, respuesta o mensaje)
+/// es una vuelta; al llegar a `limite` el proyecto queda en pausa hasta que la persona diga Seguir o Parar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VueltasInfo {
+    pub workspace: Option<String>,
+    pub vuelta: u32,
+    pub limite: u32,
+    pub en_pausa: bool,
+    /// El panel al que reportan los demás del proyecto.
+    pub jefe: Option<String>,
+    /// Agentes del proyecto trabajando ahora.
+    pub turno: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

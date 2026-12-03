@@ -119,6 +119,15 @@ enum Cmd {
     Stop,
     /// Qué agentes están instalados según el PATH del daemon.
     Programas,
+    /// Iteración automática de los proyectos (vuelta N/tope, en pausa, jefe, turno). Con `seguir` o `parar`, la persona
+    /// reanuda o detiene la iteración de un proyecto (parar cancela sus tareas abiertas; no cierra paneles).
+    Vueltas {
+        /// `seguir` o `parar`. Sin acción, lista.
+        accion: Option<String>,
+        /// Proyecto (workspace). Sin él, el proyecto sin nombre.
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// Lo invoca el agente en cada evento (lee el JSON del evento por stdin). No imprime nada.
     Hook { agent: claude::Agent },
     /// (Interno, lo usan las funciones claude/pi/opencode del panel.) Imprime, una por línea, la línea de arranque de un
@@ -446,6 +455,8 @@ fn run() -> Result<()> {
         Cmd::Kill { pane, remove, descartar } => Request::Kill { pane: pane.clone(), remove: *remove, descartar: *descartar },
         Cmd::Stop => Request::Shutdown,
         Cmd::Programas => Request::Programas,
+        Cmd::Vueltas { accion: None, .. } => Request::Vueltas,
+        Cmd::Vueltas { accion: Some(a), workspace } => Request::AccionVueltas { workspace: workspace.clone(), accion: a.clone() },
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
         Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone() },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },
@@ -545,7 +556,7 @@ fn run() -> Result<()> {
                 coincide && p["frenado"].as_bool() == Some(true)
             });
             if frenado {
-                eprintln!("galgo: {pane} tiene el freno de turnos activo: sus resultados esperan a una persona. Escribe en el panel para reanudar.");
+                eprintln!("galgo: el proyecto de {pane} está en pausa (tope de vueltas automáticas): lo suyo espera a la persona. `galgo vueltas seguir` (o escribir en el panel) lo reanuda; `galgo vueltas parar` lo detiene.");
             }
         }
     }
@@ -633,6 +644,21 @@ fn print_pane(p: &PaneInfo) {
 
 fn print_human(cmd: &Cmd, data: Value) -> Result<()> {
     match cmd {
+        Cmd::Vueltas { accion: None, .. } => {
+            for v in data.as_array().into_iter().flatten() {
+                let ws = v["workspace"].as_str().unwrap_or("(sin proyecto)");
+                let jefe = v["jefe"].as_str().unwrap_or("—");
+                let turno: Vec<&str> = v["turno"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
+                let estado = if v["en_pausa"].as_bool() == Some(true) { " · EN PAUSA (galgo vueltas seguir|parar)" } else { "" };
+                let turno = if turno.is_empty() { String::new() } else { format!(" · turno de {}", turno.join(", ")) };
+                println!("{ws}: {jefe} · vuelta {}/{}{turno}{estado}", v["vuelta"], v["limite"]);
+            }
+        }
+        Cmd::Vueltas { accion: Some(_), .. } => {
+            let ws = data["workspace"].as_str().unwrap_or("(sin proyecto)");
+            let canceladas = data["canceladas"].as_array().map(|a| a.len()).unwrap_or(0);
+            println!("{ws}: {} (vuelta {}; tareas canceladas: {canceladas})", data["accion"].as_str().unwrap_or(""), data["vuelta"]);
+        }
         Cmd::Programas => {
             for nombre in ["claude", "opencode", "pi"] {
                 let si = data[nombre].as_bool() == Some(true);
