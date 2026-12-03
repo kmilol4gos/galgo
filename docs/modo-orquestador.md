@@ -152,9 +152,19 @@ Se conservan: `HOME`, `PATH`, `LANG`, `TERM` (galgo lo fija), `SHELL`, `ZDOTDIR`
 (`CLAUDE_CODE_OAUTH_TOKEN`…) y lo que el usuario puso (`GALGO_ENVOLTURA`, `GALGO_CONECTAR`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`…).
 Código: `is_session_marker` en `crates/galgo-daemon/src/main.rs`.
 
-La GUI se reconoce como la persona si es un `galgo-gui` (nombre exacto) en la carpeta del daemon, en `~/.galgo/bin`, o en
-`~/Applications/galgo.app/Contents/MacOS` o `/Applications/galgo.app/Contents/MacOS` (rutas resueltas, enlaces seguidos).
-Si el daemon la toma por otro programa, la ventana lo dice.
+La GUI se reconoce como la persona si es un `galgo-gui` (nombre exacto) en la carpeta del daemon, en `~/.galgo/bin` o en
+`/Applications/galgo.app/Contents/MacOS` (rutas resueltas, enlaces seguidos). Si el daemon la toma por otro programa, la
+ventana lo dice.
+
+Para que daemon y GUI salgan de la misma carpeta, un `galgo` o `galgo-mcp` arranca el `galgod` hermano de su ejecutable
+**resuelto**. Con la app instalada, `scripts/install.sh --enlazar-app /Applications/galgo.app` deja en `~/.galgo/bin`
+enlaces al bundle: el `galgo` de la terminal arranca entonces el daemon del bundle, junto a la GUI de la app.
+
+**`es_la_gui` reconoce a la GUI; no es una frontera de seguridad.** Esas carpetas son del usuario (también
+`/Applications/galgo.app`, que se instala sin sudo), y un agente con permiso para ejecutar comandos corre como él: puede
+dejar ahí un ejecutable propio llamado `galgo-gui` y el daemon lo tomaría por la persona. Lo que la persona puede hacer
+desde la GUI (retomar, lanzar paneles) un agente así ya puede hacerlo por otros medios. Una frontera real pediría firmar la
+app con Developer ID y que el daemon compruebe el equipo firmante, o un bundle que el usuario no pueda modificar.
 
 ## Crear agentes (sin aprobación)
 
