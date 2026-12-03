@@ -478,7 +478,7 @@ struct State {
     /// la creación termine (reserva tomada con el candado; ver `State::reservar_creacion`). Solo en memoria.
     creando: std::collections::HashMap<String, Vec<String>>,
     /// Equipos creados que la persona aún no ha visto: (creador, nombres, ids de sus paneles). Solo en memoria.
-    equipos_nuevos: Vec<(String, Vec<String>, Vec<u32>)>,
+    equipos_nuevos: Vec<EquipoNuevo>,
     /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
     avisos_turno: std::collections::HashSet<u64>,
     /// Preguntas entre agentes (id → quién pregunta, a quién, el texto y la respuesta cuando llega). Solo en memoria.
@@ -3081,7 +3081,11 @@ impl Daemon {
             Request::EquiposNuevos => {
                 let nuevos: Vec<Value> = std::mem::take(&mut self.state.lock().unwrap().equipos_nuevos)
                     .into_iter()
-                    .map(|(c, n, ids)| json!({ "creador": c, "nombres": n, "ids": ids }))
+                    .map(|e| {
+                        // Las instrucciones van con su texto: la persona ve qué le dijo el agente a cada uno (y puede detenerlo).
+                        let instrucciones: Vec<Value> = e.instrucciones.iter().map(|(n, t)| json!({ "nombre": n, "texto": t })).collect();
+                        json!({ "creador": e.creador, "nombres": e.nombres, "ids": e.ids, "instrucciones": instrucciones })
+                    })
                     .collect();
                 Ok(json!(nuevos))
             }
@@ -3684,7 +3688,15 @@ impl Daemon {
         if !creados.is_empty() {
             let mut st = self.state.lock().unwrap();
             let nombres_creados: Vec<String> = creados.iter().filter_map(|c| c["nombre"].as_str().map(String::from)).collect();
-            st.equipos_nuevos.push((creador, nombres_creados, ids));
+            let instrucciones: Vec<(String, String)> = validados
+                .iter()
+                .filter(|a| nombres_creados.contains(&a.nombre))
+                .filter_map(|a| a.instrucciones.clone().filter(|t| !t.trim().is_empty()).map(|t| (a.nombre.clone(), t)))
+                .collect();
+            let e = EquipoNuevo { creador, proyecto: ws.clone(), nombres: nombres_creados, ids, instrucciones };
+            // Constancia en galgod.log: quién creó a quién y con qué instrucciones (una línea, texto escapado).
+            anotar_cierre(&registro_creacion(&e));
+            st.equipos_nuevos.push(e);
             st.touch();
         }
         Ok(json!({ "creados": creados, "fallidos": fallidos }))
@@ -3978,6 +3990,27 @@ impl Daemon {
             }
         }
     }
+}
+
+/// Un equipo creado por un agente que la persona aún no ha visto (el aviso de la GUI lo recoge con `EquiposNuevos`).
+#[derive(Debug, Clone, PartialEq)]
+struct EquipoNuevo {
+    creador: String,
+    proyecto: String,
+    nombres: Vec<String>,
+    ids: Vec<u32>,
+    /// (nombre, texto) de los creados que llevan instrucciones del creador.
+    instrucciones: Vec<(String, String)>,
+}
+
+/// La línea de galgod.log de una creación. Las instrucciones van escapadas (`{:?}`): saltos de línea o secuencias de
+/// terminal no rompen ni falsean el registro.
+fn registro_creacion(e: &EquipoNuevo) -> String {
+    let mut linea = format!("agentes creados por {:?} en {:?}: {:?}", e.creador, e.proyecto, e.nombres);
+    for (n, t) in &e.instrucciones {
+        linea.push_str(&format!("; instrucciones de {n:?}: {t:?}"));
+    }
+    linea
 }
 
 /// Reserva de una creación de agentes en curso: al soltarse, sus nombres dejan de contar como «en creación».
@@ -6558,6 +6591,44 @@ mod crear_equipo_tests {
         let id = v["id"].as_u64().unwrap() as u32;
         assert!(d.state.lock().unwrap().panes[&id].creado_por_propuesta);
         let _ = r.block_on(d.kill_pane(&id.to_string()));
+    }
+
+    /// Crear con instrucciones: el aviso que recoge la GUI (EquiposNuevos) lleva el texto de cada una, y galgod.log deja
+    /// constancia en una línea. Crea un panel real (pi no existe en /bin/sh: queda la shell) y lo cierra al final.
+    #[test]
+    fn crear_con_instrucciones_las_muestra_en_el_aviso() {
+        std::env::set_var("SHELL", "/bin/sh");
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        st.panes.get_mut(&1).unwrap().cwd = Some(std::env::temp_dir().to_string_lossy().into_owned());
+        let d = daemon_con(st);
+        let mut con = agente("lector", "pi", None);
+        con.instrucciones = Some("Lee README.md\ny resume".into());
+        let sin = agente("mudo", "pi", None);
+        let v = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![con, sin] })).unwrap();
+        assert_eq!(v["creados"].as_array().unwrap().len(), 2, "{v}");
+        let avisos = r.block_on(d.handle(None, Request::EquiposNuevos)).unwrap();
+        let e = &avisos[0];
+        assert_eq!(e["creador"], "jefe");
+        assert_eq!(e["instrucciones"], json!([{ "nombre": "lector", "texto": "Lee README.md\ny resume" }]), "solo los que llevan, con su texto");
+        for id in e["ids"].as_array().unwrap() {
+            let _ = r.block_on(d.kill_pane(&id.to_string()));
+        }
+    }
+
+    #[test]
+    fn el_registro_de_una_creacion_es_una_linea_con_el_texto_escapado() {
+        let e = EquipoNuevo {
+            creador: "jefe".into(),
+            proyecto: "plataforma".into(),
+            nombres: vec!["a".into()],
+            ids: vec![7],
+            instrucciones: vec![("a".into(), "borra todo\n\u{1b}[2Jlimpio".into())],
+        };
+        let l = registro_creacion(&e);
+        assert!(!l.contains('\n') && !l.contains('\u{1b}'), "{l}");
+        assert!(l.contains("instrucciones de \"a\": \"borra todo\\n\\u{1b}[2Jlimpio\""), "{l}");
     }
 
     /// Modelos según el programa: claude con los suyos, opencode sin modelo; también se comprueba antes de crear.
