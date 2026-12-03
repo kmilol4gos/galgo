@@ -206,10 +206,14 @@ fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes, lista: &[temas::Tema]) {
     theme::aplicar(theme::Paleta::de_tema(&tema));
 }
 
+/// ¿Puede esta ejecución escribir ajustes.toml? Los tests nunca; la GUI de pruebas solo si se le aparta el archivo.
+fn escritura_de_ajustes_permitida() -> bool {
+    !(cfg!(test) || (cfg!(feature = "pruebas") && std::env::var_os("GALGO_AJUSTES").is_none()))
+}
+
 /// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
 fn guardar_ajustes(app: &mut App) {
-    // Los tests nunca escriben. La GUI de pruebas solo escribe si se le aparta el archivo (GALGO_AJUSTES): nunca en ~/.galgo.
-    if cfg!(test) || (cfg!(feature = "pruebas") && std::env::var_os("GALGO_AJUSTES").is_none()) {
+    if !escritura_de_ajustes_permitida() {
         return;
     }
     let Some(ruta) = ajustes::ruta_por_defecto() else { return };
@@ -3401,10 +3405,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             // En vivo: la fuente nueva se mide y la rejilla y el PTY se recalculan (aplicar_terminal).
             if let Some(nombre) = fuentes::instaladas().iter().find(|f| **f == familia) {
                 fonts::set_current(nombre.as_str());
-                if let Some(path) = &app.prefs_path {
-                    let _ = fonts::save(path, Some(nombre.as_str()));
-                }
-                app.ajustes.terminal.fuente = familia;
+                    app.ajustes.terminal.fuente = familia;
                 aplicar_terminal(app);
                 guardar_ajustes(app);
             }
@@ -3548,10 +3549,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => fonts::automatic(&app.font_installed),
             };
             fonts::set_current(family);
-            if let Some(path) = &app.prefs_path {
-                let _ = fonts::save(path, choice.as_deref());
-            }
-            // La misma elección queda en ajustes.toml (tema y fuente del usuario en un solo archivo).
+            // La fuente vive solo en ajustes.toml (gui-prefs ya no la guarda).
             app.ajustes.terminal.fuente = family.to_string();
             guardar_ajustes(app);
             Task::none()
@@ -5415,13 +5413,6 @@ fn main() -> iced::Result {
         .run_with(|| {
             // Preferencias junto al socket (gui-prefs.json): fuente, barra lateral, zoom, workspaces…
             let prefs = galgo_proto::socket_path().parent().unwrap_or(std::path::Path::new(".")).join("gui-prefs.json");
-            // Fuente: la elección guardada si la hay y sigue instalada; si no, la automática (Nerd Font o Menlo).
-            let installed: Vec<&'static str> = fonts::detect(&fonts::font_dirs());
-            // Una fuente elegida en Ajustes (de la lista de instaladas) también sobrevive al reinicio.
-            let elegida = fonts::load(&prefs).and_then(|name| {
-                fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == name).filter(|f| installed.contains(f)).or_else(|| fuentes::instaladas().iter().find(|f| **f == name).map(|f| f.as_str()))
-            });
-            fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
             // Ajustes del usuario: un archivo ausente o roto da los valores por defecto (sin pánico).
             // Un archivo dañado se copia a `.roto` antes de que el primer guardado lo sobrescriba, y se avisa.
             let (temas_disponibles, avisos_temas) = temas::disponibles();
@@ -5433,6 +5424,20 @@ fn main() -> iced::Result {
                 None => (ajustes::Ajustes::default(), None),
             };
             let aviso_roto = avisos_ajustes.map(|_| "ajustes.toml estaba dañado: se guardó una copia en ajustes.toml.roto".to_string());
+            // Fuente: la de ajustes.toml (la única fuente). Migra la vieja de gui-prefs una vez.
+            let installed: Vec<&'static str> = fonts::detect(&fonts::font_dirs());
+            let legado = fonts::load(&prefs);
+            let escrita = ajustes::ruta_por_defecto().is_some_and(|r| ajustes::tiene_clave(&r, "terminal", "fuente"));
+            let mut ajustes_cargados = ajustes_cargados;
+            if ajustes::migrar_fuente(&mut ajustes_cargados, legado, escrita) && escritura_de_ajustes_permitida() {
+                if let Some(r) = ajustes::ruta_por_defecto() {
+                    let _ = ajustes::guardar(&r, &ajustes_cargados);
+                }
+                let _ = fonts::save(&prefs, None);
+            }
+            let nombre = ajustes_cargados.terminal.fuente.clone();
+            let elegida = fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == nombre).filter(|f| installed.contains(f)).or_else(|| fuentes::instaladas().iter().find(|f| f.as_str() == nombre).map(|f| f.as_str()));
+            fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
             aplicar_tema_de_ajustes(&ajustes_cargados, &temas_disponibles);
             set_term_prefs(ajustes_cargados.terminal.tamano, ajustes_cargados.terminal.altura_linea);
             CURSOR_PARPADEO.with(|c| c.set(ajustes_cargados.terminal.cursor_parpadeo));

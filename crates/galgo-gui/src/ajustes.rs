@@ -163,6 +163,27 @@ pub fn cargar(ruta: &Path) -> (Ajustes, Vec<Aviso>) {
     desde_texto(&texto, Some(ruta))
 }
 
+/// ¿Está escrita la clave `seccion.clave` en el archivo? Un archivo ausente o dañado no la tiene.
+pub fn tiene_clave(ruta: &Path, seccion: &str, clave: &str) -> bool {
+    std::fs::read_to_string(ruta)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|raiz| raiz.get(seccion).and_then(|v| v.as_table()).map(|t| t.contains_key(clave)))
+        .unwrap_or(false)
+}
+
+/// Migra la fuente de la GUI vieja (`gui-prefs.json`, `terminal_font`) a `ajustes.toml`, una vez: solo si el archivo
+/// de ajustes no tiene `terminal.fuente` escrita. Devuelve `true` si cambió la fuente.
+pub fn migrar_fuente(ajustes: &mut Ajustes, legado: Option<String>, escrita_en_ajustes: bool) -> bool {
+    match legado {
+        Some(f) if !escrita_en_ajustes && ajustes.terminal.fuente != f => {
+            ajustes.terminal.fuente = f;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Archivo de copia de un `ajustes.toml` dañado (`ajustes.toml.roto`).
 pub fn ruta_roto(ruta: &Path) -> PathBuf {
     let mut n = ruta.as_os_str().to_os_string();
@@ -397,6 +418,18 @@ fuente = \"x\"").unwrap();
         let (_, sanos) = cargar(&ruta);
         assert!(guardar_copia_si_roto(&ruta, &sanos).is_none(), "un archivo sano no se copia");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hallazgo 7 (revisión 2): la fuente vieja de gui-prefs se migra una vez; si ajustes.toml ya la tiene, manda ella.
+    #[test]
+    fn la_fuente_vieja_se_migra_y_la_de_ajustes_manda() {
+        let mut a = Ajustes::default();
+        assert!(migrar_fuente(&mut a, Some("Monaco".into()), false));
+        assert_eq!(a.terminal.fuente, "Monaco", "sin fuente en ajustes.toml, se toma la vieja");
+        let mut b = Ajustes::default();
+        b.terminal.fuente = "Menlo".into();
+        assert!(!migrar_fuente(&mut b, Some("Monaco".into()), true), "con fuente escrita en ajustes.toml, la vieja no pisa");
+        assert_eq!(b.terminal.fuente, "Menlo");
     }
 
     #[test]
