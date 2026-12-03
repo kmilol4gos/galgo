@@ -12,20 +12,18 @@ pub enum Section {
     Terminal,
     Shortcuts,
     Integrations,
-    Notifications,
     Usage,
     Developer,
 }
 
 impl Section {
-    pub const ALL: [Section; 9] = [
+    pub const ALL: [Section; 8] = [
         Section::Terminal,
         Section::Temas,
         Section::Interface,
         Section::Shortcuts,
         Section::General,
         Section::Integrations,
-        Section::Notifications,
         Section::Usage,
         Section::Developer,
     ];
@@ -34,7 +32,7 @@ impl Section {
     pub const PRINCIPALES: [Section; 4] = [Section::Terminal, Section::Temas, Section::Interface, Section::Shortcuts];
 
     /// El resto, bajo «Avanzado»: integraciones, notificaciones, uso y desarrollo.
-    pub const AVANZADO: [Section; 5] = [Section::General, Section::Integrations, Section::Notifications, Section::Usage, Section::Developer];
+    pub const AVANZADO: [Section; 4] = [Section::General, Section::Integrations, Section::Usage, Section::Developer];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -43,10 +41,9 @@ impl Section {
             Section::Interface => "Interfaz",
             Section::Terminal => "Terminal",
             Section::Shortcuts => "Atajos",
-            Section::Integrations => "Integrations",
-            Section::Notifications => "Notifications",
-            Section::Usage => "Usage",
-            Section::Developer => "Developer",
+            Section::Integrations => "Integraciones",
+            Section::Usage => "Uso",
+            Section::Developer => "Desarrollo",
         }
     }
 }
@@ -130,6 +127,16 @@ pub fn run_galgo(args: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Las secciones están en español: ninguna etiqueta de la lista ni de «Avanzado» es inglesa.
+    #[test]
+    fn secciones_en_espanol() {
+        for s in Section::ALL {
+            let l = s.label();
+            assert!(!["Integrations", "Notifications", "Usage", "Developer", "General"].contains(&l) || l == "General", "{l}");
+        }
+        assert!(!Section::ALL.iter().any(|s| s.label() == "Notifications"));
+    }
 
     /// F6: la lista lateral muestra cuatro secciones principales; el resto va bajo «Avanzado», sin repetirse.
     #[test]

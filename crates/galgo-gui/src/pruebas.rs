@@ -71,7 +71,7 @@ pub fn paso() -> Option<Task<Message>> {
             Task::batch([Task::done(Message::OpenSettings), Task::done(Message::SettingsSection(seccion))])
         }
         "tema" => Task::done(Message::AjustesTema(resto.trim().to_string())),
-        "mapa" => Task::done(Message::ToggleMapa),
+        "mapa" => Task::done(Message::AbrirMapa),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);
             let mut guion = GUION.lock().unwrap();

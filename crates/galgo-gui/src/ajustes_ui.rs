@@ -111,7 +111,7 @@ pub fn terminal(app: &crate::App) -> El<'_> {
             titulo("Cursor"),
             fila("Forma", forma.into()),
             fila("Parpadeo", parpadeo),
-            nota("El parpadeo ya se aplica. La forma se guarda; el dibujo de barra y subrayado llega en la siguiente fase."),
+            nota("El parpadeo y el subrayado ya se dibujan. La barra se guarda y, por ahora, se dibuja como bloque."),
         ]
         .spacing(10)),
         tarjeta(column![
@@ -142,10 +142,12 @@ pub fn temas(app: &crate::App) -> El<'_> {
         ]
         .spacing(6);
         let activo = tema.id == elegido;
+        // El texto de cada tarjeta sale de SU tema, no del activo: así se lee en cualquier tema elegido.
+        let (texto_tarjeta, apagado_tarjeta) = colores_de_tarjeta(&tema);
         let cuerpo = row![
             column![
-                text(tema.nombre.clone()).size(theme::BODY_SIZE + 1.0).color(theme::texto()),
-                nota(if tema.claro { "Claro" } else { "Oscuro" }),
+                text(tema.nombre.clone()).size(theme::BODY_SIZE + 1.0).color(texto_tarjeta),
+                text(if tema.claro { "Claro" } else { "Oscuro" }).size(theme::SMALL_SIZE).color(apagado_tarjeta),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -226,6 +228,12 @@ pub fn atajos<'a>() -> El<'a> {
     tarjeta(col)
 }
 
+/// Colores de texto de la tarjeta de un tema (texto y apagado de SU paleta, sobre su superficie).
+pub fn colores_de_tarjeta(tema: &temas::Tema) -> (iced::Color, iced::Color) {
+    let p = theme::Paleta::de_tema(tema);
+    (p.texto, p.apagado)
+}
+
 /// Muestra de un color (cuadrado redondeado).
 fn color_chip<'a>(c: iced::Color) -> El<'a> {
     container(Space::new(Length::Fixed(16.0), Length::Fixed(16.0)))
@@ -235,4 +243,30 @@ fn color_chip<'a>(c: iced::Color) -> El<'a> {
             ..Default::default()
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cada tarjeta de tema se lee con sus propios colores: el texto y el apagado de su paleta, sobre su superficie.
+    #[test]
+    fn el_texto_de_cada_tarjeta_sale_de_su_tema() {
+        for tema in temas::incluidos() {
+            let (texto, apagado) = colores_de_tarjeta(&tema);
+            let p = theme::Paleta::de_tema(&tema);
+            assert_eq!(texto, p.texto, "{}", tema.id);
+            assert_eq!(apagado, p.apagado, "{}", tema.id);
+            for c in [texto, apagado] {
+                let (a, b) = (lum(c), lum(p.superficie));
+                let r = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(r >= 4.5, "{}: texto de la tarjeta sobre su superficie: {r:.2}:1", tema.id);
+            }
+        }
+    }
+
+    fn lum(c: iced::Color) -> f32 {
+        let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
 }

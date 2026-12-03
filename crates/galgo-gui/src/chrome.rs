@@ -1207,9 +1207,6 @@ fn settings_content(app: &App, section: settings::Section) -> Element<'_, Messag
                 col = col.push(bloque.push(acciones));
             }
         }
-        settings::Section::Notifications => {
-            col = col.push(text("Aviso de macOS cuando un agente se bloquea o termina y la ventana no tiene el foco.").size(theme::SMALL_SIZE).color(theme::apagado()));
-        }
         settings::Section::Usage => {
             let now = now_secs();
             if app.limits.is_empty() {

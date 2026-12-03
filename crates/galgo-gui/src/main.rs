@@ -68,6 +68,8 @@ thread_local! {
     static TERM_PREFS: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((FONT_SIZE, 1.3)) };
     /// Parpadeo del cursor (Ajustes > Terminal). Apagado, el cursor queda fijo.
     static CURSOR_PARPADEO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Forma del cursor (Ajustes > Terminal). El bloque por defecto; el subrayado se dibuja con el atributo del texto.
+    static CURSOR_ESTILO: std::cell::Cell<ajustes::CursorEstilo> = const { std::cell::Cell::new(ajustes::CursorEstilo::Bloque) };
 }
 
 /// Fija el tamaño y la altura de línea del terminal; el cambio llega a la métrica de celda y a la rejilla.
@@ -681,6 +683,8 @@ enum Message {
     AjustesTema(String),
     /// ⌘⇧M: abre o cierra el mapa del equipo.
     ToggleMapa,
+    /// Abre el mapa del equipo (sin alternar): lo usan los guiones de pruebas.
+    AbrirMapa,
     /// Un clic en el mapa: selecciona el agente y cierra el mapa.
     SelectDesdeMapa(u32),
     CloseQuien,
@@ -3228,6 +3232,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::AjustesCursorEstilo(clave) => {
             if let Some(c) = ajustes::CursorEstilo::desde_clave(&clave) {
                 app.ajustes.terminal.cursor_estilo = c;
+                CURSOR_ESTILO.with(|s| s.set(c));
                 guardar_ajustes(app);
             }
             Task::none()
@@ -3258,6 +3263,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ToggleMapa => {
             app.mapa = !app.mapa;
+            Task::none()
+        }
+        Message::AbrirMapa => {
+            app.mapa = true;
             Task::none()
         }
         Message::SelectDesdeMapa(id) => {
@@ -4674,7 +4683,9 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
         bg = Some(b);
     }
     // Cursor de bloque: el acento semitransparente bajo el carácter, que sigue con su color (no se invierte).
-    if mark == Mark::Cursor {
+    // Subrayado: el cursor no pinta relleno sino el subrayado del carácter. Barra y bloque (de momento) pintan el relleno.
+    let subrayado = mark == Mark::Cursor && CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado;
+    if mark == Mark::Cursor && !subrayado {
         bg = Some(theme::cursor());
     } else if mark == Mark::CursorIdle {
         bg = Some(theme::cursor_inactivo());
@@ -4692,7 +4703,7 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
     let color = fg.unwrap_or(term::default_fg());
     let atenuado = r.dim || (r.blink && !blink_on());
     let color = if atenuado { color.scale_alpha(0.55) } else { color };
-    let mut sp: Span<'static, Message> = span(text).color(color).underline(r.underline).strikethrough(r.strike);
+    let mut sp: Span<'static, Message> = span(text).color(color).underline(r.underline || subrayado).strikethrough(r.strike);
     if let Some(b) = bg { sp = sp.background(b); }
     if symbol && !fonts::is_nerd(fonts::current()) {
         // La fuente de símbolos mide 1 em por glifo; la celda, `metrics().0` em. Se escala para que cada glifo
@@ -4840,6 +4851,8 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
             line_h().to_bits().hash(&mut h);
             // El tema cambia los colores de cada celda: una fila cacheada con otro tema no se reutiliza.
             theme::generacion().hash(&mut h);
+            // La forma del cursor cambia el aspecto de la fila del cursor.
+            (CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado).hash(&mut h);
             h.finish()
         };
         // Contador: la fila cambia si su dependencia no es la que tenía en la vista anterior de este panel.
@@ -5172,6 +5185,7 @@ fn main() -> iced::Result {
             aplicar_tema_de_ajustes(&ajustes_cargados);
             set_term_prefs(ajustes_cargados.terminal.tamano, ajustes_cargados.terminal.altura_linea);
             CURSOR_PARPADEO.with(|c| c.set(ajustes_cargados.terminal.cursor_parpadeo));
+            CURSOR_ESTILO.with(|c| c.set(ajustes_cargados.terminal.cursor_estilo));
             // Barra lateral y barra de estado: como se dejaron. La barra lateral se ve por defecto (maqueta v2: dos tarjetas);
             // la barra de estado, oculta por defecto.
             let flag = |clave: &str| prefs::get(&prefs, clave).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -6947,6 +6961,34 @@ mod tests {
         app.sidebar = false;
         app.window = (800.0, 600.0);
         assert!(!marco_para(&app).rail, "⌘B oculta la barra también en el carril");
+    }
+
+    /// Mapa del equipo: abrirlo no lo alterna (dos veces, sigue abierto), y con un equipo sin encargos muestra el árbol.
+    #[test]
+    fn abrir_mapa_no_alterna_y_muestra_el_equipo() {
+        let mut app = App::default();
+        let mut jefe = crate::tests::pane_info(1, "coordinador", Status::Idle);
+        jefe.agent = true;
+        let mut worker = crate::tests::pane_info(2, "planner", Status::Idle);
+        worker.agent = true;
+        worker.manager = Some("coordinador".into());
+        app.panes = vec![jefe, worker];
+        let _ = update(&mut app, Message::AbrirMapa);
+        let _ = update(&mut app, Message::AbrirMapa);
+        assert!(app.mapa, "AbrirMapa dos veces deja el mapa abierto");
+        assert_eq!(chrome::arbol_de_equipos(&app.panes), vec![(1, vec![2])]);
+        let _ = update(&mut app, Message::ToggleMapa);
+        assert!(!app.mapa, "ToggleMapa sí alterna");
+    }
+
+    /// Ajustes > Terminal: el subrayado del cursor llega al estado que lee el renderizador.
+    #[test]
+    fn cursor_subrayado_llega_al_renderizador() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::AjustesCursorEstilo("subrayado".into()));
+        assert_eq!(CURSOR_ESTILO.with(|c| c.get()), ajustes::CursorEstilo::Subrayado);
+        let _ = update(&mut app, Message::AjustesCursorEstilo("bloque".into()));
+        assert_eq!(CURSOR_ESTILO.with(|c| c.get()), ajustes::CursorEstilo::Bloque);
     }
 
     /// F6 (3): tamaño y altura se acotan y, al cambiar, la rejilla (filas y columnas del PTY) se recalcula.
