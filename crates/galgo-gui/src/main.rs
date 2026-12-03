@@ -212,39 +212,71 @@ fn escritura_de_ajustes_permitida() -> bool {
 }
 
 /// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
-/// Espera a que no llegue ningún valor nuevo durante `quieto` y devuelve el último de la ráfaga. `None` si el canal se cierra.
-fn ultimo_de_la_rafaga<T>(rx: &std::sync::mpsc::Receiver<T>, quieto: std::time::Duration) -> Option<T> {
-    let mut ultimo = rx.recv().ok()?;
-    loop {
-        match rx.recv_timeout(quieto) {
-            Ok(nuevo) => ultimo = nuevo,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Some(ultimo),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Some(ultimo),
+/// Retardo del guardado: los cambios seguidos (p. ej. arrastrar un tamaño) se escriben una sola vez.
+const RETARDO_GUARDADO: std::time::Duration = std::time::Duration::from_millis(400);
+/// Espera máxima al vaciar el escritor al salir: un guardado pendiente se escribe, sin bloquear el cierre.
+const ESPERA_VACIADO: std::time::Duration = std::time::Duration::from_millis(200);
+/// Último error de escritura en segundo plano; el tick de pantalla lo pasa a la barra de error.
+static ERROR_GUARDADO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Órdenes al hilo que escribe ajustes.toml: guardar (con retardo) o vaciar (escribir ya y avisar).
+enum Orden {
+    Guardar(std::path::PathBuf, ajustes::Ajustes),
+    Vaciar(std::sync::mpsc::Sender<()>),
+}
+
+/// El bucle del escritor: una ráfaga de `Guardar` se escribe una vez (la última) cuando se para `quieto`; un `Vaciar`
+/// corta la espera, escribe lo pendiente y avisa. Termina cuando el canal se cierra.
+fn bucle_escritor(rx: std::sync::mpsc::Receiver<Orden>, quieto: std::time::Duration) {
+    while let Ok(primero) = rx.recv() {
+        let mut pendiente = None;
+        let mut vaciar = None;
+        let mut mensaje = Some(primero);
+        loop {
+            match mensaje.take() {
+                Some(Orden::Guardar(ruta, a)) => pendiente = Some((ruta, a)),
+                Some(Orden::Vaciar(ack)) => {
+                    vaciar = Some(ack);
+                    break;
+                }
+                None => {}
+            }
+            match rx.recv_timeout(quieto) {
+                Ok(m) => mensaje = Some(m),
+                Err(_) => break,
+            }
+        }
+        if let Some((ruta, a)) = pendiente {
+            if let Err(e) = ajustes::guardar(&ruta, &a) {
+                if let Ok(mut err) = ERROR_GUARDADO.lock() {
+                    *err = Some(format!("no se guardaron los ajustes: {e}"));
+                }
+            }
+        }
+        if let Some(ack) = vaciar {
+            let _ = ack.send(());
         }
     }
 }
 
-/// Retardo del guardado: los cambios seguidos (p. ej. arrastrar un tamaño) se escriben una sola vez.
-const RETARDO_GUARDADO: std::time::Duration = std::time::Duration::from_millis(400);
-/// Último error de escritura en segundo plano; el tick de pantalla lo pasa a la barra de error.
-static ERROR_GUARDADO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Lanza un escritor con su hilo. El de la app es único (`escritor_de_ajustes`).
+fn lanzar_escritor(quieto: std::time::Duration) -> std::sync::mpsc::Sender<Orden> {
+    let (tx, rx) = std::sync::mpsc::channel::<Orden>();
+    std::thread::spawn(move || bucle_escritor(rx, quieto));
+    tx
+}
 
-/// Hilo que escribe ajustes.toml: el fsync no bloquea la interfaz, y una ráfaga de cambios se escribe una vez.
-fn escritor_de_ajustes() -> &'static std::sync::mpsc::Sender<(std::path::PathBuf, ajustes::Ajustes)> {
-    static ESCRITOR: std::sync::OnceLock<std::sync::mpsc::Sender<(std::path::PathBuf, ajustes::Ajustes)>> = std::sync::OnceLock::new();
-    ESCRITOR.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, ajustes::Ajustes)>();
-        std::thread::spawn(move || {
-            while let Some((ruta, a)) = ultimo_de_la_rafaga(&rx, RETARDO_GUARDADO) {
-                if let Err(e) = ajustes::guardar(&ruta, &a) {
-                    if let Ok(mut err) = ERROR_GUARDADO.lock() {
-                        *err = Some(format!("no se guardaron los ajustes: {e}"));
-                    }
-                }
-            }
-        });
-        tx
-    })
+fn escritor_de_ajustes() -> &'static std::sync::mpsc::Sender<Orden> {
+    static ESCRITOR: std::sync::OnceLock<std::sync::mpsc::Sender<Orden>> = std::sync::OnceLock::new();
+    ESCRITOR.get_or_init(|| lanzar_escritor(RETARDO_GUARDADO))
+}
+
+/// Escribe ya lo pendiente del escritor, con espera máxima `espera`: al salir, un cambio reciente no se pierde.
+fn vaciar_ajustes(escritor: &std::sync::mpsc::Sender<Orden>, espera: std::time::Duration) {
+    let (ack, recibido) = std::sync::mpsc::channel::<()>();
+    if escritor.send(Orden::Vaciar(ack)).is_ok() {
+        let _ = recibido.recv_timeout(espera);
+    }
 }
 
 fn guardar_ajustes(app: &mut App) {
@@ -252,7 +284,15 @@ fn guardar_ajustes(app: &mut App) {
         return;
     }
     let Some(ruta) = ajustes::ruta_por_defecto() else { return };
-    let _ = escritor_de_ajustes().send((ruta, app.ajustes.clone()));
+    let _ = escritor_de_ajustes().send(Orden::Guardar(ruta, app.ajustes.clone()));
+}
+
+/// Sale de la app escribiendo antes los ajustes pendientes (con espera máxima de `ESPERA_VACIADO`).
+fn salir_guardando() -> Task<Message> {
+    if escritura_de_ajustes_permitida() {
+        vaciar_ajustes(escritor_de_ajustes(), ESPERA_VACIADO);
+    }
+    iced::exit()
 }
 
 /// Guarda una preferencia de la GUI junto al socket (si hay dónde guardarla). Un fallo no detiene la app.
@@ -640,6 +680,8 @@ enum Message {
     /// Fin del resalte de 2 s de los agentes nuevos; solo vale si es el resalte vigente (mismo instante).
     FinResalte(std::time::Instant),
     CerrarEquipo,
+    /// La ventana pide cerrarse: se escriben los ajustes pendientes y la app sale.
+    PedirSalida,
     /// «Detener» del aviso de equipo: detiene a sus agentes (sin quitar paneles) y avisa a quien los creó.
     DetenerEquipo,
     /// «Ver instrucciones» del aviso de equipo: despliega o pliega el texto de cada agente creado.
@@ -3215,6 +3257,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.equipo_instrucciones_abiertas = false;
             Task::none()
         }
+        Message::PedirSalida => salir_guardando(),
         Message::CerrarEquipo => {
             // Cierra los paneles del equipo que se muestra (quitándolos de la lista) y deja el siguiente aviso, si lo hay.
             let Some(aviso) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
@@ -4268,7 +4311,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     }
                     // Como en cualquier terminal: cerrar la última pestaña cierra la ventana.
                     if app.salir_al_vaciar && app.panes.is_empty() {
-                        restaurar = Task::batch([restaurar, iced::exit()]);
+                        restaurar = Task::batch([restaurar, salir_guardando()]);
                     }
                     for id in shells_terminados(&app.panes) {
                         app.cierre_ultimo |= app.panes.len() == 1;
@@ -5503,6 +5546,8 @@ fn main() -> iced::Result {
             // Cambios de tamaño de la ventana: redimensiona los paneles en el acto.
             iced::window::resize_events().map(|_| Message::TickScreen),
             event::listen_with(|event, status, _id| reenviar_evento(event, status)),
+            // La X de la ventana: la app escribe lo pendiente antes de salir (no sale sola).
+            iced::window::close_requests().map(|_| Message::PedirSalida),
         ]))
         // Barra de título integrada: transparente y sin título, con el contenido bajo ella (Rex).
         .window(iced::window::Settings {
@@ -5512,6 +5557,8 @@ fn main() -> iced::Result {
                 titlebar_transparent: true,
                 fullsize_content_view: true,
             },
+            // Sin salida automática: al pedir cierre, `PedirSalida` escribe los ajustes pendientes y sale.
+            exit_on_close_request: false,
             ..Default::default()
         })
         .run_with(|| {
@@ -7195,15 +7242,43 @@ mod tests {
     /// Hallazgo 8 (revisión 2): el guardado espera a que los cambios se detengan y escribe el último.
     #[test]
     fn el_guardado_escribe_una_vez_el_ultimo_de_la_rafaga() {
-        let (tx, rx) = std::sync::mpsc::channel::<u32>();
-        for n in 1..=3 {
-            tx.send(n).unwrap();
+        // Una ráfaga de guardados se escribe una vez, con el último valor, al parar.
+        let ruta = std::env::temp_dir().join(format!("galgo-rafaga-{}.toml", std::process::id()));
+        let mut a = ajustes::Ajustes::default();
+        let tx = lanzar_escritor(std::time::Duration::from_millis(50));
+        for n in [10.0_f32, 12.0, 14.0] {
+            a.terminal.tamano = n;
+            tx.send(Orden::Guardar(ruta.clone(), a.clone())).unwrap();
         }
-        let t0 = std::time::Instant::now();
-        assert_eq!(ultimo_de_la_rafaga(&rx, std::time::Duration::from_millis(50)), Some(3), "el último de la ráfaga");
-        assert!(t0.elapsed() >= std::time::Duration::from_millis(50), "espera a que se detengan");
         drop(tx);
-        assert_eq!(ultimo_de_la_rafaga(&rx, std::time::Duration::from_millis(50)), None, "canal cerrado");
+        // El hilo termina al cerrarse el canal, después de escribir: se espera a que el archivo tenga el último valor.
+        let t0 = std::time::Instant::now();
+        loop {
+            let leido = std::fs::read_to_string(&ruta).unwrap_or_default();
+            if leido.contains("14") {
+                break;
+            }
+            assert!(t0.elapsed() < std::time::Duration::from_secs(3), "el último valor no llegó al disco");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    /// Salir no pierde un cambio reciente: `vaciar` escribe ya lo pendiente, sin esperar el retardo de 400 ms.
+    #[test]
+    fn salir_escribe_lo_pendiente_antes_del_retardo() {
+        let ruta = std::env::temp_dir().join(format!("galgo-vaciado-{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&ruta);
+        let mut a = ajustes::Ajustes::default();
+        a.terminal.tamano = 19.0;
+        let tx = lanzar_escritor(std::time::Duration::from_secs(10));
+        tx.send(Orden::Guardar(ruta.clone(), a.clone())).unwrap();
+        let t0 = std::time::Instant::now();
+        vaciar_ajustes(&tx, std::time::Duration::from_millis(200));
+        assert!(t0.elapsed() < std::time::Duration::from_millis(400), "vaciar no espera el retardo");
+        let leido = std::fs::read_to_string(&ruta).expect("el archivo se escribió al vaciar");
+        assert!(leido.contains("19"), "queda el último cambio: {leido}");
+        let _ = std::fs::remove_file(&ruta);
     }
 
     #[test]
