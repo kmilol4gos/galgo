@@ -2616,9 +2616,13 @@ fn layout_resizes(app: &mut App) -> Vec<Request> {
             Some(key) if app.selected == Some(id) => proyecto::grid(app, key),
             _ => grid_in(rect),
         };
-        // Igual al tamaño vigente: nada que enviar ni que esperar.
+        // Igual al tamaño vigente: nada que enviar ni que esperar. Un panel que nació con este tamaño (el daemon lo
+        // lanzó así) ya tiene su tamaño real: se marca como enviado, o su primera lectura se tomaría por «sin cambios».
         if app.sizes.get(&id) == Some(&grid) {
             app.resize_pendiente.remove(&id);
+            if app.tamano_enviado.insert(id) && app.selected == Some(id) {
+                app.forzar_recarga = true;
+            }
             continue;
         }
         let ahora = std::time::Instant::now();
@@ -7136,6 +7140,28 @@ mod tests {
         app.tamano_enviado.insert(1);
         let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["real"], 100)))));
         assert!(app.snap.is_some(), "con el tamaño real enviado, sí se pinta");
+    }
+
+    /// Un panel nuevo dentro de un proyecto nace con el tamaño que ya calcula el layout: no hay `Resize` que lo marque.
+    /// Aun así su pantalla se tiene que pedir y pintar (sin meter la marca a mano).
+    #[test]
+    fn panel_nuevo_en_proyecto_con_tamano_real_se_pinta() {
+        let mut uno = pane_info(1, "uno", Status::Idle);
+        uno.workspace = Some("p".into());
+        let mut app = App { panes: vec![uno], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("p".into(), home_dir());
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let tamano = proyecto::grid(&app, "p");
+        let mut nuevo = pane_info(2, "dos", Status::Idle);
+        nuevo.workspace = Some("p".into());
+        app.spawn_size = Some(tamano);
+        let _ = update(&mut app, Message::PaneLaunched(Ok(serde_json::to_value(nuevo).unwrap())));
+        let _ = update(&mut app, Message::Select(2));
+        resize_if_needed(&mut app);
+        assert!(app.tamano_enviado.contains(&2), "con el tamaño real, el panel queda marcado sin Resize");
+        assert!(app.forzar_recarga, "y su pantalla se pide");
+        let _ = update(&mut app, Message::Screen(2, 0, None, Ok(ScreenReply::Full(snap(&["primera"], tamano.1)))));
+        assert!(app.snap.is_some(), "la primera lectura completa se pinta");
     }
 
     /// Límite de tasa de la pantalla: sin repintado previo se envía ya; dentro del intervalo no; pasado, sí.
