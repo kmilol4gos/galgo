@@ -132,7 +132,7 @@ pub fn terminal(app: &crate::App) -> El<'_> {
 pub fn temas(app: &crate::App) -> El<'_> {
     let elegido = app.ajustes.tema.nombre.as_str();
     let mut col = column![].spacing(8);
-    for tema in temas::incluidos() {
+    for tema in crate::temas_de(app) {
         let p = theme::Paleta::de_tema(&tema);
         let muestra = row![
             color_chip(p.fondo),
@@ -167,7 +167,7 @@ pub fn temas(app: &crate::App) -> El<'_> {
         col = col.push(tarjeta_tema);
     }
     // Acento: el color de énfasis del tema activo, en su variante clara u oscura.
-    let claro = temas::incluidos().iter().find(|t| t.id == elegido).is_some_and(|t| t.claro);
+    let claro = crate::temas_de(app).iter().find(|t| t.id == elegido).is_some_and(|t| t.claro);
     let acento_actual = app.ajustes.tema.acento.clone();
     let mut acentos = row![].spacing(6);
     for a in temas::ACENTOS.iter() {

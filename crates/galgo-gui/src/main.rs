@@ -195,9 +195,14 @@ fn aplicar_terminal(app: &mut App) {
     resize_if_needed(app);
 }
 
+/// Temas disponibles de la app. Una app sin cargar (pruebas) usa los incluidos.
+pub fn temas_de(app: &App) -> Vec<temas::Tema> {
+    if app.temas.is_empty() { temas::incluidos() } else { app.temas.clone() }
+}
+
 /// Pone en vigor el tema y el acento de los ajustes: la paleta activa se reemplaza y la interfaz se repinta.
-fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes) {
-    let tema = temas::elegir(&temas::incluidos(), &a.tema.nombre, a.tema.acento.as_deref());
+fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes, lista: &[temas::Tema]) {
+    let tema = temas::elegir(lista, &a.tema.nombre, a.tema.acento.as_deref());
     theme::aplicar(theme::Paleta::de_tema(&tema));
 }
 
@@ -324,6 +329,8 @@ struct App {
     /// Mientras existe, la vista no se actualiza, así la selección no se desplaza.
     sel_snap: Option<Snapshot>,
     error: Option<String>,
+    /// Temas disponibles: los incluidos y los del usuario (`~/.galgo/temas`), cargados al arrancar.
+    temas: Vec<temas::Tema>,
     loading: bool,
     listing: bool,
     /// Build del daemon que atiende (None hasta preguntarlo; «anterior» si no conoce la petición de versión).
@@ -3367,7 +3374,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AjustesTema(id) => {
             app.ajustes.tema.nombre = id;
-            aplicar_tema_de_ajustes(&app.ajustes);
+            aplicar_tema_de_ajustes(&app.ajustes, &temas_de(app));
             guardar_ajustes(app);
             Task::none()
         }
@@ -3424,7 +3431,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AjustesAcento(id) => {
             app.ajustes.tema.acento = Some(id);
-            aplicar_tema_de_ajustes(&app.ajustes);
+            aplicar_tema_de_ajustes(&app.ajustes, &temas_de(app));
             guardar_ajustes(app);
             Task::none()
         }
@@ -5417,6 +5424,7 @@ fn main() -> iced::Result {
             fonts::set_current(elegida.unwrap_or_else(|| fonts::automatic(&installed)));
             // Ajustes del usuario: un archivo ausente o roto da los valores por defecto (sin pánico).
             // Un archivo dañado se copia a `.roto` antes de que el primer guardado lo sobrescriba, y se avisa.
+            let (temas_disponibles, avisos_temas) = temas::disponibles();
             let (ajustes_cargados, avisos_ajustes) = match ajustes::ruta_por_defecto() {
                 Some(r) => {
                     let (a, avisos) = ajustes::cargar(&r);
@@ -5425,7 +5433,7 @@ fn main() -> iced::Result {
                 None => (ajustes::Ajustes::default(), None),
             };
             let aviso_roto = avisos_ajustes.map(|_| "ajustes.toml estaba dañado: se guardó una copia en ajustes.toml.roto".to_string());
-            aplicar_tema_de_ajustes(&ajustes_cargados);
+            aplicar_tema_de_ajustes(&ajustes_cargados, &temas_disponibles);
             set_term_prefs(ajustes_cargados.terminal.tamano, ajustes_cargados.terminal.altura_linea);
             CURSOR_PARPADEO.with(|c| c.set(ajustes_cargados.terminal.cursor_parpadeo));
             CURSOR_ESTILO.with(|c| c.set(ajustes_cargados.terminal.cursor_estilo));
@@ -5441,7 +5449,8 @@ fn main() -> iced::Result {
             ZOOM.store(zoom_guardado.clamp(ZOOM_MIN, ZOOM_MAX), std::sync::atomic::Ordering::Relaxed);
             let app = App {
                 ajustes: ajustes_cargados,
-                error: aviso_roto,
+                error: aviso_roto.or_else(|| avisos_temas.first().map(|a| a.mensaje.clone())),
+                temas: temas_disponibles,
                 window: (1100.0, 700.0),
                 focused: true,
                 font_installed: installed,
@@ -7230,6 +7239,20 @@ mod tests {
         assert!(app.forzar_recarga, "y su pantalla se pide");
         let _ = update(&mut app, Message::Screen(2, 0, None, Ok(ScreenReply::Full(snap(&["primera"], tamano.1)))));
         assert!(app.snap.is_some(), "la primera lectura completa se pinta");
+    }
+
+    /// Hallazgo 6 (revisión 2): un tema del usuario cargado al arrancar aparece en la lista de Ajustes > Temas.
+    #[test]
+    fn los_temas_del_usuario_aparecen_en_ajustes() {
+        let d = std::env::temp_dir().join(format!("galgo-temas-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("bueno.toml"), "nombre = \"Bueno\"\nbase = \"arena\"\n").unwrap();
+        let app = App { temas: temas::cargar_carpeta(&d).0, ..Default::default() };
+        assert!(temas_de(&app).iter().any(|t| t.id == "bueno"));
+        let sin_cargar = App::default();
+        assert_eq!(temas_de(&sin_cargar).len(), temas::incluidos().len(), "sin cargar, solo los incluidos");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Hallazgo 4 (revisión 2): la vista pendiente que se sustituye conserva su portapapeles si la nueva no trae uno.

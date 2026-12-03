@@ -398,6 +398,20 @@ pub fn carpeta_por_defecto() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".galgo").join("temas"))
 }
 
+/// Carpeta de temas del usuario: `GALGO_TEMAS` si está (pruebas), si no `~/.galgo/temas`.
+pub fn carpeta_del_usuario() -> Option<PathBuf> {
+    std::env::var_os("GALGO_TEMAS").map(PathBuf::from).or_else(carpeta_por_defecto)
+}
+
+/// Todos los temas disponibles: los incluidos más los del usuario (un tema del usuario con el id de uno incluido
+/// no lo reemplaza: se ignora con aviso). Se llama una vez al arrancar, no en cada vista.
+pub fn disponibles() -> (Vec<Tema>, Vec<Aviso>) {
+    match carpeta_del_usuario() {
+        Some(c) => cargar_carpeta(&c),
+        None => (incluidos(), Vec::new()),
+    }
+}
+
 /// Interpreta un archivo de tema. `id` es el nombre del archivo sin `.toml`; `base` resuelve el tema base por id
 /// (los temas incluidos se resuelven siempre, aunque `base` no los conozca).
 /// Errores de sintaxis: `Err` (el archivo entero se ignora). Valores malos: se heredan del base con un aviso.
@@ -676,6 +690,15 @@ mod tests {
         let (t, avisos) = desde_texto("gris", texto, None, |_| None).unwrap();
         assert_eq!(t.colores.apagado, Rgb::hex(0x3a3630));
         assert!(!avisos.is_empty() && avisos.iter().all(|a| a.mensaje.starts_with("contraste bajo")), "{avisos:?}");
+    }
+
+    #[test]
+    fn los_temas_del_usuario_se_listan_con_los_incluidos() {
+        let d = carpeta();
+        std::fs::write(d.join("bueno.toml"), "nombre = \"Bueno\"\nbase = \"arena\"\n").unwrap();
+        let (temas, _) = cargar_carpeta(&d);
+        assert!(temas.iter().any(|t| t.id == "bueno"), "el tema del usuario aparece en la lista");
+        assert!(elegir(&temas, "bueno", None).id == "bueno", "y se puede elegir");
     }
 
     #[test]
