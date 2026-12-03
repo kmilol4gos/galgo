@@ -719,16 +719,25 @@ pub fn pestanas_fila(app: &App) -> Element<'_, Message> {
     container(pestanas).width(Length::Fill).height(Length::Fixed(PILL_ROW_H)).align_y(Alignment::Center).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 8.0, right: 8.0 }).into()
 }
 
+/// Lo que dice la barra tras «galgo. │»: con «¿Quién va a trabajar?» abierto, el nombre del proyecto nuevo (no el foco,
+/// que aún es «/»); si no, «proyecto / agente».
+pub fn migas_texto(app: &App) -> String {
+    if let Some(key) = primer_agente_ui::clave(app) {
+        return key;
+    }
+    let focus_proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
+    let agente = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
+    format!("{focus_proyecto} / {agente}")
+}
+
 pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     // Las pestañas ocupan lo que sobra y se encajan con su anchura real (responsive). Los controles de la derecha
     // van fuera de ese hueco: siempre se ven enteros.
     // Las pestañas no van aquí: van en su fila de píldoras, dentro de la tarjeta del terminal (`pestanas_fila`).
-    let focus_proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
-    let agente = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
     let migas = row![
         text("galgo.").size(theme::BODY_SIZE).color(theme::texto()),
         text("│").size(theme::BODY_SIZE).color(theme::apagado()),
-        text(format!("{focus_proyecto} / {agente}")).size(theme::SMALL_SIZE).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None),
+        text(migas_texto(app)).size(theme::SMALL_SIZE).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -1573,6 +1582,18 @@ mod carpeta_proyecto_tests {
         let ids_cerrados: Vec<u32> = cerrados.iter().map(|p| p.id).collect();
         assert_eq!(ids_vivos, vec![3, 2], "solo los vivos, por prioridad");
         assert_eq!(ids_cerrados, vec![1], "el cerrado aparte");
+    }
+
+    /// «¿Quién va a trabajar?» abierto: la barra nombra el proyecto que se crea, no el foco de antes («/»).
+    #[test]
+    fn la_barra_nombra_el_proyecto_que_elige_agente() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.programas = vec!["claude".into()];
+        app.proyecto_nuevo = Some("plataforma".into());
+        app.explicit.insert("plataforma".into(), "/tmp".into());
+        assert_eq!(migas_texto(&app), "plataforma", "con el selector abierto");
+        app.proyecto_nuevo = None;
+        assert!(!migas_texto(&app).starts_with("plataforma"), "sin selector ya no nombra el proyecto nuevo");
     }
 
     /// El proyecto seleccionado usa el acento del tema, no el ámbar de «espera».
