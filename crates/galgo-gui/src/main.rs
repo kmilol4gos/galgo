@@ -2004,6 +2004,16 @@ fn back_to_live(app: &mut App) {
 }
 
 /// Selecciona un panel. Mirarlo no cambia su tamaño y lo deja sin marca de "sin leer".
+/// Cancela «¿Quién va a trabajar?» antes de elegir: el proyecto aún no existe, así que basta con olvidar la carpeta y
+/// restaurar el foco. Sin efecto si ya se eligió.
+fn cancelar_primer_agente(app: &mut App) {
+    if app.proyecto_nuevo_carpeta.take().is_some() {
+        app.proyecto_nuevo = None;
+        app.primer_sel = 0;
+        app.selected = app.foco_antes_de_nuevo.take().filter(|id| app.panes.iter().any(|p| p.id == *id));
+    }
+}
+
 fn select(app: &mut App, id: u32) -> Task<Message> {
     // La búsqueda es de un panel: si se enfoca otro, se cierra.
     if app.buscar.as_ref().is_some_and(|b| b.pane != id) {
@@ -4011,12 +4021,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             lanzar_agente_en(app, key, &programa)
         }
         Message::CancelarPrimerAgente => {
-            // Solo antes de elegir: el proyecto aún no existe, así que basta con olvidar la carpeta y restaurar el foco.
-            if app.proyecto_nuevo_carpeta.take().is_some() {
-                app.proyecto_nuevo = None;
-                app.primer_sel = 0;
-                app.selected = app.foco_antes_de_nuevo.take().filter(|id| app.panes.iter().any(|p| p.id == *id));
-            }
+            cancelar_primer_agente(app);
             Task::none()
         }
         Message::PrimerAgenteElegir(i) => {
@@ -4396,7 +4401,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             copiar
         }
-        Message::Select(id) => select(app, id),
+        Message::Select(id) => {
+            // Un clic en otro panel con «¿Quién va a trabajar?» abierto cierra la capa: también debe deshacer el proyecto a
+            // medias (mismo camino que cancelar).
+            cancelar_primer_agente(app);
+            select(app, id)
+        }
         Message::PillHover(k) => {
             app.pill_hover = k;
             Task::none()
@@ -6809,6 +6819,21 @@ mod tests {
     /// El zoom escala la letra, la línea y la celda en proporción; Cmd+= / Cmd+- / Cmd+0 lo manejan.
     /// La fuente activa es estado global: los tests que la cambian o miden se turnan con este cerrojo.
     static FUENTE_GLOBAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Con «¿Quién va a trabajar?» abierto, un clic en un panel de otro proyecto lo cancela igual que Cancelar: no queda
+    /// un proyecto a medias.
+    #[test]
+    fn clic_en_otro_panel_cancela_quien_va_a_trabajar() {
+        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle), pane_info(2, "b", Status::Idle)], selected: Some(1), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        app.proyecto_nuevo = Some("nuevo".into());
+        app.proyecto_nuevo_carpeta = Some("/tmp/nuevo".into());
+        app.foco_antes_de_nuevo = Some(1);
+        let _ = update(&mut app, Message::Select(2));
+        assert!(app.proyecto_nuevo.is_none(), "el proyecto a medias se deshace");
+        assert!(app.proyecto_nuevo_carpeta.is_none(), "la carpeta olvidada");
+        assert_eq!(app.selected, Some(2), "el panel clicado queda enfocado");
+    }
 
     #[test]
     fn zoom_de_la_letra() {
