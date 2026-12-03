@@ -445,6 +445,8 @@ struct App {
     pane_meta: workspace::MetaPaneles,
     /// Proyecto que espera confirmación para cerrarse (tiene paneles vivos). Nunca se cierra en silencio.
     cerrar_proyecto: Option<String>,
+    /// El cierre del proyecto pendiente descarta sus resultados sin leer (lo dice el diálogo; no se descarta en silencio).
+    cerrar_proyecto_descarte: bool,
     /// Mover una pestaña pendiente de confirmación del daemon: proyecto de destino y un panel de la pestaña.
     mover_pendiente: Option<(String, u32)>,
     /// Panel enfocado antes del actual (Ctrl+Tab vuelve a él).
@@ -2843,14 +2845,12 @@ fn hay_resultado_sin_leer(app: &App, key: &str) -> bool {
 
 /// Cierra un proyecto: quita su nombre y su disposición, y termina sus paneles (los fantasmas se retiran).
 fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
-    if hay_resultado_sin_leer(app, &key) {
-        app.error = Some(format!("«{key}» tiene resultados sin leer: léelos o ciérralos antes de cerrar el proyecto."));
-        return Task::none();
-    }
+    // Con resultados sin leer, el diálogo ya ofreció descartarlos (`cerrar_proyecto_descarte`); sin ese permiso, el daemon se niega.
+    let descartar = std::mem::take(&mut app.cerrar_proyecto_descarte);
     app.explicit.remove(&key);
     let ids: Vec<u32> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str())).map(|p| p.id).collect();
     app.layouts.by_key.remove(&key);
-    Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+    Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar }, |_| Message::Echo)))
 }
 
 /// Lo que la ventana dice cuando el daemon la toma por otro programa (p. ej. un galgo-gui fuera de las carpetas de instalación).
@@ -4100,15 +4100,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::RetryStart => open_terminal(app, home_dir()),
         Message::CloseWorkspace(key) => {
-            // Un resultado sin leer en el proyecto: se lee o se descarta antes. Así no se oculta nada que el daemon
-            // se niega a quitar.
-            if hay_resultado_sin_leer(app, &key) {
-                app.error = Some(format!("«{key}» tiene resultados sin leer: léelos o ciérralos antes de cerrar el proyecto."));
-                return Task::none();
-            }
-            // Con paneles vivos, el proyecto pide confirmación: nunca se cierra (ni se mata nada) en silencio.
+            // Con paneles vivos o resultados sin leer, el proyecto pide confirmación: nunca se cierra (ni se mata ni se
+            // descarta nada) en silencio. Los resultados sin leer se nombran en el diálogo, que los descarta al confirmar.
             let vivos = app.panes.iter().any(|p| p.workspace.as_deref() == Some(key.as_str()) && p.status != Status::Exited);
-            if vivos {
+            let sin_leer = hay_resultado_sin_leer(app, &key);
+            if vivos || sin_leer {
+                app.cerrar_proyecto_descarte = sin_leer;
                 app.cerrar_proyecto = Some(key);
                 return Task::none();
             }
@@ -4217,6 +4214,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::CancelCloseWorkspace => {
             app.cerrar_proyecto = None;
+            app.cerrar_proyecto_descarte = false;
             Task::none()
         }
         Message::WorkspaceOpened(_, Ok(data)) => {

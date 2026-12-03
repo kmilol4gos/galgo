@@ -338,6 +338,10 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
             if letra == "j" && !mods.alt() && !mods.shift() {
                 return Some(Message::SaltarAEspera);
             }
+            // ⌘⇧W: cierra el proyecto activo (con confirmación Enter si tiene paneles vivos o resultados sin leer).
+            if letra == "w" && mods.shift() && !mods.alt() {
+                return activa(app).map(Message::CloseWorkspace);
+            }
             // «+ Agregar» (⌘⇧A): abre su menú en el proyecto activo, donde está la fila del equipo.
             if letra == "a" && mods.shift() && !mods.alt() && activa(app).is_some() {
                 return Some(Message::AbrirMenu(Menu::Agregar));
@@ -553,17 +557,38 @@ mod tests {
         assert!(matches!(atajo(&app, &Key::Named(Named::Tab), iced::keyboard::Modifiers::CTRL), Some(Message::PanelAnterior)));
     }
 
-    /// Cerrar un proyecto con un resultado sin leer no lo cierra: el aviso dice que se lea o se cierre antes.
+    /// Cerrar un proyecto con un resultado sin leer no lo cierra en silencio: el diálogo lo nombra y ofrece descartarlo.
+    /// Cancelar deja todo como estaba; confirmar cierra y descarta (sin diálogo previo, no se pierde nada más).
     #[test]
-    fn cerrar_con_resultado_sin_leer_no_oculta_nada() {
+    fn cerrar_con_resultado_sin_leer_pide_descartarlo() {
         let mut app = App::default();
         app.explicit.insert("plataforma".into(), "/tmp/p".into());
         con_proyecto(&mut app, 1, Status::Exited);
         app.panes[0].resultado_pendiente = Some("revisión lista".into());
         let _ = crate::update(&mut app, Message::CloseWorkspace("plataforma".into()));
-        assert!(app.explicit.contains_key("plataforma"), "el proyecto sigue");
-        assert!(app.layouts.by_key.get("plataforma").is_none() || app.panes.len() == 1, "sus paneles siguen");
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("resultados sin leer")));
+        assert!(app.explicit.contains_key("plataforma"), "el proyecto sigue hasta confirmar");
+        assert_eq!(app.cerrar_proyecto.as_deref(), Some("plataforma"), "el diálogo pregunta");
+        assert!(app.cerrar_proyecto_descarte, "el diálogo ofrece descartar el resultado");
+        let _ = crate::update(&mut app, Message::CancelCloseWorkspace);
+        assert!(app.explicit.contains_key("plataforma") && !app.cerrar_proyecto_descarte, "cancelar no cambia nada");
+        let _ = crate::update(&mut app, Message::CloseWorkspace("plataforma".into()));
+        let _ = crate::update(&mut app, Message::ConfirmCloseWorkspace);
+        assert!(!app.explicit.contains_key("plataforma"), "confirmar cierra el proyecto");
+        assert!(!app.cerrar_proyecto_descarte, "el permiso se gasta al cerrar");
+    }
+
+    /// ⌘⇧W cierra el proyecto activo (pasa por el mismo diálogo); sin proyecto activo no hace nada.
+    #[test]
+    fn cmd_shift_w_cierra_el_proyecto_activo() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        app.selected = Some(1);
+        app.layouts.sync_nombrado(&crate::pane_nombres(&app));
+        let cmd_shift = iced::keyboard::Modifiers::COMMAND | iced::keyboard::Modifiers::SHIFT;
+        assert!(matches!(atajo(&app, &Key::Character("W".into()), cmd_shift), Some(Message::CloseWorkspace(k)) if k == "plataforma"));
+        let sin_proyecto = App::default();
+        assert!(atajo(&sin_proyecto, &Key::Character("W".into()), cmd_shift).is_none());
     }
 
     /// «+ Agregar» ofrece Terminal y solo los agentes instalados en el PATH del daemon; se elige con el teclado.

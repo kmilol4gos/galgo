@@ -984,17 +984,23 @@ pub fn close_confirm_panel(app: &App) -> Element<'_, Message> {
 pub fn cerrar_proyecto_panel<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let vivos = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key) && p.status != Status::Exited).count();
     let nombre = app.alias.get(key).cloned().unwrap_or_else(|| key.to_string());
-    let detalle = match vivos {
+    let mut detalle = match vivos {
+        0 => String::new(),
         1 => "Hay 1 panel en marcha. Al cerrarlo, su proceso termina.".to_string(),
         n => format!("Hay {n} paneles en marcha. Al cerrarlos, sus procesos terminan."),
     };
+    if app.cerrar_proyecto_descarte {
+        let sin_leer = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key) && p.resultado_pendiente.is_some()).count();
+        let nota = format!("{sin_leer} resultado(s) sin leer se descartan al cerrar.");
+        detalle = if detalle.is_empty() { nota } else { format!("{detalle}\n{nota}") };
+    }
     column![
         text(format!("¿Cerrar el proyecto «{nombre}»?")).size(15.0),
         text(detalle).size(theme::SMALL_SIZE).color(theme::apagado()),
         row![
             Space::with_width(Length::Fill),
             theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(theme::apagado())).padding([4, 12]).on_press(Message::CancelCloseWorkspace),
-            theme::btn(text("Cerrar  ⏎").size(theme::SMALL_SIZE).color(theme::fallido())).padding([4, 12]).on_press(Message::ConfirmCloseWorkspace),
+            theme::btn(text(if app.cerrar_proyecto_descarte { "Descartar y cerrar  ⏎" } else { "Cerrar  ⏎" }).size(theme::SMALL_SIZE).color(theme::fallido())).padding([4, 12]).on_press(Message::ConfirmCloseWorkspace),
         ]
         .spacing(8),
     ]
