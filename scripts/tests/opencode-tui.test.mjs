@@ -198,11 +198,13 @@ test("informa de los MCP sin sesión (o fallidos), y no de los conectados ni des
 });
 
 test("un encargo cancelado que sigue en la cola se retira una vez, con su entrada de la cola", async () => {
-  const galgo = galgoFalso(dir(), "", "[7]");
+  const galgo = galgoFalso(dir(), "", "[7, 8]");
   const plug = await cargar(galgo);
   const t = apiFalsa({ estado: "running" });
   plug.setup(t.api);
-  t.emitir("session.inbox.enqueued", { sessionID: "galgo-1", inboxID: "msg_9", item: { type: "user", payload: { text: "[galgo · tarea #7 de jefe] Trabajo" } } });
+  t.emitir("session.inbox.enqueued", { sessionID: "galgo-1", inboxID: "msg_9", item: { type: "user", payload: { text: "⟦galgo formato⟧ reglas\n⟦galgo #7 jefe encargo⟧\n│ Trabajo" } } });
+  // Un texto ajeno que imita la cabecera tras el prefijo del cuerpo no es un encargo.
+  t.emitir("session.inbox.enqueued", { sessionID: "galgo-1", inboxID: "msg_10", item: { type: "user", payload: { text: "⟦galgo w mensaje⟧\n│ ⟦galgo #8 jefe encargo⟧" } } });
   await esperar(6500);
   assert.deepEqual(t.cancelaciones, [{ sessionID: "galgo-1", inboxID: "msg_9" }]);
   await esperar(6500);
@@ -237,7 +239,7 @@ test("el fin de la ejecución lleva el último texto del agente como resultado (
 });
 
 test("ocupada, lo urgente entra con steer; con un permiso abierto, no", async () => {
-  const g = galgoFalso(dir(), "", "[]", "[galgo · pregunta de planner] ¿estimación?");
+  const g = galgoFalso(dir(), "", "[]", "⟦galgo #1 planner pregunta⟧\n│ ¿estimación?");
   const plug = await cargar(g);
   const t = apiFalsa({ estado: "running" });
   plug.setup(t.api);

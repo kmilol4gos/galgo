@@ -142,7 +142,8 @@ export default {
           break;
         case "session.inbox.enqueued": {
           const texto = String(data.item?.payload?.text ?? "");
-          const tarea = texto.match(/\[galgo · tarea #(\d+)/);
+          // La cabecera de un encargo de galgo, en su propia línea (puede ir tras las reglas del formato).
+          const tarea = texto.match(/^⟦galgo #(\d+) \S+ encargo⟧/m);
           if (tarea && data.inboxID) enCola.set(Number(tarea[1]), { sessionID: data.sessionID, inboxID: data.inboxID });
           break;
         }
