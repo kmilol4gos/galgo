@@ -374,8 +374,10 @@ struct App {
     build_daemon: Option<String>,
     /// Reinicio pedido con paneles vivos: (paneles que se cerrarán, de ellos Claude). Espera la confirmación de la persona.
     reinicio_confirmar: Option<(usize, usize)>,
-    /// Equipos que un agente acaba de crear y que la persona aún no ha visto: (creador, nombres, ids de sus paneles).
-    equipos_avisos: Vec<(String, Vec<String>, Vec<u32>)>,
+    /// Equipos que un agente acaba de crear y que la persona aún no ha visto.
+    equipos_avisos: Vec<AvisoEquipo>,
+    /// La pastilla del equipo muestra el texto de las instrucciones de cada agente creado.
+    equipo_instrucciones_abiertas: bool,
     /// Agentes recién creados por un equipo (ids) y cuándo empezó el resalte de 2 s.
     resaltes_equipo: Option<(Vec<u32>, std::time::Instant)>,
     /// Llegó un aviso mientras había una lectura en vuelo: al volver, se pide otra (el daemon no avisa dos veces del
@@ -638,6 +640,10 @@ enum Message {
     /// Fin del resalte de 2 s de los agentes nuevos; solo vale si es el resalte vigente (mismo instante).
     FinResalte(std::time::Instant),
     CerrarEquipo,
+    /// «Detener» del aviso de equipo: detiene a sus agentes (sin quitar paneles) y avisa a quien los creó.
+    DetenerEquipo,
+    /// «Ver instrucciones» del aviso de equipo: despliega o pliega el texto de cada agente creado.
+    AlternarInstrucciones,
     PedirReinicio,
     CancelarReinicio,
     ConfirmarReinicio,
@@ -3182,12 +3188,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 let creador = e["creador"].as_str().unwrap_or("").to_string();
                 let nombres: Vec<String> = e["nombres"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                 let ids: Vec<u32> = e["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
+                let instrucciones: Vec<(String, String)> = e["instrucciones"]
+                    .as_array()
+                    .map(|a| a.iter().map(|x| (x["nombre"].as_str().unwrap_or("").to_string(), x["texto"].as_str().unwrap_or("").to_string())).collect())
+                    .unwrap_or_default();
                 // Solo un equipo que no estaba en la lista resalta: el refresco los vuelve a leer.
-                let ya = app.equipos_avisos.iter().any(|(_, _, i)| *i == ids);
+                let ya = app.equipos_avisos.iter().any(|a| a.ids == ids);
                 if !ids.is_empty() && !ya {
                     tareas.push(resaltar(app, ids.clone()));
                 }
-                app.equipos_avisos.push((creador, nombres, ids));
+                app.equipos_avisos.push(AvisoEquipo { creador, nombres, ids, instrucciones });
             }
             Task::batch(tareas)
         }
@@ -3202,12 +3212,29 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if !app.equipos_avisos.is_empty() {
                 app.equipos_avisos.remove(0);
             }
+            app.equipo_instrucciones_abiertas = false;
             Task::none()
         }
         Message::CerrarEquipo => {
             // Cierra los paneles del equipo que se muestra (quitándolos de la lista) y deja el siguiente aviso, si lo hay.
-            let Some((_, _, ids)) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
-            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+            let Some(aviso) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
+            app.equipo_instrucciones_abiertas = false;
+            Task::batch(aviso.ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+        }
+        Message::DetenerEquipo => {
+            // Detiene a los agentes del equipo (sin quitar sus paneles) y avisa a quien los creó, por su terminal.
+            let Some(aviso) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
+            app.equipo_instrucciones_abiertas = false;
+            let mut tareas: Vec<Task<Message>> = aviso.ids.iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: false, descartar: false }, |_| Message::Echo)).collect();
+            if let Some(creador) = app.panes.iter().find(|p| p.name == aviso.creador).map(|p| p.name.clone()) {
+                let aviso_texto = format!("Galgo: la persona detuvo el equipo {}. Sus paneles siguen abiertos.", aviso.nombres.join(", "));
+                tareas.push(send_request(Request::Send { pane: creador, text: aviso_texto, enter: true }, |_| Message::Echo));
+            }
+            Task::batch(tareas)
+        }
+        Message::AlternarInstrucciones => {
+            app.equipo_instrucciones_abiertas = !app.equipo_instrucciones_abiertas;
+            Task::none()
         }
         Message::VersionLeida(Ok(v)) => {
             app.build_daemon = Some(v["build"].as_str().unwrap_or("desconocido").to_string());
@@ -5150,6 +5177,29 @@ pub fn texto_reinicio(paneles: usize, claudes: usize) -> String {
     }
 }
 
+/// Un equipo creado por un agente, tal como lo muestra la pastilla: quién lo creó, sus paneles y sus instrucciones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvisoEquipo {
+    pub creador: String,
+    pub nombres: Vec<String>,
+    pub ids: Vec<u32>,
+    /// (nombre, texto) de cada agente creado con instrucciones del creador.
+    pub instrucciones: Vec<(String, String)>,
+}
+
+/// Texto de una instrucción para la pastilla: sin caracteres de control (ni saltos ni secuencias de terminal), recortado.
+/// Se muestra como texto plano; no se interpreta nada.
+pub fn texto_visible(texto: &str) -> String {
+    const MAX: usize = 400;
+    let limpio: String = texto.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let limpio = limpio.split_whitespace().collect::<Vec<_>>().join(" ");
+    if limpio.chars().count() > MAX {
+        format!("{}…", limpio.chars().take(MAX).collect::<String>())
+    } else {
+        limpio
+    }
+}
+
 /// Aviso corto y no bloqueante de un equipo creado por un agente: «claude creó planner, impl y rev».
 /// Resalta 2 s los agentes nuevos: guarda sus ids y programa el fin (solo el resalte vigente se apaga).
 fn resaltar(app: &mut App, ids: Vec<u32>) -> Task<Message> {
@@ -5161,23 +5211,41 @@ fn resaltar(app: &mut App, ids: Vec<u32>) -> Task<Message> {
 fn aviso_equipo(app: &App) -> Element<'_, Message> {
     use iced::widget::{button, row, Space};
     use iced::Alignment;
-    let Some((creador, nombres, _)) = app.equipos_avisos.first() else {
+    let Some(aviso) = app.equipos_avisos.first() else {
         return Space::with_height(0).into();
     };
+    let nombres = &aviso.nombres;
     let lista = match nombres.len() {
         0 => String::new(),
         1 => nombres[0].clone(),
         n => format!("{} y {}", nombres[..n - 1].join(", "), nombres[n - 1]),
     };
-    let fila = row![
-        text(format!("{creador} creó {lista}")).size(theme::BODY_SIZE).color(theme::texto()),
+    let mut fila = row![
+        text(format!("{} creó {lista}", aviso.creador)).size(theme::BODY_SIZE).color(theme::texto()),
         button(text("Cerrar equipo").size(theme::SMALL_SIZE)).on_press(Message::CerrarEquipo).padding([4, 10]),
+        button(text("Detener").size(theme::SMALL_SIZE)).on_press(Message::DetenerEquipo).padding([4, 10]),
         button(text("Ocultar").size(theme::SMALL_SIZE)).on_press(Message::OcultarEquipo).padding([4, 10]),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
+    if !aviso.instrucciones.is_empty() {
+        let etiqueta = if app.equipo_instrucciones_abiertas { "Ocultar instrucciones" } else { "Ver instrucciones" };
+        fila = fila.push(button(text(etiqueta).size(theme::SMALL_SIZE)).on_press(Message::AlternarInstrucciones).padding([4, 10]));
+    }
+    let mut columna = column![fila].spacing(8);
+    if app.equipo_instrucciones_abiertas {
+        for (nombre, texto) in &aviso.instrucciones {
+            columna = columna.push(
+                column![
+                    text(nombre.clone()).size(theme::SMALL_SIZE).color(theme::texto_suave()),
+                    text(texto_visible(texto)).size(theme::SMALL_SIZE).color(theme::texto()),
+                ]
+                .spacing(2),
+            );
+        }
+    }
     // Pastilla flotante: centrada sobre el terminal, con el tamaño de su contenido (no ocupa todo el ancho).
-    let pastilla = container(fila)
+    let pastilla = container(columna)
         .padding([6, 8])
         .style(theme::card(theme::lateral()));
     container(pastilla).width(Length::Fill).center_x(Length::Fill).into()
@@ -7418,7 +7486,38 @@ mod tests {
     }
 
     /// F3: un equipo nuevo resalta sus agentes 2 s; repetir la lista no reinicia el resalte; un fin viejo no lo apaga.
+    /// Pastilla de equipo: las instrucciones llegan con el evento; «Ver instrucciones» las despliega; «Detener» quita el
+    /// aviso (la parte de red —parar agentes y avisar al creador— va en la tarea que devuelve).
     #[test]
+    fn la_pastilla_muestra_instrucciones_y_detener_quita_el_aviso() {
+        let mut app = App::default();
+        let equipo = serde_json::json!([{
+            "creador": "jefe", "nombres": ["a", "b"], "ids": [7, 8],
+            "instrucciones": [{ "nombre": "a", "texto": "revisa\u{1b}[31m el módulo" }, { "nombre": "b", "texto": "escribe" }]
+        }]);
+        let _ = update(&mut app, Message::EquiposLeidos(Ok(equipo)));
+        assert_eq!(app.equipos_avisos.len(), 1);
+        assert_eq!(app.equipos_avisos[0].instrucciones.len(), 2, "las instrucciones llegan con el aviso");
+        assert!(!app.equipo_instrucciones_abiertas, "plegadas por defecto");
+        let _ = update(&mut app, Message::AlternarInstrucciones);
+        assert!(app.equipo_instrucciones_abiertas, "Ver instrucciones las despliega");
+        let _ = update(&mut app, Message::DetenerEquipo);
+        assert!(app.equipos_avisos.is_empty(), "Detener quita el aviso");
+        assert!(!app.equipo_instrucciones_abiertas, "y pliega la lista");
+    }
+
+    /// El texto de una instrucción en la pastilla es plano: sin control (ESC, saltos), sin espacios dobles y recortado.
+    #[test]
+    fn el_texto_de_instruccion_no_interpreta_nada() {
+        let v = texto_visible("revisa\u{1b}[31m el\n\tmódulo \u{7}");
+        assert_eq!(v, "revisa [31m el módulo", "sin control, con espacios colapsados");
+        assert!(!v.chars().any(|c| c.is_control()));
+        let largo = "x".repeat(1000);
+        let r = texto_visible(&largo);
+        assert_eq!(r.chars().count(), 401, "400 caracteres y la elipsis");
+        assert!(r.ends_with('…'));
+    }
+
     fn equipo_nuevo_resalta_y_el_refresco_no_lo_reinicia() {
         let mut app = App::default();
         let equipo = serde_json::json!([{ "creador": "claude", "nombres": ["a", "b"], "ids": [7, 8] }]);

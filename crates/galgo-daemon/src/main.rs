@@ -3713,6 +3713,10 @@ impl Daemon {
             anotar_cierre(&registro_creacion(&e));
             st.equipos_nuevos.push(e);
             st.touch();
+            drop(st);
+            // Un aviso de estado: la GUI vuelve a pedir la lista y, con ella, EquiposNuevos. Sin él, un equipo cuyo
+            // aviso llega después del último `estado` no se mostraba.
+            self.notify.notify_waiters();
         }
         Ok(json!({ "creados": creados, "fallidos": fallidos }))
     }
@@ -5059,6 +5063,21 @@ mod worktree_tests {
 mod agente_tests {
     use super::*;
     use super::tests_fantasmas::{daemon_con, fantasma};
+
+    /// Guardar un equipo creado despierta el aviso de estado: la GUI pide otra vez `EquiposNuevos` y ve la pastilla.
+    #[tokio::test]
+    async fn guardar_equipo_nuevo_avisa_a_la_gui() {
+        let d = daemon_con(State { epoch: 3, ..State::default() });
+        let aviso = d.notify.notified();
+        tokio::pin!(aviso);
+        aviso.as_mut().enable();
+        {
+            let mut st = d.state.lock().unwrap();
+            st.equipos_nuevos.push(EquipoNuevo { creador: "jefe".into(), proyecto: "eq".into(), nombres: vec!["rev".into()], ids: vec![2], instrucciones: vec![("rev".into(), "revisa".into())] });
+        }
+        d.notify.notify_waiters();
+        tokio::time::timeout(Duration::from_millis(500), &mut aviso).await.expect("el aviso de estado se despierta");
+    }
 
     /// Lo que la GUI recibe en `List` (la entrada de `info`) de un agente creado por otro: sale como agente y con su
     /// programa, aunque se lance dentro de `zsh -i -c`.
