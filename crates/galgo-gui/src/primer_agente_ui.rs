@@ -77,12 +77,18 @@ pub fn panel<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
         tarjetas = tarjetas.push(tarjeta);
     }
     let nombre = proyecto::activa(app).unwrap_or_else(|| key.to_string());
-    let carpeta = app.explicit.get(key).map(|c| proyecto_nuevo::mostrar(std::path::Path::new(c), std::path::Path::new(&home_dir()))).unwrap_or_default();
+    let carpeta = app.proyecto_nuevo_carpeta.as_deref().map(|c| proyecto_nuevo::mostrar(std::path::Path::new(c), std::path::Path::new(&home_dir()))).unwrap_or_default();
+    let cancelar = button(text("Cancelar · Esc").size(theme::SMALL_SIZE + 1.0).color(theme::texto()))
+        .on_press(Message::CancelarPrimerAgente)
+        .padding([6, 12])
+        .style(|_, _| button::Style { background: Some(iced::Background::Color(theme::lateral())), text_color: theme::texto(), border: iced::Border { color: theme::borde(), width: 1.0, radius: theme::RADIUS.into() }, ..Default::default() });
     let pie = row![
         text("1 2 3 o ↑ ↓ y Enter · clic para elegir · OpenCode está en «+ Agregar»").size(theme::SMALL_SIZE).color(theme::apagado()),
         Space::with_width(Length::Fill),
         text(carpeta).size(theme::SMALL_SIZE).color(theme::apagado()),
+        cancelar,
     ]
+    .spacing(12)
     .align_y(iced::Alignment::Center);
     container(
         column![

@@ -411,6 +411,11 @@ struct App {
     renombrando: Option<(String, String)>,
     /// Proyecto recién creado: enseña la pista de cómo sumar agentes hasta la primera orden que se escribe en él.
     proyecto_nuevo: Option<String>,
+    /// Carpeta del proyecto nuevo mientras no ha elegido quién trabaja. Hasta que se elige, el proyecto no existe en
+    /// `explicit` ni en los diseños: cancelar no deja nada a medias.
+    proyecto_nuevo_carpeta: Option<String>,
+    /// Foco que había antes de «Nuevo proyecto», para restaurarlo si se cancela.
+    foco_antes_de_nuevo: Option<u32>,
     /// Último clic en el nombre de una píldora: para detectar el doble clic.
     pill_click: Option<(String, std::time::Instant)>,
     /// Pastilla de proyecto bajo el puntero (muestra su × en el hueco fijo).
@@ -603,6 +608,8 @@ enum Message {
     PrimerAgenteElegir(usize),
     /// Flechas arriba y abajo en esa pantalla.
     PrimerAgenteMover(isize),
+    /// Esc o «Cancelar» en «¿Quién va a trabajar?»: deshace el proyecto nuevo por completo.
+    CancelarPrimerAgente,
     /// Tab en el diálogo de proyecto nuevo: completa la carpeta, o pasa del nombre a la carpeta.
     NuevoProyectoTab,
     /// Shift+Tab: vuelve del campo de carpeta al nombre.
@@ -3804,8 +3811,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let Some(key) = proyecto::activa(app) else { return Task::none() };
             lanzar_agente_en(app, key, &programa)
         }
+        Message::CancelarPrimerAgente => {
+            // Solo antes de elegir: el proyecto aún no existe, así que basta con olvidar la carpeta y restaurar el foco.
+            if app.proyecto_nuevo_carpeta.take().is_some() {
+                app.proyecto_nuevo = None;
+                app.primer_sel = 0;
+                app.selected = app.foco_antes_de_nuevo.take().filter(|id| app.panes.iter().any(|p| p.id == *id));
+            }
+            Task::none()
+        }
         Message::PrimerAgenteElegir(i) => {
             let Some(key) = primer_agente_ui::clave(app) else { return Task::none() };
+            // Elegir es el punto en que el proyecto nace: su carpeta entra en `explicit` y luego se lanza el agente.
+            if let Some(carpeta) = app.proyecto_nuevo_carpeta.take() {
+                app.explicit.insert(key.clone(), carpeta);
+            }
             match primer_agente_ui::eleccion(app, i) {
                 Some(primer_agente_ui::Eleccion::Agente(programa)) => lanzar_agente_en(app, key, programa),
                 Some(primer_agente_ui::Eleccion::Terminal) => {
@@ -3844,8 +3864,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.nuevo_proyecto = None;
             let taken: Vec<&str> = app.explicit.keys().map(String::as_str).chain(app.layouts.by_key.keys().map(String::as_str)).collect();
             let key = launch::free_name(&limpio, &taken);
-            app.explicit.insert(key.clone(), cwd.clone());
+            // Aún no existe: se guarda su carpeta y el foco anterior. Nace al elegir quién trabaja (o se deshace al cancelar).
             app.proyecto_nuevo = Some(key.clone());
+            app.proyecto_nuevo_carpeta = Some(cwd);
+            app.foco_antes_de_nuevo = app.selected;
             app.primer_sel = 0;
             // El foco pasa al proyecto nuevo (sin panel): su pregunta queda a la vista, no la terminal de antes.
             app.selected = None;
@@ -4344,6 +4366,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 let n = primer_agente_ui::opciones(app).len();
                 return match &key {
                     Key::Named(Named::Enter) => update(app, Message::PrimerAgenteElegir(app.primer_sel)),
+                    Key::Named(Named::Escape) => update(app, Message::CancelarPrimerAgente),
                     Key::Named(Named::ArrowUp) => update(app, Message::PrimerAgenteMover(-1)),
                     Key::Named(Named::ArrowDown) => update(app, Message::PrimerAgenteMover(1)),
                     Key::Character(c) => match c.parse::<usize>() {
@@ -6055,8 +6078,12 @@ mod tests {
         }
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
         assert!(app.nuevo_proyecto.is_none(), "al crear, el campo se cierra");
-        assert!(app.explicit.contains_key("Plata"), "el proyecto nace con el nombre escrito: {:?}", app.explicit);
+        assert!(!app.explicit.contains_key("Plata"), "el proyecto no nace hasta elegir quién trabaja: {:?}", app.explicit);
         assert_eq!(app.proyecto_nuevo.as_deref(), Some("Plata"));
+        // Elegir (Terminal, la última tarjeta) es el punto en que nace.
+        let ultima = primer_agente_ui::opciones(&app).len() - 1;
+        let _ = update(&mut app, Message::PrimerAgenteElegir(ultima));
+        assert!(app.explicit.contains_key("Plata"), "al elegir, el proyecto nace: {:?}", app.explicit);
         let _ = update(&mut app, Message::AbrirNuevoProyecto);
         let _ = update(&mut app, Message::Event(key_press(Key::Character("x".into()), Some("x"))));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Escape), None)));
@@ -7047,6 +7074,23 @@ mod tests {
         assert!(INTERVALO_PANTALLA.as_millis() >= 50, "como mucho 20 por segundo");
     }
 
+    /// Nuevo proyecto → Esc en «¿Quién va a trabajar?»: no queda nada a medias, y el foco anterior vuelve.
+    #[test]
+    fn cancelar_quien_trabaja_deshace_el_proyecto_nuevo() {
+        let mut app = App::default();
+        app.panes = vec![crate::tests::pane_info(7, "previo", Status::Idle)];
+        app.selected = Some(7);
+        app.proyecto_nuevo = Some("Plata".into());
+        app.proyecto_nuevo_carpeta = Some(home_dir());
+        app.foco_antes_de_nuevo = Some(7);
+        app.selected = None;
+        assert!(primer_agente_ui::clave(&app).is_some(), "la pregunta está abierta");
+        let _ = update(&mut app, Message::CancelarPrimerAgente);
+        assert!(app.proyecto_nuevo.is_none(), "se olvida el proyecto");
+        assert!(!app.explicit.contains_key("Plata"), "no se creó nada");
+        assert_eq!(app.selected, Some(7), "vuelve el foco anterior");
+    }
+
     /// Regla general: toda capa modal captura el teclado (ninguna tecla llega al terminal) y Esc la cierra.
     #[test]
     fn cada_capa_modal_es_reconocida() {
@@ -8014,7 +8058,11 @@ mod nuevo_proyecto_flujo_tests {
         let _ = update(&mut app, Message::NuevoProyectoCarpeta(home.join("trabajo").display().to_string()));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
         assert!(app.nuevo_proyecto.is_none(), "con carpeta válida, el diálogo se cierra");
-        let carpeta = app.explicit.get("Tra").cloned().expect("el proyecto nace con su nombre");
+        // Hasta elegir quién trabaja, el proyecto no existe: su carpeta espera en el campo de pendiente.
+        assert!(!app.explicit.contains_key("Tra"), "sin elegir, no hay proyecto");
+        let ultima = primer_agente_ui::opciones(&app).len() - 1;
+        let _ = update(&mut app, Message::PrimerAgenteElegir(ultima));
+        let carpeta = app.explicit.get("Tra").cloned().expect("al elegir, el proyecto nace con su nombre");
         assert_eq!(std::path::PathBuf::from(&carpeta), home.join("trabajo").canonicalize().unwrap(), "recuerda su carpeta");
         // Un panel nuevo dentro del proyecto nace en su carpeta, no en la del panel enfocado.
         let app_ref = &app;
