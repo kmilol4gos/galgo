@@ -71,6 +71,10 @@ pub fn paso() -> Option<Task<Message>> {
             Task::batch([Task::done(Message::OpenSettings), Task::done(Message::SettingsSection(seccion))])
         }
         "tema" => Task::done(Message::AjustesTema(resto.trim().to_string())),
+        // Ajustes de terminal y tema, como los pondría la persona: fuente, tamaño en pt y acento.
+        "fuente" => Task::done(Message::AjustesFuente(resto.trim().to_string())),
+        "tamano" => Task::done(Message::AjustesTamanoFijo(resto.trim().parse().unwrap_or(14.0))),
+        "acento" => Task::done(Message::AjustesAcento(resto.trim().to_string())),
         "mapa" => Task::done(Message::AbrirMapa),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);

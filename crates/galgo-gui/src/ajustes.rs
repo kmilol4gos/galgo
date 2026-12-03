@@ -143,6 +143,10 @@ pub struct Ajustes {
 
 /// `~/.galgo/ajustes.toml`. `None` si no hay `HOME`.
 pub fn ruta_por_defecto() -> Option<PathBuf> {
+    // `GALGO_AJUSTES` aparta el archivo de ajustes (pruebas y capturas): así nada escribe en el HOME real.
+    if let Some(ruta) = std::env::var_os("GALGO_AJUSTES") {
+        return Some(PathBuf::from(ruta));
+    }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".galgo").join("ajustes.toml"))
 }
 

@@ -203,8 +203,8 @@ fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes) {
 
 /// Escribe ajustes.toml con los ajustes actuales (escritura atómica). Un fallo se muestra en la barra de error.
 fn guardar_ajustes(app: &mut App) {
-    // Los tests y la GUI de pruebas nunca escriben en ~/.galgo: esta función solo actúa en la app real.
-    if cfg!(any(test, feature = "pruebas")) {
+    // Los tests nunca escriben. La GUI de pruebas solo escribe si se le aparta el archivo (GALGO_AJUSTES): nunca en ~/.galgo.
+    if cfg!(test) || (cfg!(feature = "pruebas") && std::env::var_os("GALGO_AJUSTES").is_none()) {
         return;
     }
     let Some(ruta) = ajustes::ruta_por_defecto() else { return };
@@ -690,6 +690,8 @@ enum Message {
     OpenQuien,
     /// Ajustes > Terminal: tamaño (en pt, delta), altura de línea (delta), fuente en vivo, ligaduras, cursor.
     AjustesTamano(f32),
+    /// Tamaño fijo (en pt), desde la GUI de pruebas: `tamano N`.
+    AjustesTamanoFijo(f32),
     AjustesAltura(f32),
     AjustesFuente(String),
     AjustesLigaduras(bool),
@@ -3326,6 +3328,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AjustesTamano(d) => {
             app.ajustes.terminal.tamano = (app.ajustes.terminal.tamano + d).clamp(ajustes::TAMANO_MIN, ajustes::TAMANO_MAX);
+            aplicar_terminal(app);
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesTamanoFijo(pt) => {
+            app.ajustes.terminal.tamano = pt.clamp(ajustes::TAMANO_MIN, ajustes::TAMANO_MAX);
             aplicar_terminal(app);
             guardar_ajustes(app);
             Task::none()
