@@ -3669,9 +3669,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let nombres: Vec<String> = proyecto::paneles_de(app, &key).into_iter().filter(|p| p.retomable).map(|p| p.name.clone()).collect();
             Task::batch(nombres.into_iter().map(|n| retomar_ui::pedir(n, false)))
         }
-        Message::Retomado(nombre, Ok(_)) => {
+        Message::Retomado(nombre, Ok(v)) => {
             app.retomas_en_vuelo.remove(&nombre);
             app.retomas_auto.remove(&nombre);
+            // Sin sesión que reanudar, el daemon abrió uno nuevo en la misma carpeta y lo dice: «sesión anterior no disponible».
+            if let Some(aviso) = v["aviso"].as_str() {
+                app.error = Some(format!("{nombre}: {aviso}"));
+            }
             load_panes()
         }
         Message::Retomado(nombre, Err(e)) => {

@@ -86,9 +86,12 @@ impl InboxMsg {
 /// Solo en la memoria y en el estado guardado; retomar la lanza la persona.
 #[derive(Debug, Clone)]
 struct Retomable {
+    /// Vacío si el agente no llegó a dar su id (se abre uno nuevo en la misma carpeta).
     session_id: String,
     argv: Vec<String>,
     orquestado: bool,
+    /// claude | pi | opencode.
+    agente: String,
 }
 
 struct Pane {
@@ -163,9 +166,11 @@ struct Pane {
     formato_explicado: bool,
     /// Generación de la espera vigente: una espera nueva deja obsoleta a la anterior, así hay una sola por panel.
     espera_gen: u64,
-    /// Id de la sesión de Claude (llega por el hook de arranque) y los argumentos con que se lanzó: para retomarla.
+    /// Id de la sesión del agente (Claude por su hook; PI y OpenCode al arrancar) y el comando con que se lanzó: para retomarla.
     session_id: Option<String>,
     claude_argv: Option<Vec<String>>,
+    /// Agente de esa sesión: claude, pi u opencode.
+    session_agente: Option<String>,
     /// Sesión que se puede retomar tras un reinicio (ver `Retomable`). Nada se lanza solo.
     retomable: Option<Retomable>,
     /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
@@ -395,6 +400,7 @@ impl Pane {
             espera_gen: 0,
             session_id: None,
             claude_argv: None,
+            session_agente: None,
             retomable: None,
             hooked: false,
             profundidad_recibida: 0,
@@ -750,8 +756,9 @@ impl State {
         for i in abiertas {
             let (from, to, id) = (self.tasks[i].from, self.tasks[i].to, self.tasks[i].id);
             self.tasks[i].status = TaskStatus::Fallida;
-            self.tasks[i].summary = Some("el daemon se reinició antes de que terminara".into());
-            self.push(from, to, "failed", format!("tarea #{id}: el daemon se reinició y el agente ya no está; la tarea se da por fallida"));
+            // Cancelada por el reinicio: no queda colgada, y el remitente lo ve con su motivo.
+            self.tasks[i].summary = Some("cancelada: reinicio de galgo".into());
+            self.push(from, to, "failed", format!("tarea #{id} cancelada: reinicio de galgo (el agente ya no está)"));
         }
     }
 
@@ -1488,6 +1495,35 @@ impl State {
                     .is_some_and(|t| t.status == TaskStatus::Lista && self.es_agente(t.from)),
             estado_desde: p.estado_desde,
             texto: p.texto_hook.as_ref().filter(|(s, _)| *s == p.status).map(|(_, t)| t.clone()),
+        }
+    }
+}
+
+/// Qué escribir al retomar: la sesión guardada si existe (`sesion`), o un agente nuevo en la misma carpeta con aviso.
+struct PlanRetoma {
+    argv: Vec<String>,
+    orquestado: bool,
+    sesion: Option<String>,
+    aviso: Option<String>,
+}
+
+/// Decide la orden de retoma (sin tocar nada). `existe`: la sesión guardada se encontró en su agente.
+fn plan_de_retoma(nombre: &str, guardado: Option<Retomable>, argv_claude: Option<Vec<String>>, nueva: bool, existe: bool) -> Result<PlanRetoma> {
+    const SIN_SESION: &str = "sesión anterior no disponible: se abrió un agente nuevo en la misma carpeta";
+    match (guardado, nueva) {
+        (Some(r), false) if !r.session_id.is_empty() && existe => {
+            let argv = retomar::argv_retomar_agente(&r.agente, &r.argv, &r.session_id).map_err(|e| anyhow!(e))?;
+            Ok(PlanRetoma { argv, orquestado: r.orquestado, sesion: Some(r.session_id), aviso: None })
+        }
+        // Sin id, o con una sesión que ya no está: un agente nuevo en la misma carpeta, con aviso (nunca una shell muda).
+        (Some(r), false) => Ok(PlanRetoma { argv: r.argv, orquestado: false, sesion: None, aviso: Some(SIN_SESION.into()) }),
+        (None, false) => bail!("{nombre} no tiene una sesión conocida: puedes abrir una nueva"),
+        (r, true) => {
+            let argv = match r {
+                Some(r) => r.argv,
+                None => argv_claude.ok_or_else(|| anyhow!("no hay argumentos guardados para {nombre}"))?,
+            };
+            Ok(PlanRetoma { argv, orquestado: true, sesion: None, aviso: None })
         }
     }
 }
@@ -2399,6 +2435,7 @@ impl Daemon {
             espera_gen: 0,
             session_id: None,
             claude_argv: None,
+            session_agente: None,
             retomable: None,
             hooked: false,
             profundidad_recibida: 0,
@@ -2848,6 +2885,43 @@ impl Daemon {
         Ok(())
     }
 
+    /// OpenCode no deja elegir su id: se toma la sesión nueva de su carpeta (la que no existía al arrancar). Se busca
+    /// unos segundos, sin bloquear; el id se guarda en el panel para retomarla tras un reinicio.
+    fn capturar_sesion_opencode(self: &Arc<Self>, id: u32, cwd: Option<String>, argv: Vec<String>) {
+        let d = Arc::clone(self);
+        tokio::spawn(async move {
+            let Some(dir) = cwd else { return };
+            let antes: std::collections::HashSet<String> = tokio::task::spawn_blocking({
+                let dir = dir.clone();
+                move || retomar::sesiones_opencode(&dir)
+            })
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let ahora = tokio::task::spawn_blocking({
+                    let dir = dir.clone();
+                    move || retomar::sesiones_opencode(&dir)
+                })
+                .await
+                .unwrap_or_default();
+                if let Some(nueva) = ahora.into_iter().find(|s| !antes.contains(s)) {
+                    let mut st = d.state.lock().unwrap();
+                    if let Some(p) = st.panes.get_mut(&id) {
+                        p.session_id = Some(nueva);
+                        p.session_agente = Some("opencode".into());
+                        p.claude_argv = Some(argv.clone());
+                    }
+                    st.touch();
+                    d.notify.notify_waiters();
+                    return;
+                }
+            }
+        });
+    }
+
     async fn handle(self: &Arc<Self>, sender: Option<u32>, req: Request) -> Result<Value> {
         self.autorizar(sender, &req)?;
         match req {
@@ -2880,15 +2954,34 @@ impl Daemon {
                         (cwd, workspace)
                     }
                 };
-                let (id, inherited) = self.spawn_pane(name, cmd, cwd, manager, inject, rows, cols, workspace, None)?;
+                // PI: su sesión se fija al arrancar (`--session-id`); OpenCode: su id se lee de su CLI al poco.
+                let (cmd, sesion_pi) = if retomar::programa_base(&cmd) == "pi" {
+                    let (c, id) = retomar::argv_con_id_pi(&cmd);
+                    (c, Some(id))
+                } else {
+                    (cmd, None)
+                };
+                let es_opencode = retomar::programa_base(&cmd) == "opencode";
+                let argv_guardado = cmd.clone();
+                let (id, inherited) = self.spawn_pane(name, cmd, cwd.clone(), manager, inject, rows, cols, workspace, None)?;
                 let mut st = self.state.lock().unwrap();
                 if let Some(p) = st.panes.get_mut(&id) {
                     p.orquestador = orquestador;
                     // Un panel lanzado por un agente creado por otro hereda su marca: no escala lanzando otro panel.
                     p.creado_por_propuesta = propuesta.is_some() || lanzador_creado;
                     p.claude_argv = claude_argv;
+                    if let Some(sid) = sesion_pi {
+                        p.session_id = Some(sid);
+                        p.session_agente = Some("pi".into());
+                        p.claude_argv = Some(argv_guardado.clone());
+                    }
                 }
                 st.touch();
+                drop(st);
+                if es_opencode {
+                    self.capturar_sesion_opencode(id, cwd, argv_guardado.clone());
+                }
+                let st = self.state.lock().unwrap();
                 let mut v = serde_json::to_value(st.info(&st.panes[&id], self.orphan_secs))?;
                 v["inherited"] = json!(inherited);
                 Ok(v)
@@ -3313,6 +3406,7 @@ impl Daemon {
                     if let Some(s) = source.as_ref().filter(|s| s.agent == "claude").and_then(|s| s.session_id.clone()) {
                         if let Some(p) = st.panes.get_mut(&id) {
                             p.session_id = Some(s);
+                            p.session_agente = Some("claude".into());
                         }
                     }
                     if let Some(t) = texto_hook {
@@ -3413,8 +3507,9 @@ impl Daemon {
                 Ok(json!({ "escrito": true }))
             }
             Request::Retomar { pane, nueva } => {
-                let (id, sesion) = {
-                    let mut st = self.state.lock().unwrap();
+                // 1) Datos del panel y terminal libre, bajo el candado.
+                let (id, nombre, cwd, guardado, argv_claude) = {
+                    let st = self.state.lock().unwrap();
                     let id = st.resolve(&pane)?;
                     let p = &st.panes[&id];
                     if p.ghost || p.exited {
@@ -3424,38 +3519,49 @@ impl Daemon {
                     if !retomar::terminal_libre(p.fg_pid(), p.pid, p.linea_de_prompt_libre()) {
                         bail!("la terminal de {} está ocupada: hay algo corriendo o escribiendo; no se escribe nada", p.name);
                     }
-                    let (argv, orquestado, sesion) = match (&p.retomable, nueva) {
-                        (Some(r), false) => {
-                            if !retomar::sesion_valida(&r.session_id) {
-                                bail!("el id de sesión guardado no es válido: abre una nueva");
-                            }
-                            let config = retomar::carpeta_de_claude().ok_or_else(|| anyhow!("no encuentro la carpeta de Claude"))?;
-                            if !retomar::sesion_existe(&config, &r.session_id) {
-                                bail!("la sesión {} ya no está en Claude (su archivo no existe): ofrece abrir una nueva", r.session_id);
-                            }
-                            let argv = retomar::argv_retomar(&r.argv, &r.session_id).map_err(|e| anyhow!(e))?;
-                            (argv, r.orquestado, Some(r.session_id.clone()))
-                        }
-                        (None, false) => bail!("{} no tiene una sesión de Claude conocida: puedes abrir una nueva", p.name),
-                        (r, true) => {
-                            let base = match r {
-                                Some(r) => r.argv.clone(),
-                                None => p.claude_argv.clone().ok_or_else(|| anyhow!("no hay argumentos de Claude guardados para {}", p.name))?,
-                            };
-                            (base, true, None)
-                        }
-                    };
-                    let orden = retomar::orden_de_shell(&argv);
-                    let p = st.panes.get_mut(&id).unwrap();
-                    let input = p.input.clone();
-                    input.try_send(orden.into_bytes()).map_err(|_| anyhow!("no pude escribir en la terminal"))?;
-                    // Escrita la orden: la sesión queda consumida y el panel vuelve a ser el agente (orquestado si lo era).
-                    p.retomable = None;
-                    p.orquestador = orquestado;
-                    (id, sesion)
+                    (id, p.name.clone(), p.cwd_vivo(), p.retomable.clone(), p.claude_argv.clone())
                 };
+                // 2) ¿Se puede reanudar la sesión guardada? (archivos y CLI fuera del candado). Si no, se abre una nueva
+                //    en la misma carpeta y se avisa: nunca queda una shell muda.
+                let existe = match guardado.as_ref().filter(|r| !r.session_id.is_empty() && !nueva) {
+                    None => false,
+                    Some(r) => match r.agente.as_str() {
+                        "claude" => {
+                            retomar::sesion_valida(&r.session_id) && retomar::carpeta_de_claude().is_some_and(|c| retomar::sesion_existe(&c, &r.session_id))
+                        }
+                        "pi" => {
+                            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+                            cwd.as_deref().is_some_and(|c| retomar::sesion_pi_existe(&home, c, &r.session_id))
+                        }
+                        _ => {
+                            let (dir, sid) = (cwd.clone().unwrap_or_default(), r.session_id.clone());
+                            tokio::task::spawn_blocking(move || retomar::sesiones_opencode(&dir).contains(&sid)).await.unwrap_or(false)
+                        }
+                    },
+                };
+                let plan = plan_de_retoma(&nombre, guardado, argv_claude, nueva, existe)?;
+                let (argv, orquestado, sesion, aviso) = (plan.argv, plan.orquestado, plan.sesion, plan.aviso);
+                // 3) Escribir la orden, si la terminal sigue libre.
+                let orden = retomar::orden_de_shell(&argv);
+                let mut st = self.state.lock().unwrap();
+                if !st.panes.contains_key(&id) {
+                    bail!("el panel {nombre} ya no existe");
+                }
+                let p = st.panes.get_mut(&id).unwrap();
+                if !retomar::terminal_libre(p.fg_pid(), p.pid, p.linea_de_prompt_libre()) {
+                    bail!("la terminal de {nombre} está ocupada: hay algo corriendo o escribiendo; no se escribe nada");
+                }
+                let input = p.input.clone();
+                input.try_send(orden.into_bytes()).map_err(|_| anyhow!("no pude escribir en la terminal"))?;
+                // Escrita la orden: la sesión queda consumida y el panel vuelve a ser el agente (orquestado si lo era).
+                let agente = p.retomable.as_ref().map(|r| r.agente.clone()).unwrap_or_else(|| "claude".into());
+                p.retomable = None;
+                p.orquestador = orquestado;
+                if sesion.is_some() {
+                    p.session_agente = Some(agente);
+                }
                 self.notify.notify_waiters();
-                Ok(json!({ "id": id, "sesion": sesion }))
+                Ok(json!({ "id": id, "sesion": sesion, "aviso": aviso }))
             }
             Request::RecogerUrgentes => {
                 let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo recoge sus mensajes: esta llamada no viene de ninguno"))?;
@@ -4003,15 +4109,34 @@ impl Daemon {
                     (cmd, false, None)
                 }
             };
+            // PI fija su sesión al arrancar; OpenCode la toma de su CLI al poco (ver `capturar_sesion_opencode`).
+            let (argv, sesion_pi) = if programa == "pi" {
+                let (c, id) = retomar::argv_con_id_pi(&argv);
+                (c, Some(id))
+            } else {
+                (argv, None)
+            };
+            let es_opencode = programa == "opencode";
+            let argv_guardado = argv.clone();
             let orden: Vec<String> = argv.iter().map(|x| format!("'{}'", x.replace('\'', "'\\''"))).collect();
             let cmd = galgo_proto::orquestacion::en_shell(&shell, &orden.join(" "));
             match self.spawn_pane(a.nombre.clone(), cmd, Some(carpeta.clone()), None, false, 40, 140, Some(ws.clone()), None) {
                 Ok((id, _)) => {
-                    let mut st = self.state.lock().unwrap();
-                    if let Some(p) = st.panes.get_mut(&id) {
-                        p.orquestador = orquestado;
-                        p.creado_por_propuesta = true;
-                        p.claude_argv = claude_argv;
+                    {
+                        let mut st = self.state.lock().unwrap();
+                        if let Some(p) = st.panes.get_mut(&id) {
+                            p.orquestador = orquestado;
+                            p.creado_por_propuesta = true;
+                            p.claude_argv = claude_argv;
+                            if let Some(sid) = &sesion_pi {
+                                p.session_id = Some(sid.clone());
+                                p.session_agente = Some("pi".into());
+                                p.claude_argv = Some(argv_guardado.clone());
+                            }
+                        }
+                    }
+                    if es_opencode {
+                        self.capturar_sesion_opencode(id, Some(carpeta.clone()), argv_guardado.clone());
                     }
                     ids.push(id);
                     creados.push(json!({ "nombre": a.nombre, "programa": programa, "modelo": a.modelo }));
@@ -7309,11 +7434,34 @@ mod retomar_tests {
             session_id: "0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into(),
             argv: vec!["claude".into(), "--settings".into(), "{}".into()],
             orquestado: true,
+            agente: "claude".into(),
         });
         let d = daemon_con(st);
         let err = r.block_on(d.handle(None, Request::Retomar { pane: "1".into(), nueva: false })).unwrap_err().to_string();
         assert!(err.contains("ocupada"), "{err}");
         assert!(d.state.lock().unwrap().panes[&1].retomable.is_some(), "la sesión sigue guardada");
+    }
+
+    /// Sin sesión que se encuentre, el plan abre un agente nuevo con el mismo comando y avisa (no una shell muda).
+    #[test]
+    fn sin_sesion_el_plan_abre_uno_nuevo_con_aviso() {
+        let guardado = Retomable { session_id: "ses_viejo".into(), argv: vec!["opencode".into(), "--log-level".into(), "info".into()], orquestado: true, agente: "opencode".into() };
+        let plan = plan_de_retoma("rev", Some(guardado.clone()), None, false, false).unwrap();
+        assert_eq!(plan.argv, guardado.argv, "el mismo comando, sin --session");
+        assert!(plan.sesion.is_none());
+        assert!(plan.aviso.as_deref().is_some_and(|a| a.contains("sesión anterior no disponible")));
+        let sin_id = Retomable { session_id: String::new(), argv: vec!["pi".into()], orquestado: false, agente: "pi".into() };
+        assert!(plan_de_retoma("pi", Some(sin_id), None, false, false).unwrap().aviso.is_some(), "sin id, también avisa");
+    }
+
+    /// Con la sesión encontrada, el plan la reanuda y no avisa.
+    #[test]
+    fn con_sesion_encontrada_el_plan_la_reanuda() {
+        let guardado = Retomable { session_id: "ses_vivo".into(), argv: vec!["opencode".into()], orquestado: true, agente: "opencode".into() };
+        let plan = plan_de_retoma("rev", Some(guardado), None, false, true).unwrap();
+        assert_eq!(plan.argv, vec!["opencode", "--session", "ses_vivo"]);
+        assert_eq!(plan.sesion.as_deref(), Some("ses_vivo"));
+        assert!(plan.aviso.is_none() && plan.orquestado);
     }
 
     /// Retomar solo lo pide la persona: un panel no puede.
