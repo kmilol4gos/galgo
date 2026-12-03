@@ -2303,6 +2303,15 @@ async fn enviar_pendiente(pane: u32, pendiente: &mut Option<Box<Snapshot>>, sali
     }
 }
 
+/// Sustituye la vista pendiente por la nueva. Si la nueva no trae portapapeles, conserva el de la pendiente: el daemon
+/// ya dio por entregado ese texto (OSC 52) y no vuelve a mandarlo.
+fn sustituir_pendiente(pendiente: &mut Option<Box<Snapshot>>, mut nueva: Box<Snapshot>) {
+    if nueva.portapapeles.is_none() {
+        nueva.portapapeles = pendiente.as_mut().and_then(|p| p.portapapeles.take());
+    }
+    *pendiente = Some(nueva);
+}
+
 async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<Message>) -> WatchEnd {
     use iced::futures::SinkExt;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -2361,7 +2370,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
                         return WatchEnd::Cerrado;
                     }
                 } else {
-                    pendiente = Some(snap);
+                    sustituir_pendiente(&mut pendiente, snap);
                 }
             }
             Aviso::Inicio => {}
@@ -2907,17 +2916,22 @@ fn keep_focus_visible(app: &mut App) {
 
 fn update_inner(app: &mut App, message: Message) -> Task<Message> {
     match message {
-        Message::PaneSnapshot(id, snap) => {
+        Message::PaneSnapshot(id, mut snap) => {
             app.watch_down = false;
+            // El portapapeles (OSC 52) se aplica aunque la vista se descarte: el daemon ya lo dio por entregado.
+            let copiar = match snap.portapapeles.take() {
+                Some(texto) => copia_desde_programa(app, id, texto),
+                None => Task::none(),
+            };
             // Solo la vista en vivo del panel enfocado; una respuesta más nueva que la guardada es la que vale.
             if app.selected != Some(id) || app.scroll != 0 || !app.tamano_enviado.contains(&id) {
-                return Task::none();
+                return copiar;
             }
             if app.snap_gen.is_some_and(|g| snap.gen <= g) {
-                return Task::none();
+                return copiar;
             }
             // El límite de tasa de las vistas empujadas está en la suscripción (`watch_once`): aquí llega una cada 100 ms.
-            aplicar_vista(app, id, *snap)
+            Task::batch([copiar, aplicar_vista(app, id, *snap)])
         }
         Message::PantallaDiferida(id) => {
             app.pantalla_diferida = false;
@@ -7207,6 +7221,31 @@ mod tests {
         assert!(app.forzar_recarga, "y su pantalla se pide");
         let _ = update(&mut app, Message::Screen(2, 0, None, Ok(ScreenReply::Full(snap(&["primera"], tamano.1)))));
         assert!(app.snap.is_some(), "la primera lectura completa se pinta");
+    }
+
+    /// Hallazgo 4 (revisión 2): la vista pendiente que se sustituye conserva su portapapeles si la nueva no trae uno.
+    #[test]
+    fn el_limite_de_tasa_no_tira_un_portapapeles_pendiente() {
+        let mut pendiente: Option<Box<Snapshot>> = None;
+        let mut con_copia = snap(&["uno"], 40);
+        con_copia.portapapeles = Some("copiado".into());
+        sustituir_pendiente(&mut pendiente, Box::new(con_copia));
+        sustituir_pendiente(&mut pendiente, Box::new(snap(&["dos"], 41)));
+        let p = pendiente.as_ref().unwrap();
+        assert_eq!(p.gen, snap(&["dos"], 41).gen, "la vista nueva sustituye a la pendiente");
+        assert_eq!(p.portapapeles.as_deref(), Some("copiado"), "pero el texto copiado sobrevive");
+    }
+
+    /// Hallazgo 4: una vista empujada que se descarta (no es la del panel enfocado) aplica igualmente su copia.
+    #[test]
+    fn una_vista_descartada_aplica_su_copia() {
+        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle), pane_info(2, "b", Status::Idle)], selected: Some(1), window: (1100.0, 700.0), copia_osc52: true, ..Default::default() };
+        let mut s = snap(&["x"], 50);
+        s.portapapeles = Some("texto de b".into());
+        let _ = update(&mut app, Message::PaneSnapshot(2, Box::new(s)));
+        let aviso = app.aviso_copia.as_ref().expect("la copia se aplica aunque la vista no se pinte");
+        assert_eq!(aviso.1, "texto de b".chars().count());
+        assert!(app.snap.is_none() || app.selected == Some(1), "y la vista no se pinta");
     }
 
     /// Hallazgo 3 (revisión 2): al cerrarse el stream, la vista que esperaba al límite de tasa se envía antes de salir.
