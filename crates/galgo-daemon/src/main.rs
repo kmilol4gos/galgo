@@ -474,6 +474,9 @@ struct State {
     enfriamiento: std::collections::HashMap<u32, std::time::Instant>,
     /// Creaciones de equipo por agente (para el límite por hora). Solo en memoria.
     creaciones: std::collections::HashMap<u32, std::collections::VecDeque<std::time::Instant>>,
+    /// Nombres de agentes que se están creando ahora, por proyecto: cuentan para el tope y no se pueden repetir hasta que
+    /// la creación termine (reserva tomada con el candado; ver `State::reservar_creacion`). Solo en memoria.
+    creando: std::collections::HashMap<String, Vec<String>>,
     /// Equipos creados que la persona aún no ha visto: (creador, nombres, ids de sus paneles). Solo en memoria.
     equipos_nuevos: Vec<(String, Vec<String>, Vec<u32>)>,
     /// Tareas de las que ya se avisó al manager que su turno terminó sin cerrarlas (una vez por tarea). Solo en memoria.
@@ -3589,8 +3592,7 @@ impl Daemon {
     /// proyecto, tope de 6 por proyecto, nombres y modelos válidos, y un límite de creaciones por hora por agente. Un
     /// agente creado por otro no crea (no escala). Cada panel creado arranca como el lanzamiento de la GUI.
     fn crear_equipo(self: &Arc<Self>, from: u32, proyecto: Option<String>, agentes: Vec<galgo_proto::AgentePropuesto>) -> Result<Value> {
-        const MAX_CREACIONES_HORA: usize = 12;
-        let (ws, carpeta, nombres, ya_en_proyecto, creador) = {
+        let (ws, carpeta, validados, creador) = {
             let mut st = self.state.lock().unwrap();
             let p = st.panes.get(&from).ok_or_else(|| anyhow!("no encuentro tu panel"))?;
             if p.creado_por_propuesta {
@@ -3605,19 +3607,13 @@ impl Daemon {
             }
             let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
             let creador = p.name.clone();
-            let ya = st.panes.values().filter(|q| q.workspace.as_deref() == Some(ws.as_str()) && !q.exited && !q.ghost).count();
-            let nombres: Vec<String> = st.panes.values().map(|q| q.name.clone()).collect();
-            let ahora = std::time::Instant::now();
-            let hora = st.creaciones.entry(from).or_default();
-            while hora.front().is_some_and(|t| ahora.duration_since(*t) > Duration::from_secs(3600)) {
-                hora.pop_front();
-            }
-            if hora.len() >= MAX_CREACIONES_HORA {
-                bail!("ya has creado agentes {MAX_CREACIONES_HORA} veces en la última hora: espera un poco");
-            }
-            (ws, carpeta, nombres, ya, creador)
+            // Contar, validar y reservar con el mismo candado: dos llamadas a la vez no ven el mismo hueco.
+            let validados = st.reservar_creacion(from, &ws, &agentes, std::time::Instant::now())?;
+            (ws, carpeta, validados, creador)
         };
-        let validados = propuestas::validar_agentes(&agentes, &nombres, ya_en_proyecto)?;
+        // La reserva se suelta al salir de aquí, pase lo que pase: los paneles creados ya cuentan como vivos y los que
+        // fallaron dejan su hueco libre.
+        let _reserva = ReservaCreacion { daemon: Arc::clone(self), ws: ws.clone(), nombres: validados.iter().map(|a| a.nombre.clone()).collect() };
         let galgo = galgo_ejecutable();
         let sock = self.socket.to_string_lossy().into_owned();
         let mcp = std::path::Path::new(&galgo).parent().map(|d| d.join("galgo-mcp")).unwrap_or_else(|| "galgo-mcp".into()).to_string_lossy().into_owned();
@@ -3677,7 +3673,6 @@ impl Daemon {
         }
         if !creados.is_empty() {
             let mut st = self.state.lock().unwrap();
-            st.creaciones.entry(from).or_default().push_back(std::time::Instant::now());
             let nombres_creados: Vec<String> = creados.iter().filter_map(|c| c["nombre"].as_str().map(String::from)).collect();
             st.equipos_nuevos.push((creador, nombres_creados, ids));
             st.touch();
@@ -3972,6 +3967,21 @@ impl Daemon {
                 _ = lines.next_line() => return,
             }
         }
+    }
+}
+
+/// Reserva de una creación de agentes en curso: al soltarse, sus nombres dejan de contar como «en creación».
+struct ReservaCreacion {
+    daemon: Arc<Daemon>,
+    ws: String,
+    nombres: Vec<String>,
+}
+
+impl Drop for ReservaCreacion {
+    fn drop(&mut self) {
+        // Con el candado envenenado (un pánico en otro hilo) se libera igual: la reserva no debe quedar colgada.
+        let mut st = self.daemon.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.liberar_creacion(&self.ws, &self.nombres);
     }
 }
 
@@ -6383,6 +6393,79 @@ mod crear_equipo_tests {
         let d = daemon_con(st);
         let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("r1", "pi", None)] })).unwrap_err().to_string();
         assert!(err.contains("en la última hora"), "{err}");
+    }
+
+    /// Dos creaciones a la vez en el mismo proyecto no pasan las dos por el mismo hueco: contar, validar y reservar van
+    /// con el mismo candado. Ocho hilos piden 4 agentes cada uno en un proyecto con 2 vivos (tope 6): solo uno crea y el
+    /// proyecto nunca pasa de 6. Entre la reserva y la creación el candado se suelta (como al lanzar los paneles).
+    #[test]
+    fn creaciones_simultaneas_no_pasan_del_tope_del_proyecto() {
+        let mut st = State { epoch: 0, ..State::default() };
+        for (id, nombre) in [(1, "jefe1"), (2, "jefe2")] {
+            claude(&mut st, id, nombre);
+        }
+        let estado = Arc::new(Mutex::new(st));
+        let salida = Arc::new(std::sync::Barrier::new(8));
+        let hilos: Vec<_> = (0..8u32)
+            .map(|h| {
+                let (estado, salida) = (Arc::clone(&estado), Arc::clone(&salida));
+                std::thread::spawn(move || {
+                    let pedidos: Vec<_> = (0..4).map(|i| agente(&format!("h{h}-{i}"), "pi", None)).collect();
+                    salida.wait();
+                    let from = 1 + h % 2;
+                    let reservado = estado.lock().unwrap().reservar_creacion(from, "plataforma", &pedidos, std::time::Instant::now());
+                    let Ok(validados) = reservado else { return 0 };
+                    // «Lanzar» sin el candado: es la ventana en la que otra llamada podría colarse.
+                    std::thread::sleep(Duration::from_millis(30));
+                    let mut st = estado.lock().unwrap();
+                    for (i, a) in validados.iter().enumerate() {
+                        let id = 100 + h * 10 + i as u32;
+                        std::mem::forget(vivo(&mut st, id, &a.nombre, true, Status::Idle));
+                        st.panes.get_mut(&id).unwrap().workspace = Some("plataforma".into());
+                    }
+                    let nombres: Vec<String> = validados.iter().map(|a| a.nombre.clone()).collect();
+                    st.liberar_creacion("plataforma", &nombres);
+                    validados.len()
+                })
+            })
+            .collect();
+        let creados: usize = hilos.into_iter().map(|h| h.join().unwrap()).sum();
+        let st = estado.lock().unwrap();
+        let en_proyecto = st.panes.values().filter(|q| q.workspace.as_deref() == Some("plataforma")).count();
+        assert_eq!(creados, 4, "solo una de las ocho llamadas cabe");
+        assert_eq!(en_proyecto, propuestas::MAX_AGENTES_PROYECTO, "nunca más de 6 (sin la reserva se llegaba a 34)");
+        assert!(st.creando.is_empty(), "la reserva se soltó");
+    }
+
+    /// Lo que está en creación cuenta para el tope y su nombre está tomado; al soltarse, el hueco vuelve.
+    #[test]
+    fn lo_que_se_esta_creando_cuenta_y_su_nombre_esta_tomado() {
+        let r = rt();
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        st.creando.insert("plataforma".into(), vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+        let d = daemon_con(st);
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("e", "pi", None), agente("f", "pi", None)] })).unwrap_err().to_string();
+        assert!(err.contains("pasaría de 6"), "1 vivo + 4 en creación + 2 = 7: {err}");
+        let err = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("a", "pi", None)] })).unwrap_err().to_string();
+        assert!(err.contains("ya hay un panel llamado a"), "{err}");
+        let mut st = d.state.lock().unwrap();
+        st.liberar_creacion("plataforma", &["a".into(), "b".into(), "c".into(), "d".into()]);
+        assert!(st.creando.is_empty());
+        assert!(st.reservar_creacion(1, "plataforma", &[agente("a", "pi", None)], std::time::Instant::now()).is_ok(), "libre otra vez");
+    }
+
+    /// La guarda suelta la reserva aunque la creación termine antes de tiempo (error o pánico).
+    #[test]
+    fn la_reserva_se_suelta_al_salir() {
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        let d = daemon_con(st);
+        let validados = d.state.lock().unwrap().reservar_creacion(1, "plataforma", &[agente("x", "pi", None)], std::time::Instant::now()).unwrap();
+        let guarda = ReservaCreacion { daemon: Arc::clone(&d), ws: "plataforma".into(), nombres: validados.iter().map(|a| a.nombre.clone()).collect() };
+        assert_eq!(d.state.lock().unwrap().creando["plataforma"], ["x"]);
+        drop(guarda);
+        assert!(d.state.lock().unwrap().creando.is_empty());
     }
 
     /// Modelos según el programa: claude con los suyos, opencode sin modelo; también se comprueba antes de crear.
