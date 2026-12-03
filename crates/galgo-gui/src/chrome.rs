@@ -329,6 +329,8 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             numero = numero.push(dot(theme::bloqueado(), 7.0));
         }
         numero = numero.push(text(agentes.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()));
+        // La × de la tarjeta: visible siempre (no solo al pasar el puntero). Cierra el proyecto con su confirmación.
+        let cerrar = mouse_area(text("×").size(theme::SMALL_SIZE + 3.0).color(theme::texto_suave())).on_press(Message::CloseWorkspace(project.name.clone()));
         let fila = row![
             column![
                 text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
@@ -338,6 +340,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             .spacing(1)
             .width(Length::Fill),
             numero,
+            cerrar,
         ]
         .align_y(Alignment::Center)
         .spacing(6);

@@ -5414,7 +5414,8 @@ fn aviso_ciclo(app: &App) -> Option<Element<'_, Message>> {
         fila = fila.push(button(text("Seguir  ⌘⇧S").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws.clone(), accion: "seguir".into() }).padding([4, 10]));
         fila = fila.push(button(text("Parar  ⌘⇧P").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws, accion: "parar".into() }).padding([4, 10]));
     }
-    Some(container(fila).padding([6, 12]).width(Length::Fill).into())
+    // Sobre el terminal, no sobre la barra lateral: el margen izquierdo es el de la columna del terminal.
+    Some(container(fila).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 12.0, right: 12.0 }).width(Length::Fill).into())
 }
 
 fn aviso_equipo(app: &App) -> Element<'_, Message> {
@@ -5541,7 +5542,7 @@ fn view(app: &App) -> Element<'_, Message> {
     ];
     let mut avisos_col = column![aviso_version(app), aviso_equipo(app)];
     if let Some(ciclo) = aviso_ciclo(app) {
-        avisos_col = avisos_col.push(ciclo);
+        avisos_col = avisos_col.push(container(ciclo).padding(iced::Padding { top: 0.0, bottom: 0.0, left: area_x(), right: OUTER_PAD }));
     }
     let avisos = container(avisos_col)
         .width(Length::Fill)
