@@ -182,6 +182,25 @@ pub fn borde_de_proyecto(activo: bool) -> Color {
     if activo { theme::acento() } else { theme::borde() }
 }
 
+/// La línea de vistazo de un proyecto: «trabajan: a, b · vuelta 12/30 · 3 tareas · te necesita · ⎇ main ●».
+pub fn linea_de_proyecto(trabajando: &[String], vuelta: Option<(u32, u32)>, tareas: usize, necesita: bool, git: Option<&str>) -> String {
+    let mut partes: Vec<String> = Vec::new();
+    if necesita {
+        partes.push("te necesita".into());
+    }
+    partes.push(if trabajando.is_empty() { "nadie trabaja".into() } else { format!("trabajan: {}", trabajando.join(", ")) });
+    if let Some((v, l)) = vuelta {
+        partes.push(format!("vuelta {v}/{l}"));
+    }
+    if tareas > 0 {
+        partes.push(format!("{tareas} tarea{}", if tareas == 1 { "" } else { "s" }));
+    }
+    if let Some(g) = git {
+        partes.push(g.to_string());
+    }
+    partes.join(" · ")
+}
+
 /// Cabecera del grupo «Terminados»: su cuenta y «Limpiar», que quita de la barra los paneles cerrados (un clic).
 fn cabecera_terminados(n: usize) -> Element<'static, Message> {
     let limpiar = theme::btn(text("Limpiar").size(theme::SMALL_SIZE).color(theme::texto_suave())).padding([2, 8]).on_press(Message::LimpiarTerminados);
@@ -293,6 +312,18 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             .unwrap_or_default();
         let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
         let activo = seleccionado.as_deref() == Some(project.name.as_str());
+        // Una línea de vistazo (paso 3): quién trabaja, vuelta del jefe, tareas abiertas, si te necesita; y la rama de git.
+        let trabajando: Vec<String> = project.workspaces.iter().flat_map(|w| w.panes.iter()).filter(|p| p.status == Status::Working).map(|p| p.name.clone()).collect();
+        let nombres: Vec<&str> = project.workspaces.iter().flat_map(|w| w.panes.iter()).map(|p| p.name.as_str()).collect();
+        let tareas = app.tareas.iter().filter(|t| t.status.abierta() && (nombres.contains(&t.from.as_str()) || nombres.contains(&t.to.as_str()))).count();
+        let vuelta = app
+            .vueltas
+            .iter()
+            .find(|v| v.jefe.is_some() && (v.en_pausa || v.vuelta > 0) && v.workspace.as_deref().and_then(|w| w.split('/').next()) == Some(project.name.as_str()))
+            .map(|v| (v.vuelta, v.limite));
+        let cwd_completo = project.workspaces.first().and_then(|w| w.panes.first()).and_then(|p| p.cwd.clone()).unwrap_or_default();
+        let git = app.git.get(&cwd_completo).cloned().flatten().map(|e| git_estado::etiqueta(&e));
+        let linea = linea_de_proyecto(&trabajando, vuelta, tareas, necesita, git.as_deref());
         let mut numero = row![].spacing(6).align_y(Alignment::Center);
         if necesita {
             numero = numero.push(dot(theme::bloqueado(), 7.0));
@@ -302,6 +333,7 @@ fn sidebar_list(app: &App) -> Element<'_, Message> {
             column![
                 text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
                 text(sidebar::recortar(&carpeta, 26)).size(theme::SMALL_SIZE).color(theme::apagado()).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
+                text(sidebar::recortar(&linea, 40)).size(theme::SMALL_SIZE).color(if necesita { theme::bloqueado() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None),
             ]
             .spacing(1)
             .width(Length::Fill),
@@ -494,15 +526,8 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
         }
     }
     fila = fila.push(nombre);
-    // Hueco fijo para la ×: transparente hasta que el puntero está sobre la pastilla.
-    let sobre = app.pill_hover.as_deref() == Some(key.as_str());
-    let cruz = if sobre {
-        let x: Element<'a, Message> = text("×").size(14.0).color(theme::apagado()).into();
-        mouse_area(x).on_press(Message::CloseWorkspace(key.clone())).into()
-    } else {
-        let x: Element<'a, Message> = text("×").size(14.0).color(iced::Color::TRANSPARENT).into();
-        x
-    };
+    // La × siempre visible (paso 3: nada escondido tras el puntero). Cierra el proyecto con su confirmación; ⌘⇧W hace lo mismo.
+    let cruz: Element<'a, Message> = mouse_area(text("×").size(14.0).color(theme::apagado())).on_press(Message::CloseWorkspace(key.clone())).into();
     fila = fila.push(Space::with_width(Length::Fixed(10.0))).push(container(cruz).width(Length::Fixed(12.0)).center_x(Length::Fixed(12.0)));
     // Foco: la pastilla del proyecto del panel enfocado lleva un borde de acento (el foco de teclado sigue al panel).
     // Mientras su pregunta «¿Quién va a trabajar?» es lo que se ve, la píldora del proyecto vacío también lleva el acento.
@@ -1638,6 +1663,14 @@ mod carpeta_proyecto_tests {
     fn el_borde_del_proyecto_seleccionado_es_el_acento() {
         assert_eq!(borde_de_proyecto(true), theme::acento());
         assert_ne!(borde_de_proyecto(true), theme::bloqueado(), "miel sería el color de «necesita decisión»");
+    }
+
+    /// La línea de vistazo dice quién trabaja, la vuelta, las tareas, si te necesita y la rama.
+    #[test]
+    fn la_linea_del_proyecto_dice_lo_que_pasa_de_un_vistazo() {
+        let trabajan = vec!["rev".to_string(), "impl".to_string()];
+        assert_eq!(linea_de_proyecto(&trabajan, Some((12, 30)), 3, true, Some("⎇ main ●")), "te necesita · trabajan: rev, impl · vuelta 12/30 · 3 tareas · ⎇ main ●");
+        assert_eq!(linea_de_proyecto(&[], None, 1, false, None), "nadie trabaja · 1 tarea");
     }
 
     /// Captura: bajo el proyecto no sale la ruta entera (/private/tmp/…), sino la carpeta final.

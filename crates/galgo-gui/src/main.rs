@@ -17,6 +17,7 @@ mod cajas;
 mod chrome;
 mod launch;
 mod fonts;
+mod git_estado;
 mod layout;
 mod palette;
 mod proyecto;
@@ -421,6 +422,10 @@ struct App {
     equipos_avisos: Vec<AvisoEquipo>,
     /// Iteración automática de cada proyecto (vuelta, pausa, jefe, turno), tal como la reporta el daemon.
     vueltas: Vec<galgo_proto::VueltasInfo>,
+    /// Rama y cambios sin commit de cada carpeta de proyecto, leídos en un hilo de trabajo (paso 3).
+    git: std::collections::HashMap<String, Option<git_estado::Estado>>,
+    /// Cuándo se pidió por última vez el estado de cada carpeta (para no releerla en cada tick).
+    git_pedido: std::collections::HashMap<String, std::time::Instant>,
     /// Retomas automáticas tras un reinicio: intentos por panel (nombre). Se corta a los `RETOMA_INTENTOS` intentos.
     retomas_auto: std::collections::HashMap<String, u8>,
     /// Retomas automáticas pedidas y sin respuesta: no se pide otra mientras tanto.
@@ -689,6 +694,8 @@ enum Message {
     EquiposLeidos(Result<serde_json::Value, String>),
     /// Vueltas de los proyectos (se piden en cada tick de la lista).
     VueltasLeidas(Result<serde_json::Value, String>),
+    /// Estado de git de una carpeta de proyecto (leído fuera del hilo de la interfaz).
+    GitLeido(String, Option<git_estado::Estado>),
     /// Seguir o Parar la iteración de un proyecto (solo la persona; ⌘⇧S / ⌘⇧P o los botones de la pastilla).
     AccionVueltas { workspace: String, accion: String },
     AccionVueltasHecha(Result<serde_json::Value, String>),
@@ -3286,6 +3293,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::VueltasLeidas(Err(_)) => Task::none(),
+        Message::GitLeido(carpeta, estado) => {
+            app.git.insert(carpeta, estado);
+            Task::none()
+        }
         Message::AccionVueltas { workspace, accion } => send_request(Request::AccionVueltas { workspace: Some(workspace), accion }, Message::AccionVueltasHecha),
         // Tras Seguir/Parar se vuelve a leer el estado: la pastilla refleja lo que el daemon dejó.
         Message::AccionVueltasHecha(_) => send_request(Request::Vueltas, Message::VueltasLeidas),
@@ -3393,6 +3404,20 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let equipos = send_request(Request::EquiposNuevos, Message::EquiposLeidos);
             let vueltas = send_request(Request::Vueltas, Message::VueltasLeidas);
             retomas.push(load_panes());
+            // Rama y cambios de cada carpeta de proyecto, cada 10 s como mucho, en un hilo de trabajo (no bloquea la interfaz).
+            let ahora = std::time::Instant::now();
+            let carpetas: std::collections::BTreeSet<String> = app.panes.iter().filter_map(|p| p.cwd.clone()).collect();
+            for carpeta in carpetas {
+                let vencida = app.git_pedido.get(&carpeta).is_none_or(|t| ahora.duration_since(*t) >= std::time::Duration::from_secs(10));
+                if vencida {
+                    app.git_pedido.insert(carpeta.clone(), ahora);
+                    let c = carpeta.clone();
+                    retomas.push(Task::perform(
+                        async move { tokio::task::spawn_blocking(move || git_estado::leer(std::path::Path::new(&c))).await.ok().flatten() },
+                        move |e| Message::GitLeido(carpeta.clone(), e),
+                    ));
+                }
+            }
             retomas.extend([load_limits(), cargar_tareas(), cargar_preguntas(), programas, version, equipos, vueltas]);
             Task::batch(retomas)
         }
