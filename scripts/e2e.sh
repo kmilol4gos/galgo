@@ -1701,7 +1701,8 @@ fi
 for p in tenue153 normal153 sh153 rec153 ver153; do galgo kill "$p" --remove >/dev/null 2>&1; done
 export PATH="$ANTES_PATH"; unset ANTES_PATH
 
-echo "154. freno de turnos (5 automáticos), el manager que lee su inbox confirma, y un Enter omitido con el agente bloqueado (revisión 22)"
+echo "154. pausa al tope de vueltas (5 aquí; 30 por defecto), Seguir y Parar, el manager que lee su inbox confirma, y un Enter omitido con el agente bloqueado (revisión 22)"
+export GALGO_TOPE_VUELTAS=5
 export GALGO_SOCKET="$TMP/c154/g.sock"; mkdir -p "$TMP/c154" "$TMP/fake154" && chmod 700 "$TMP/c154"
 # Manager falso: termina cada turno con Stop y, si recibe la línea LEER, consulta su propio inbox (lo que confirma).
 cat > "$TMP/fake154/claude" <<FAKE_EOF
@@ -1738,20 +1739,39 @@ for i in 1 2 3 4 5; do
 done
 [ $ok = 1 ]; check "cinco resultados automáticos seguidos llegan al manager" $?
 galgo send w154 'galgo done --summary "r6"' >/dev/null; sleep 8
-galgo read m154 | tr '\n' ' ' | grep -q "│ r6"; [ $? -ne 0 ]; check "el sexto espera en la bandeja (freno de turnos)" $?
+galgo read m154 | tr '\n' ' ' | grep -q "│ r6"; [ $? -ne 0 ]; check "el sexto espera en la bandeja (proyecto en pausa)" $?
 galgo inbox --pane m154 | grep -q "r6"; check "el sexto sigue visible en galgo inbox" $?
-galgo tasks --pane m154 2>&1 | grep -q "freno de turnos"; check "galgo tasks avisa del freno" $?
+galgo tasks --pane m154 2>&1 | grep -q "en pausa"; check "galgo tasks avisa de la pausa" $?
+galgo vueltas | grep -q "m154 · vuelta 5/5.*EN PAUSA"; check "galgo vueltas: jefe, vuelta 5/5 y en pausa" $?
 galgo send m154 "LEER" --no-enter >/dev/null; sleep 0.5
 galgo send m154 "" >/dev/null; sleep 8
 grep -q "r6" "$TMP/fake154/leido" 2>/dev/null; check "el manager lee su inbox por sí mismo (galgo inbox dentro del panel)" $?
 galgo read m154 | tr '\n' ' ' | grep -q "│ r6"; [ $? -ne 0 ]; check "lo que el manager leyó no se vuelve a pegar (confirmado al leerlo él)" $?
 galgo inbox --pane m154 | grep -q "r6"; [ $? -ne 0 ]; check "después de leerlo ya no aparece en el inbox" $?
+# Otra vez al tope (la persona lo puso a cero al escribir): Seguir reanuda con un solo gesto.
+for i in 7 8 9 10 11; do
+  galgo send w154 "galgo done --summary \"r$i\"" >/dev/null
+  ok=0; for k in $(seq 1 100); do galgo read m154 | tr '\n' ' ' | grep -q "│ r$i" && { ok=1; break; }; sleep 0.25; done
+  [ $ok = 1 ] || break
+done
+galgo send w154 'galgo done --summary "r12"' >/dev/null; sleep 6
+galgo read m154 | tr '\n' ' ' | grep -q "│ r12"; [ $? -ne 0 ] && [ $ok = 1 ]; check "tras cinco más, el proyecto vuelve a quedar en pausa" $?
+WS154=$(galgo --json vueltas | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["workspace"] or "")')
+galgo vueltas seguir --workspace "$WS154" >/dev/null
+ok=0; for k in $(seq 1 60); do galgo read m154 | tr '\n' ' ' | grep -q "│ r12" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "Seguir reanuda: lo que esperaba entra" $?
+# Parar: cancela las tareas abiertas del proyecto sin cerrar paneles.
+galgo send w154 'galgo delegate m154 "tarea154"' >/dev/null; sleep 1
+galgo vueltas parar --workspace "$WS154" | grep -q "tareas canceladas: 1"; check "Parar cancela la tarea abierta" $?
+galgo tasks 2>&1 | grep -q "tarea154" && galgo tasks 2>&1 | grep "tarea154" | grep -q "fallida"; check "la tarea queda fallida en el registro" $?
+galgo ls | grep -q "m154" && galgo ls | grep -q "w154"; check "Parar no cierra paneles" $?
 galgo spawn rec154 -- "$TMP/fake154/rec/claude" >/dev/null; sleep 1
 galgo status blocked --pane rec154 >/dev/null
 out=$(galgo send rec154 "hola" 2>&1); sleep 1
 echo "$out" | grep -q "no se envió el Enter"; check "un agente bloqueado no recibe el Enter diferido, y galgo send lo dice" $?
 grep -qxF "b'hola'" "$TMP/fake154/trozos" && ! grep -qxF "b'\\r'" "$TMP/fake154/trozos"; check "el texto sí se escribió y el \\r no" $?
 for p in m154 w154 rec154; do galgo kill "$p" --remove >/dev/null 2>&1; done
+GALGO_SOCKET="$TMP/c154/g.sock" galgo stop >/dev/null 2>&1; unset GALGO_TOPE_VUELTAS
 export GALGO_SOCKET="$TMP/galgo.sock"
 
 echo "155. un panel terminado con un resultado sin confirmar no se quita en silencio: kill --remove se niega; con --descartar se quita y lo dice"
