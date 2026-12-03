@@ -187,4 +187,11 @@ Para verificar cualquier opción de tu versión, usa `galgo --help` y la ayuda d
 - Un panel con sesión de Claude guardada se retoma solo al volver galgo (`claude --resume <id>` con sus mismos argumentos). Si la terminal aún está ocupada, se reintenta unas veces sin avisar.
 - Si la sesión ya no existe, la barra avisa: abre una nueva con «Nueva».
 - Los paneles cerrados van al grupo «Terminados» de la barra; «Limpiar» los quita.
-- Pendiente: PI y OpenCode aún no se retoman solos (solo Claude guarda su sesión).
+- PI y OpenCode también guardan su sesión y se retoman igual que Claude. Sin sesión (o si ya no existe), se abre un agente nuevo en la misma carpeta con el aviso «sesión anterior no disponible». Esta ruta está cubierta por tests; no se ha probado en vivo con PI ni con OpenCode.
+- Las tareas abiertas al reiniciar quedan canceladas con el motivo «reinicio de galgo».
+
+## Vistazo de proyectos
+
+- Cada proyecto de la barra lateral tiene una línea: quién trabaja (`trabajan: …`), la vuelta del jefe (`vuelta N/30`), las tareas abiertas, `te necesita` si un agente espera a la persona, y la rama de git de su carpeta con `●` si hay cambios sin confirmar. La rama se lee fuera de la interfaz, cada 10 s como mucho.
+- La `×` de la tarjeta cierra el proyecto (con confirmación si hay resultados sin leer). También está en `Cmd+K` como «Cerrar proyecto».
+- Mientras el jefe itera, la pastilla sobre el terminal muestra `jefe · vuelta N/30 · turno de X`. Al llegar al tope (30 vueltas por defecto) pausa y ofrece `Seguir` (`Cmd+Shift+S`) o `Parar` (`Cmd+Shift+P`).
