@@ -101,4 +101,4 @@ if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000004) != 0:
     sys.exit(f"No se pudo crear {sys.argv[2]}: {os.strerror(err)}")
 PY
 printf 'Bundle creado: %s\n' "$OUTPUT"
-echo 'Puedes moverlo a /Applications o ~/Applications y abrirlo desde Finder o Spotlight.'
+echo 'Muévelo a /Applications y enlaza la terminal a él: scripts/install.sh --enlazar-app /Applications/galgo.app'

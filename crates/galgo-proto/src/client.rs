@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-/// Conecta al daemon. Si no está corriendo, arranca `galgod` (hermano del ejecutable actual)
+/// Conecta al daemon. Si no está corriendo, arranca `galgod` (hermano del ejecutable actual, ver `ruta_galgod`)
 /// y espera a que acepte conexiones.
 pub fn connect() -> Result<UnixStream> {
     let path = socket_path();
@@ -23,7 +23,7 @@ pub fn connect() -> Result<UnixStream> {
         .custom_flags(libc::O_NOFOLLOW).open(&log_path)
         .with_context(|| format!("no pude abrir {}", log_path.display()))?;
     log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    let galgod = std::env::current_exe()?.with_file_name("galgod");
+    let galgod = ruta_galgod(&std::env::current_exe()?);
     let mut cmd = Command::new(&galgod);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log));
     // Sesión propia: un daemon arrancado desde un panel no debe morir con el `kill` de ese panel.
@@ -50,6 +50,13 @@ pub fn connect() -> Result<UnixStream> {
     bail!("el daemon no respondió en {}; log {}:\n{}", path.display(), log_path.display(), tail)
 }
 
+/// El `galgod` que arranca un `galgo` o `galgo-mcp`: el hermano del ejecutable **resuelto**. Si `~/.galgo/bin/galgo` es un
+/// enlace al bundle (`install.sh --enlazar-app`), el daemon sale del bundle, junto a su `galgo-gui`, y el daemon la
+/// reconoce como la persona. Si no se puede resolver, el hermano de la ruta tal cual.
+pub fn ruta_galgod(exe: &std::path::Path) -> std::path::PathBuf {
+    exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf()).with_file_name("galgod")
+}
+
 /// Envía una solicitud y espera su respuesta (una línea JSON por sentido).
 pub fn request(req: &Request) -> Result<Response> {
     let mut stream = connect()?;
@@ -62,4 +69,36 @@ pub fn request(req: &Request) -> Result<Response> {
         bail!("el daemon cerró la conexión sin responder");
     }
     Ok(serde_json::from_str(&reply)?)
+}
+
+#[cfg(test)]
+mod ruta_tests {
+    use super::ruta_galgod;
+
+    /// El daemon que se arranca es el hermano del ejecutable resuelto: un `galgo` enlazado al bundle arranca el
+    /// `galgod` del bundle; uno copiado, el de su carpeta; uno que no existe, el hermano de la ruta dada.
+    #[test]
+    fn el_daemon_es_el_hermano_del_ejecutable_resuelto() {
+        let base = std::env::temp_dir().join(format!("galgo-ruta-galgod-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let bundle = base.join("galgo.app/Contents/MacOS");
+        let bin = base.join("home/.galgo/bin");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        for n in ["galgo", "galgod"] {
+            std::fs::write(bundle.join(n), "x").unwrap();
+        }
+        let bundle = bundle.canonicalize().unwrap();
+        // Enlace en ~/.galgo/bin → bundle: el daemon del bundle.
+        std::os::unix::fs::symlink(bundle.join("galgo"), bin.join("galgo")).unwrap();
+        assert_eq!(ruta_galgod(&bin.join("galgo")), bundle.join("galgod"), "enlazado al bundle");
+        // Directo en el bundle.
+        assert_eq!(ruta_galgod(&bundle.join("galgo")), bundle.join("galgod"), "dentro del bundle");
+        // Copia (sin bundle): el de su propia carpeta.
+        std::fs::write(bin.join("galgo-mcp"), "x").unwrap();
+        assert_eq!(ruta_galgod(&bin.join("galgo-mcp")), bin.canonicalize().unwrap().join("galgod"), "instalación sin bundle");
+        // Ruta que no existe: el hermano tal cual, sin fallar.
+        assert_eq!(ruta_galgod(&base.join("no/galgo")), base.join("no/galgod"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

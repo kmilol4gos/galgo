@@ -28,7 +28,7 @@ open galgo.app
 
 `install.sh` compila `galgo`, `galgod`, `galgo-mcp` y `galgo-gui` en release. El directorio predeterminado de los cuatro binarios es `~/.galgo/bin`; si defines `PREFIX`, es **el directorio exacto de binarios**, no su padre. El script imprime cómo añadirlo al PATH y no cambia `.zshrc`. Para un destino distinto usa el mismo `PREFIX` al crear la app. `make-app.sh` crea `./galgo.app`, con sus propios binarios, y no reemplaza una app existente; consulta `scripts/make-app.sh --help` para elegir otra salida.
 
-También puedes extraer un tarball de release para la arquitectura indicada y abrir el `galgo.app` incluido. Mueve la app a `~/Applications` si quieres encontrarla desde Finder, Spotlight o el Dock. La app no está firmada ni notarizada y macOS puede pedir autorización. Al abrirla, se conecta al daemon existente o lo arranca. Cerrar la ventana no es lo mismo que ejecutar `galgo stop`.
+También puedes extraer un tarball de release para la arquitectura indicada y abrir el `galgo.app` incluido. Mueve la app a `/Applications` para encontrarla desde Finder, Spotlight o el Dock, y ejecuta `scripts/install.sh --enlazar-app /Applications/galgo.app` para que el `galgo` de la terminal use los binarios de la app (así el daemon reconoce su ventana). Desde `~/Applications` la ventana no se reconoce como la persona. La app no está firmada ni notarizada y macOS puede pedir autorización. Al abrirla, se conecta al daemon existente o lo arranca. Cerrar la ventana no es lo mismo que ejecutar `galgo stop`.
 
 ## 2. Crear y usar paneles
 

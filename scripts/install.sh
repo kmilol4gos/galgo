@@ -5,8 +5,12 @@ set -euo pipefail
 usage() {
   cat <<'EOF'
 Uso: scripts/install.sh [--help]
+       scripts/install.sh --enlazar-app RUTA/galgo.app
 
 Compila en release e instala galgo, galgod, galgo-mcp y galgo-gui.
+Con --enlazar-app no compila: deja en PREFIX enlaces a los binarios del bundle
+(p. ej. /Applications/galgo.app). Así un galgo de terminal arranca el daemon del
+bundle, junto a su galgo-gui, y el daemon reconoce la ventana como la persona.
   PREFIX                 Directorio exacto de binarios (por defecto: $HOME/.galgo/bin).
                          No uses '~' entre comillas: usa "$HOME".
   CARGO_TARGET_DIR       Directorio de build del workspace (por defecto: <repo>/target).
@@ -16,13 +20,35 @@ No usa sudo ni modifica archivos de configuración de la shell.
 EOF
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
-if [[ $# -ne 0 ]]; then usage >&2; exit 2; fi
+APP=
+if [[ ${1:-} == --enlazar-app ]]; then
+  [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+  APP=$2
+elif [[ $# -ne 0 ]]; then usage >&2; exit 2; fi
 : "${HOME:?HOME debe estar definido}"
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 PREFIX=${PREFIX:-"$HOME/.galgo/bin"}
 if [[ "$PREFIX" == \~* ]]; then
   echo 'PREFIX no admite ~ literal; usa "$HOME" en su lugar' >&2
   exit 1
+fi
+if [[ -n "$APP" ]]; then
+  [[ -d "$APP/Contents/MacOS" ]] || { echo "No es un bundle de galgo: $APP" >&2; exit 1; }
+  MACOS=$(cd "$APP/Contents/MacOS" && pwd -P)
+  for bin in galgo galgod galgo-mcp galgo-gui; do
+    [[ -f "$MACOS/$bin" && -x "$MACOS/$bin" ]] || { echo "Falta $MACOS/$bin" >&2; exit 1; }
+  done
+  mkdir -p "$PREFIX"
+  PREFIX=$(cd "$PREFIX" && pwd -P)
+  [[ "$PREFIX" != "$MACOS" ]] || { echo 'PREFIX es la carpeta del bundle: nada que enlazar' >&2; exit 1; }
+  for bin in galgo galgod galgo-mcp galgo-gui; do
+    # Enlace nuevo junto al destino y rename: nunca queda el nombre sin ejecutable.
+    ln -s "$MACOS/$bin" "$PREFIX/.$bin.enlace.$$"
+    mv -f "$PREFIX/.$bin.enlace.$$" "$PREFIX/$bin"
+  done
+  printf 'Enlaces en %s hacia %s\n' "$PREFIX" "$MACOS"
+  echo 'Si ya hay un daemon en ejecución, sigue siendo el anterior; galgo stop lo detiene (y todos sus paneles).'
+  exit 0
 fi
 WORK_TARGET=${CARGO_TARGET_DIR:-"$ROOT/target"}
 GUI_TARGET=${GALGO_GUI_TARGET_DIR:-"$WORK_TARGET/galgo-gui"}

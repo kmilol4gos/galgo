@@ -112,8 +112,11 @@ pub fn es_la_gui(pid: i32, dir_del_daemon: Option<&std::path::Path>) -> bool {
 }
 
 /// La decisión de `es_la_gui`, sin procesos: el ejecutable (resuelto) se llama `galgo-gui` y está en la carpeta del daemon,
-/// en `~/.galgo/bin`, en `~/Applications/galgo.app/Contents/MacOS` o en `/Applications/galgo.app/Contents/MacOS`. Las rutas
-/// se comparan resueltas (macOS: /var es /private/var; un enlace se sigue hasta su destino). Nada más: ni el PATH ni /tmp.
+/// en `~/.galgo/bin` o en `/Applications/galgo.app/Contents/MacOS`. Las rutas se comparan resueltas (macOS: /var es
+/// /private/var; un enlace se sigue hasta su destino). Nada más: ni el PATH ni /tmp.
+///
+/// Reconoce a la GUI; **no es una frontera de seguridad**: esas carpetas son del usuario, y un agente que corre como él
+/// puede dejar ahí un ejecutable propio llamado `galgo-gui`.
 pub fn es_gui_en(exe: &std::path::Path, dir_del_daemon: Option<&std::path::Path>, home: Option<&std::path::Path>) -> bool {
     let Ok(real) = exe.canonicalize() else { return false };
     if real.file_name().is_none_or(|n| n != "galgo-gui") {
@@ -124,7 +127,6 @@ pub fn es_gui_en(exe: &std::path::Path, dir_del_daemon: Option<&std::path::Path>
     permitidas.extend(dir_del_daemon.map(std::path::Path::to_path_buf));
     if let Some(h) = home {
         permitidas.push(h.join(".galgo").join("bin"));
-        permitidas.push(h.join("Applications").join("galgo.app").join("Contents").join("MacOS"));
     }
     permitidas.push(std::path::PathBuf::from("/Applications/galgo.app/Contents/MacOS"));
     let normal = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -155,8 +157,8 @@ mod gui_ubicacion_tests {
         // Permitidas.
         assert!(es_gui_en(&exe(&daemon, "galgo-gui"), Some(&daemon), Some(&home)), "junto al daemon");
         assert!(es_gui_en(&exe(&home.join(".galgo/bin"), "galgo-gui"), Some(&daemon), Some(&home)), "~/.galgo/bin");
-        assert!(es_gui_en(&exe(&home.join("Applications/galgo.app/Contents/MacOS"), "galgo-gui"), Some(&daemon), Some(&home)), "~/Applications/galgo.app");
         // Rechazadas.
+        assert!(!es_gui_en(&exe(&home.join("Applications/galgo.app/Contents/MacOS"), "galgo-gui"), Some(&daemon), Some(&home)), "~/Applications/galgo.app ya no");
         assert!(!es_gui_en(&exe(&ajena, "galgo-gui"), Some(&daemon), Some(&home)), "carpeta ajena");
         assert!(!es_gui_en(&exe(&home.join(".galgo/bin"), "galgo-gui2"), Some(&daemon), Some(&home)), "nombre parecido");
         assert!(!es_gui_en(&exe(&home.join(".galgo/bin"), "galgo_gui"), Some(&daemon), Some(&home)), "nombre parecido (guion bajo)");
