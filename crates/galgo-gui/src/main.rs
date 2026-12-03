@@ -682,6 +682,8 @@ enum Message {
     CerrarEquipo,
     /// La ventana pide cerrarse: se escriben los ajustes pendientes y la app sale.
     PedirSalida,
+    /// Terminó el escaneo de fuentes: si la de ajustes.toml (fuera del catálogo) no está, vuelve a automática.
+    FuenteEscaneada(String, Vec<String>),
     /// «Detener» del aviso de equipo: detiene a sus agentes (sin quitar paneles) y avisa a quien los creó.
     DetenerEquipo,
     /// «Ver instrucciones» del aviso de equipo: despliega o pliega el texto de cada agente creado.
@@ -3258,6 +3260,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PedirSalida => salir_guardando(),
+        Message::FuenteEscaneada(nombre, lista) => {
+            // Solo si sigue vigente: si la persona eligió otra fuente mientras escaneaba, no se toca. ajustes.toml no
+            // cambia: una fuente solo desconectada vuelve a usarse en cuanto esté.
+            if fonts::current() == nombre.as_str() && !fuentes::existe_en(&lista, &nombre) {
+                let catalogo: Vec<&'static str> = fonts::CANDIDATES.iter().map(|c| c.0).filter(|f| fuentes::existe_en(&lista, f)).collect();
+                fonts::set_current(fonts::automatic(&catalogo));
+                aplicar_terminal(app);
+            }
+            Task::none()
+        }
         Message::CerrarEquipo => {
             // Cierra los paneles del equipo que se muestra (quitándolos de la lista) y deja el siguiente aviso, si lo hay.
             let Some(aviso) = (!app.equipos_avisos.is_empty()).then(|| app.equipos_avisos.remove(0)) else { return Task::none() };
@@ -5632,7 +5644,16 @@ fn main() -> iced::Result {
             sync_chrome(&app);
             // Símbolos Nerd Font empaquetados: se cargan en el sistema de fuentes antes de usarse.
             let simbolos = iced::font::load(std::borrow::Cow::Borrowed(SYMBOLS_FONT)).map(|_| Message::Echo);
-            (app, Task::batch([load_panes(), load_limits(), simbolos]))
+            // Una fuente de ajustes fuera del catálogo se usa por su nombre mientras escanea; al terminar se comprueba.
+            let comprobar = if fonts::CANDIDATES.iter().any(|c| c.0 == nombre) || nombre.is_empty() {
+                Task::none()
+            } else {
+                Task::perform(
+                    async { tokio::task::spawn_blocking(|| fuentes::instaladas().to_vec()).await.unwrap_or_default() },
+                    move |lista| Message::FuenteEscaneada(nombre.clone(), lista),
+                )
+            };
+            (app, Task::batch([load_panes(), load_limits(), simbolos, comprobar]))
         })
 }
 
@@ -6786,8 +6807,12 @@ mod tests {
     }
 
     /// El zoom escala la letra, la línea y la celda en proporción; Cmd+= / Cmd+- / Cmd+0 lo manejan.
+    /// La fuente activa es estado global: los tests que la cambian o miden se turnan con este cerrojo.
+    static FUENTE_GLOBAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn zoom_de_la_letra() {
+        let _fuente = FUENTE_GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         let (size, line, cell) = metrics_for(0);
         assert_eq!(size, FONT_SIZE);
         assert!((line - LINE_H).abs() < 1.0, "alto {line}");
@@ -7240,6 +7265,26 @@ mod tests {
 
     /// Hallazgo 2 (revisión 2): un aviso de cambio que llega durante una carga no se pierde: al terminar, se vuelve a pedir.
     /// Hallazgo 8 (revisión 2): el guardado espera a que los cambios se detengan y escribe el último.
+    /// Una fuente de ajustes que ya no está instalada vuelve a la automática al terminar el escaneo; una instalada se
+    /// queda, y una elección hecha mientras tanto no se pisa.
+    #[test]
+    fn la_fuente_de_ajustes_que_ya_no_esta_vuelve_a_automatica() {
+        let _fuente = FUENTE_GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::default();
+        let lista = vec!["Menlo".to_string()];
+        fonts::set_current("Fuente Que No Existe");
+        let _ = update(&mut app, Message::FuenteEscaneada("Fuente Que No Existe".into(), lista.clone()));
+        assert_eq!(fonts::current(), fonts::automatic(&["Menlo"]), "no instalada: automática");
+        fonts::set_current("Fuente Que No Existe");
+        let con_ella = vec!["Fuente Que No Existe".to_string()];
+        let _ = update(&mut app, Message::FuenteEscaneada("Fuente Que No Existe".into(), con_ella));
+        assert_eq!(fonts::current(), "Fuente Que No Existe", "instalada: se queda");
+        fonts::set_current("Menlo");
+        let _ = update(&mut app, Message::FuenteEscaneada("Fuente Que No Existe".into(), lista));
+        assert_eq!(fonts::current(), "Menlo", "otra elección hecha mientras escaneaba: no se pisa");
+        fonts::restablecer_para_pruebas();
+    }
+
     #[test]
     fn el_guardado_escribe_una_vez_el_ultimo_de_la_rafaga() {
         // Una ráfaga de guardados se escribe una vez, con el último valor, al parar.

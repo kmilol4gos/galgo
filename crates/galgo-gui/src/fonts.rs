@@ -59,6 +59,13 @@ pub fn metrics() -> (f32, f32) {
 }
 
 /// Fija la fuente en uso y sus métricas, leídas del archivo de la fuente. Si no se pueden leer, se quedan las de Menlo.
+/// Vuelve la fuente y sus métricas al estado inicial (solo pruebas: la fuente activa es estado global).
+#[cfg(test)]
+pub fn restablecer_para_pruebas() {
+    *CURRENT.write().unwrap() = "Menlo";
+    *METRICS.write().unwrap() = (8.43 / 14.0, 18.0 / 14.0);
+}
+
 pub fn set_current(family: &'static str) {
     *CURRENT.write().unwrap() = family;
     if let Some(m) = file_for(family, &font_dirs()).and_then(|f| metrics_from_file(&f)) {
