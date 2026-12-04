@@ -163,8 +163,28 @@ fn notify_daemon(pane: String, event: HookEvent, summary: Option<String>, source
     Ok(())
 }
 
-/// Punto de entrada de `galgo hook claude`. Siempre sale con 0 y no imprime nada por stdout:
-/// en UserPromptSubmit, el stdout de un hook se agrega al contexto de Claude.
+/// Lo urgente (preguntas, respuestas, mensajes) de este panel, sin arrancar un daemon y con plazo corto.
+fn pedir_urgentes(timeout: Duration) -> Option<String> {
+    let mut stream = UnixStream::connect(socket_path()).ok()?;
+    stream.set_read_timeout(Some(timeout)).ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    let mut line = serde_json::to_string(&Request::RecogerUrgentes).ok()?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).ok()?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).ok()?;
+    let resp: galgo_proto::Response = serde_json::from_str(&reply).ok()?;
+    resp.data.get("texto").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned)
+}
+
+/// Salida de PostToolUse que Claude lee como contexto en su turno en curso.
+fn contexto_post_tool(texto: &str) -> String {
+    json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": texto } }).to_string()
+}
+
+/// Punto de entrada de `galgo hook claude`. Siempre sale con 0. No imprime nada por stdout (en UserPromptSubmit, el
+/// stdout de un hook se agrega al contexto de Claude), salvo en PostToolUse: ahí entrega lo urgente que esperaba (una
+/// pregunta, una respuesta, un mensaje) como contexto, así le llega al terminar la herramienta actual y no al final del turno.
 pub fn run_hook(agent: Agent) -> i32 {
     let Ok(pane) = std::env::var("GALGO_PANE") else { return 0 };
     let mut input = String::new();
@@ -209,6 +229,11 @@ pub fn run_hook(agent: Agent) -> i32 {
     }
     if matches!(agent, Agent::Pi) {
         if let Some(report) = crate::statusline::pi_report(pane, &payload) { crate::statusline::send_best_effort(report); }
+    }
+    if matches!(agent, Agent::Claude) && payload.get("hook_event_name").and_then(Value::as_str) == Some("PostToolUse") {
+        if let Some(texto) = pedir_urgentes(Duration::from_secs(2)) {
+            println!("{}", contexto_post_tool(&texto));
+        }
     }
     0
 }
@@ -537,6 +562,9 @@ mod tests {
         let other = json!({"hook_event_name": "Notification", "notification_type": "auth_success"});
         assert_eq!(map_event(&other), None);
         assert_eq!(map_event(&json!({"hook_event_name": "PostToolUse"})), Some((HookEvent::Working, None)));
+        let salida: Value = serde_json::from_str(&contexto_post_tool("⟦galgo #3 jefe pregunta⟧\n│ ¿qué tal?")).unwrap();
+        assert_eq!(salida["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+        assert_eq!(salida["hookSpecificOutput"]["additionalContext"], "⟦galgo #3 jefe pregunta⟧\n│ ¿qué tal?");
         assert_eq!(
             map_event(&json!({"hook_event_name": "UserPromptSubmit", "prompt": "x"})),
             Some((HookEvent::PromptSubmitted, None))

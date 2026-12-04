@@ -1,5 +1,6 @@
 //! galgod: daemon que posee los PTYs, el estado de pantalla y la entrega de mensajes entre agentes.
 
+mod atascos;
 mod cwd;
 mod envoltura;
 mod peer;
@@ -205,6 +206,9 @@ struct Pane {
     /// El turno en curso tiene una tarea (recibida o cerrada). Un manager orquestado no recibe la nota «terminó» de ese
     /// turno: el resultado ya llegó por la tarea (revisión 23, A3). Solo en memoria.
     tarea_en_turno: bool,
+    /// Ya pidió lo urgente en mitad de un turno (steer de PI y OpenCode, PostToolUse de Claude): una pregunta le llega
+    /// sin esperar a que termine. Solo en memoria.
+    en_turno_visto: bool,
 }
 
 /// Vueltas automáticas seguidas de un proyecto sin la persona en medio. Al llegar, el proyecto queda en pausa: nada más
@@ -417,6 +421,7 @@ impl Pane {
             reported: false,
             entrada_turno: Arc::new(tokio::sync::Mutex::new(())),
             tarea_en_turno: false,
+            en_turno_visto: false,
         }
     }
 }
@@ -516,6 +521,12 @@ struct State {
     avisados: std::collections::BTreeSet<String>,
     /// Última señal de cada panel (segundos Unix): cualquier hook suyo. Solo en memoria.
     senal: std::collections::HashMap<u32, u64>,
+    /// Atascos (ver `atascos`): lo último visto de cada pantalla vigilada, cuándo se avisó de cada tarea, y los plazos
+    /// (por defecto `atascos::ATASCO_SECS` y `ATASCO_REPETIR_SECS`; el entorno los cambia). Solo en memoria.
+    pantallas: std::collections::HashMap<u32, atascos::Pantalla>,
+    atasco_avisado: std::collections::HashMap<u64, u64>,
+    atasco_override: Option<u64>,
+    atasco_repetir_override: Option<u64>,
     /// OpenCode informa de sus MCP sin sesión, y de si su TUI está en una sesión de la persona. Solo en memoria.
     mcp_sin_sesion: std::collections::HashMap<u32, Vec<String>>,
     vista_ocupada: std::collections::BTreeSet<u32>,
@@ -897,14 +908,20 @@ impl State {
         }
     }
 
-    /// Preguntas, respuestas y mensajes para un agente de pull, aunque esté ocupado: se dan con `steer` (entran en su turno
-    /// en curso). Las tareas y los resultados no: esperan a que el agente esté libre (`siguiente_para_pi`).
+    /// Preguntas, respuestas y mensajes para un agente ocupado: entran en su turno en curso (PI y OpenCode con `steer`;
+    /// Claude por su hook PostToolUse, al terminar la herramienta actual). Las tareas y los resultados no: esperan a que el
+    /// agente esté libre (`siguiente_para_pi`, `siguiente_para_claude`, `deliver`).
     fn urgentes_para_pull(&mut self, id: u32) -> Option<String> {
         if self.en_pausa_panel(id) {
             return None;
         }
-        let p = self.panes.get(&id)?;
-        if !p.pull_agent() || !p.hooked || p.ghost || p.exited {
+        let p = self.panes.get_mut(&id)?;
+        if !p.hooked || p.ghost || p.exited {
+            return None;
+        }
+        p.en_turno_visto = true;
+        // Un agente que no es de pull solo en mitad de su turno: libre, lo suyo le llega por su vía normal.
+        if !p.pull_agent() && p.status != Status::Working {
             return None;
         }
         let idxs: Vec<usize> = p
@@ -1123,7 +1140,14 @@ impl State {
                 let msg = self.push_ajeno(t, from, "pregunta", Some(id), texto.clone(), format!("#{id}: {texto} · responde con galgo_reply {id}"));
                 self.preguntas.insert(id, Pregunta { from, to: t, texto: texto.clone(), respuesta: None, creada_unix: unix_ahora(), msg });
                 self.contar(from, t, &ws);
-                Ok((json!({ "id": id, "estado": "pendiente" }), vec![t]))
+                // Quien pregunta a un agente ocupado sabe cuándo le llegará: no espera a ciegas.
+                let nota = self.panes.get(&t).and_then(|p| match p.status {
+                    Status::Blocked => Some(format!("#{id} {} espera una decisión de la persona: entra cuando siga", p.name)),
+                    Status::Working if p.en_turno_visto || p.pull_agent() => Some(format!("#{id} {} ocupado: le llega en su turno, al terminar su paso actual", p.name)),
+                    Status::Working => Some(format!("#{id} {} ocupado, entra al terminar su turno", p.name)),
+                    _ => None,
+                });
+                Ok((json!({ "id": id, "estado": "pendiente", "nota": nota }), vec![t]))
             }
             "respuesta" => {
                 let id = responde_a.ok_or_else(|| anyhow!("una respuesta necesita el id de la pregunta"))?;
@@ -1586,6 +1610,7 @@ fn verb(kind: &str) -> &'static str {
         "respuesta" => "respondió a tu pregunta",
         "mensaje" => "te escribe",
         "plazo" => "tiene un plazo vencido",
+        "atasco" => "no avanza",
         _ => "salió sin reportar resultado",
     }
 }
@@ -1721,6 +1746,7 @@ fn tipo_de_entrega(kind: &str) -> &'static str {
         "respuesta" => "respuesta",
         "mensaje" => "mensaje",
         "plazo" => "plazo",
+        "atasco" => "atasco",
         _ => "salió",
     }
 }
@@ -2453,6 +2479,7 @@ impl Daemon {
             reported: false,
             entrada_turno: Arc::new(tokio::sync::Mutex::new(())),
             tarea_en_turno: false,
+            en_turno_visto: false,
         };
         let mut inherited = 0usize;
         {
@@ -4287,14 +4314,30 @@ impl Daemon {
         for id in ids {
             self.try_inject(id);
         }
+        // Atascos: la pantalla de quien trabaja en una tarea se lee sin el estado tomado (ver ORDEN DE CANDADOS).
+        let vigiladas: Vec<(u32, Arc<Mutex<vt100::Parser>>)> = {
+            let st = self.state.lock().unwrap();
+            st.paneles_vigilados().into_iter().filter_map(|id| st.panes.get(&id).map(|p| (id, Arc::clone(&p.screen)))).collect()
+        };
+        let vistas: Vec<(u32, u64, String)> = vigiladas
+            .into_iter()
+            .map(|(id, screen)| {
+                let contenido = screen.lock().unwrap().screen().contents();
+                let (huella, ultima) = atascos::huella_pantalla(&contenido);
+                (id, huella, ultima)
+            })
+            .collect();
         // A1 y B2: se revisa qué agentes siguen en primer plano y se reintenta entregar lo pendiente (un panel que
         // queda libre por otra vía, sin hook, también recibe su tarea).
         let mut st = self.state.lock().unwrap();
         let antes = st.version;
-        st.sellar_estados(unix_ahora());
+        let ahora = unix_ahora();
+        st.sellar_estados(ahora);
         st.revisar_orquestadores();
         st.marcar_huerfanas();
-        st.vencer_plazos(unix_ahora());
+        st.anotar_pantallas(ahora, vistas);
+        st.vencer_plazos(ahora);
+        st.vigilar_atascos(ahora);
         let ids: Vec<u32> = st.panes.keys().copied().collect();
         for id in ids {
             st.entregar(id);
@@ -4676,6 +4719,8 @@ async fn main() -> Result<()> {
         epoch: persist::epoch_for(saved.as_ref()),
         plazo_entrega_override: std::env::var("GALGO_PLAZO_ENTREGA_SECS").ok().and_then(|v| v.parse().ok()),
         plazo_senal_override: std::env::var("GALGO_PLAZO_SENAL_SECS").ok().and_then(|v| v.parse().ok()),
+        atasco_override: std::env::var("GALGO_ATASCO_SECS").ok().and_then(|v| v.parse().ok()),
+        atasco_repetir_override: std::env::var("GALGO_ATASCO_REPETIR_SECS").ok().and_then(|v| v.parse().ok()),
         ..State::default()
     };
     if let Some(s) = saved {
@@ -7687,6 +7732,43 @@ mod comunicacion_tests {
         assert!(bandeja(&d, 2).iter().any(|(k, s)| k == "pregunta" && s.contains("qué formato")), "{:?}", bandeja(&d, 2));
         com(&d, 2, "", "respuesta", "CSV", Some(id)).unwrap();
         assert!(bandeja(&d, 1).iter().any(|(k, s)| k == "respuesta" && s.contains("CSV")), "{:?}", bandeja(&d, 1));
+    }
+
+    /// Una pregunta a un agente ocupado: quien pregunta sabe cuándo le llegará. Si el agente ya recogió lo urgente en
+    /// mitad de un turno (Claude por PostToolUse, PI y OpenCode con steer), le llega en su turno; si no, al terminarlo.
+    #[test]
+    fn pregunta_a_un_ocupado_dice_cuando_entra() {
+        let d = equipo();
+        let estado = |s: Status, en_turno: bool| {
+            let mut st = d.state.lock().unwrap();
+            let p = st.panes.get_mut(&2).unwrap();
+            p.status = s;
+            p.en_turno_visto = en_turno;
+        };
+        estado(Status::Idle, false);
+        assert_eq!(com(&d, 1, "beto", "pregunta", "¿a?", None).unwrap()["nota"], Value::Null, "libre: sin nota");
+        estado(Status::Working, false);
+        assert_eq!(com(&d, 1, "beto", "pregunta", "¿b?", None).unwrap()["nota"], "#2 beto ocupado, entra al terminar su turno");
+        estado(Status::Working, true);
+        assert_eq!(com(&d, 1, "beto", "pregunta", "¿c?", None).unwrap()["nota"], "#3 beto ocupado: le llega en su turno, al terminar su paso actual");
+        estado(Status::Blocked, true);
+        assert_eq!(com(&d, 1, "beto", "pregunta", "¿d?", None).unwrap()["nota"], "#4 beto espera una decisión de la persona: entra cuando siga");
+    }
+
+    /// Claude ocupado recoge lo urgente desde su hook PostToolUse (entra al terminar la herramienta); libre, no: lo suyo le
+    /// llega por la espera o la terminal. Las tareas nunca van por aquí. Recogerlo marca que puede recibir en su turno.
+    #[test]
+    fn claude_ocupado_recoge_la_pregunta_tras_su_herramienta() {
+        let d = equipo();
+        com(&d, 1, "beto", "pregunta", "¿qué puerto?", None).unwrap();
+        let recoger = || rt().block_on(d.handle(Some(2), Request::RecogerUrgentes)).unwrap()["texto"].clone();
+        assert_eq!(recoger(), Value::Null, "libre: no por aquí");
+        assert!(d.state.lock().unwrap().panes[&2].en_turno_visto);
+        d.state.lock().unwrap().panes.get_mut(&2).unwrap().status = Status::Working;
+        let texto = recoger();
+        assert!(texto.as_str().unwrap().contains("⟦galgo #1 ana pregunta⟧") && texto.as_str().unwrap().contains("│ ¿qué puerto?"), "{texto}");
+        assert_eq!(recoger(), Value::Null, "una sola vez");
+        assert!(d.state.lock().unwrap().panes[&2].inbox.iter().all(|m| m.acked));
     }
 
     /// Frenos: solo quien recibió la pregunta responde, una vez; y solo dentro del proyecto, con hooks.

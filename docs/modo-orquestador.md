@@ -32,6 +32,14 @@ Un agente orquestado ve: `galgo_delegate`, `galgo_tasks`, `galgo_task_done`, `ga
 - **Preguntar, responder y escribir** (sin tocar ninguna terminal): `galgo_ask` / `galgo_reply` / `galgo_send_message`
   (CLI: `galgo ask`, `galgo reply`, `galgo message`). La pregunta devuelve «pendiente»; la respuesta llega como mensaje a quien
   preguntó. Solo entre agentes del mismo proyecto, y solo a quien tiene hooks.
+- **Preguntas a un agente ocupado:** entran en su turno en curso cuando el programa lo permite: Claude, al terminar la
+  herramienta actual (hook `PostToolUse`, que devuelve la pregunta como `additionalContext`; los agentes orquestados lo
+  llevan en sus argumentos y `galgo hooks install claude` también lo instala); PI y OpenCode, con `steer`. Lo urgente
+  (preguntas, respuestas, mensajes) va por ahí; encargos y resultados esperan a que esté libre. Quien pregunta lo sabe al
+  instante (campo `nota` de la respuesta y la salida de `galgo ask`): «#id w ocupado: le llega en su turno, al terminar su
+  paso actual» si el agente ya recogió algo así en su turno; «#id w ocupado, entra al terminar su turno» si no (Codex, o un
+  Claude sin ese hook); «#id w espera una decisión de la persona: entra cuando siga» si está bloqueado. Límite: una
+  herramienta que tarda una hora retrasa la pregunta esa hora; el plazo de 3 min de la pregunta lo avisa.
 - **Frenos**: 20 mensajes por hora de un agente a otro; 2000 caracteres; sin caracteres de control ni invisibles; y el
   tope de vueltas del proyecto (abajo, «Iterar sin la persona»).
 - **Equipo**: `galgo_equipo` dice, por cada compañero, su tarea abierta y su pregunta pendiente. El pie de la vista del proyecto
@@ -108,7 +116,9 @@ configuración del usuario: no se usa. Las preguntas no sobreviven a un reinicio
 
 La persona habla con el jefe; el jefe reparte, revisa y corrige con los demás en bucle, sin pedir permiso tras cada cierre
 (sus instrucciones de rol: itera hasta que pase las pruebas y el revisor no encuentre nada grave; pregunta solo lo que solo
-la persona sabe; si dos vueltas seguidas no avanzan, para y lo dice; al final, una tabla corta de quién hizo qué).
+la persona sabe; si dos vueltas seguidas no avanzan, para y lo dice; antes de cerrar comprueba él mismo lo verificable
+—corre las pruebas y cita el resultado real, lee el archivo— y al final da una tabla corta de quién hizo qué, marcando qué
+comprobó él y qué es dicho por otros: un jefe que repite «256 tests» sin correrlos no vale).
 
 - **Vuelta:** cada entrega automática a un agente del proyecto de un resultado, una pregunta, una respuesta o un mensaje
   (los encargos no cuentan). Una por proyecto; la persona la pone a cero al escribir a uno de sus agentes (un panel con hooks; escribir en una shell no cuenta).
@@ -134,6 +144,19 @@ la persona sabe; si dos vueltas seguidas no avanzan, para y lo dice; al final, u
   (`GALGO_PLAZO_SENAL_SECS`), y una pregunta igual, avisan una vez a quien la pidió. Quien pidió la reintenta
   (`galgo plazo <tarea|pregunta> <id> reintentar`: vuelve a entregarse) o la cancela (`… cancelar`: queda cerrada y el
   destinatario lo sabe). Solo lo puede hacer quien la pidió; la herramienta del MCP es `galgo_plazo`.
+- **Atascos:** un agente con una tarea en curso (trabajando, no bloqueado) que lleva 3 min sin avance
+  (`GALGO_ATASCO_SECS`) avisa a quien la pidió: `⟦galgo #id agente atasco⟧` + `│ sin avance hace N min: <última línea
+  visible>`. Un aviso por tarea y luego como mucho cada 5 min (`GALGO_ATASCO_REPETIR_SECS`) mientras siga igual. Avance es
+  cualquier hook del agente (cada herramienta de Claude, cada evento de PI u OpenCode) o un cambio de su pantalla; para
+  la pantalla no cuentan las líneas de la interfaz (la barra que ofrece interrumpir, el spinner, los consejos «Tip:» que
+  aparecen y desaparecen), los relojes y cuentas de tokens de cualquier línea («(2m 57s · 2 lines)»), ni los símbolos
+  sueltos (el «⏺» que parpadea); el resto de letras y cifras sí (un test que imprime, o un contador que sube, es avance).
+  La «última línea visible» salta la barra de estado: con Claude es la de la herramienta en curso. Medido con Claude real
+  (2.1.336, haiku) dentro de un `python3` de 5 min sin salida: el jefe recibió el aviso a los ~3 min de la entrega; antes
+  de estos ajustes, el reloj de la línea de la herramienta y el consejo intermitente lo tapaban (no avisaba nunca). La pantalla se lee en el `tick` (cada 2 s)
+  solo de los paneles vigilados, sin el estado tomado. Un agente que espera un permiso no está atascado: su hook ya avisa
+  «necesita tu permiso» (tipo `bloqueado`). Un agente que no da hooks ni cambia la pantalla mientras piensa mucho rato da
+  un aviso de más (falso positivo conocido); el de 15 min sigue igual.
 - **Formato de las entregas (compacto):** cada entrega es una cabecera de una línea escrita por galgo y, debajo, el
   texto del otro agente con **cada línea** tras `│ `:
 
