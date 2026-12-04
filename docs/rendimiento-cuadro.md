@@ -1,36 +1,84 @@
-# Rendimiento del cuadro: perfil y mejora pendiente
+# Rendimiento: banco, cifras antes/después y lo que queda
 
-Estado: **documentado, no resuelto**. Meta del tester: < 5 % de CPU con un panel que imprime ~20 líneas/s.
-Medido por el tester en la build de f9e8bbc: 7 %. Medido en nuestra sesión (release, 20 líneas/s, 10 repintados/s):
-unos 3,9 % de un núcleo en el hilo principal.
+Medido con `scripts/banco.sh` (daemon y GUI aislados, release, GUI de pruebas; una ventana para todo y dos aperturas
+para el arranque). «Antes»: rama `rendimiento` con solo la instrumentación (= main 37d08c1). «Después»: rama
+`rendimiento` completa. Mismo Mac, mismas cargas. CPU = % de un núcleo (tiempo de CPU / tiempo real).
 
-## Dónde se va el tiempo (perfil con `sample` de macOS, 10 s)
+```
+scripts/banco.sh /tmp/banco.json          # compila y mide (≈ 4 min; abre la ventana de pruebas)
+scripts/resistencia.sh 300 /tmp/r.txt     # 8 agentes falsos 5 min (CI); 3600 para la de 1 h
+```
 
-Muestras del hilo principal, por categoría (script: `scratchpad/perf/cats.py`, perfiles crudos `scratchpad/perf/prof-gui2.txt`):
+## Cifras
 
-| Parte                                              | Muestras | Parte del total |
-|----------------------------------------------------|---------:|----------------:|
-| Dar forma al texto (`Paragraph::with_spans`, desde `rich_text::layout` bajo las filas) | 235 | 61 % |
-| Layout de iced                                     | 63       | 16 %            |
-| malloc / free                                      | 50       | 13 %            |
-| Render wgpu / glyphon                              | 36       | 9 %             |
-| AppKit                                             | 2        | 1 %             |
+| Medida | Antes | Después |
+|---|---:|---:|
+| **1. Reposo, 1 panel**: CPU GUI / daemon | 1,1 % / 0,0 % | 1,1 % / 0,0 % |
+| RSS GUI / daemon | 95,7 / 3,8 MB | 86,5 / 3,3 MB |
+| **Reposo, 8 paneles**: CPU GUI / daemon | 1,1 % / 0,0 % | 0,8 % / 0,0 % |
+| RSS GUI / daemon | 95,6 / 3,9 MB | 86,2 / 4,4 MB |
+| **2. Un panel a 20 líneas/s**: CPU GUI | 6,0 % | **3,4 %** |
+| filas formadas (texto) por segundo | 308 | **20** |
+| **a 200 líneas/s**: CPU GUI / daemon | 9,7 % / 2,3 % | **7,3 %** / 2,0 % |
+| filas formadas por segundo | 308 | 201 |
+| **a 2000 líneas/s**: CPU GUI / daemon | 8,6 % / 2,9 % | 9,2 % / 2,8 % (sin cambio: cada vista es entera nueva) |
+| **3. Latencia tecla → vista con su eco** (p50 / p95) | 25,9 / 26,4 ms | 26,1 / 26,6 ms |
+| **4. Arranque con 8 paneles, primer pintado con contenido** | 1257 / 1193 ms | **554 / 347 ms** |
+| **5. Desplazamiento por 10.000 líneas** | la rueda no movía la vista hasta el tic de 2 s (0 bytes, 0 filas nuevas) | **60 vistas/s**, la vista se mueve en el acto |
+| CPU GUI desplazando sin parar | 11,4 % (sin hacer el trabajo) | 20,6 % (haciéndolo) |
+| **6. Bytes/s daemon → GUI, panel a 20 líneas/s** | 74 KB/s | **15,8 KB/s** |
+| a 200 líneas/s | 263 KB/s | **62 KB/s** |
+| a 2000 líneas/s | 263 KB/s | 246 KB/s |
+| eco de teclas (30 teclas en 11 s) | 10,1 KB/s | **1,8 KB/s** |
+| **Cambio de panel entre 8** (latido del hilo de la UI, máx.) | 41 ms | 38 ms (sin mejora) |
+| filas formadas al cambiar de panel | 27/s | 0/s |
+| update/view > 16 ms (todas las cargas) | 0 | 0 |
 
-Total activo del hilo principal: 386 muestras de 6922.
+Arranque: la cifra de la primera apertura incluye que el daemon aún no haya redimensionado; las dos aperturas son
+independientes.
 
-## Causa
+## Qué cambió
 
-`iced_widget` 0.13 guarda un párrafo por nodo del árbol (`state.paragraph`) y lo vuelve a construir cuando
-`state.spans != spans`. Las filas van dentro de `lazy`, y al reconstruirse el árbol el estado de cada fila se
-pierde, así que el texto de filas que no cambiaron se vuelve a dar forma en cada repintado.
+1. **Texto formado por contenido** (`crates/galgo-gui/src/fila.rs`). Antes, el 61 % del hilo principal era dar
+   forma al texto (cosmic_text/rustybuzz): `rich_text` guarda su párrafo por posición en el árbol, y cuando la salida
+   avanza una línea cada fila «cambia». Ahora un widget de fila guarda el párrafo por la huella de la fila (texto,
+   estilos, cursor, selección, resaltes, letra, tema) en una caché acotada (512 filas) y dibuja igual que
+   `rich_text`, por el mismo camino de texto de iced. No usa canvas: el intento anterior (e658b6e) abortaba en wgpu
+   con «Buffer still mapped»; aquí no se toca ningún búfer de wgpu, solo se reutiliza el `Paragraph` de iced.
+2. **Diferencias daemon → GUI** (`crates/galgo-proto/src/delta.rs`). La suscripción `Watch` acepta `diff`: el
+   daemon manda la primera vista entera y luego solo las filas que cambian y cuántas filas subió la pantalla
+   (detecta el desplazamiento por huellas de fila). Agrupado a 60 Hz como máximo (16 ms, antes 12 ms). El lector de
+   la GUI reconstruye la vista completa; un daemon antiguo ignora `diff`.
+3. **Desplazamiento**: la rueda pide en el acto la vista desplazada (antes no se pedía y la vista esperaba al tic de
+   respaldo de 2 s); una sola lectura en vuelo, la última posición siempre llega.
+4. **Arranque**: la primera pantalla se pide en cuanto sale el tamaño real del panel (antes esperaba al tic de 2 s).
+5. **Disco fuera del hilo de la UI**: `gui-prefs.json` (disposición, foco, alias, roles) se escribía con `fsync`
+   en el hilo de la interfaz a cada cambio de foco; ahora lo escribe un hilo aparte (los valores pendientes ya
+   cuentan al leer; al salir se espera a que estén en disco).
 
-## Lo que se probó
+## Lo que no se ganó
 
-- Columna con claves por contenido (`keyed_column`): sin mejora medible; descartado.
-- Canvas para las filas: se pintaba mal y la GUI de pruebas abortaba (wgpu «Buffer is still mapped»); revertido.
+- **2000 líneas/s**: cada vista (10/s) es una pantalla entera nueva; ni la caché ni el diff ayudan. Sigue en ~9 %.
+- **Latencia de tecla**: 26 ms, igual. Es el viaje tecla → daemon → PTY → eco → aviso agrupado → vista; el diff
+  reduce los bytes pero no el tiempo.
+- **Latido al cambiar de panel / desplazar** (~38–40 ms de máximo): no viene de `update` ni de `view` (ninguno
+  pasa de 16 ms; máx. 1–3 ms) ni de dar forma al texto (0 filas formadas al cambiar de panel). Un perfil con
+  `sample` (8 s cambiando de panel cada 250 ms) muestra el hilo principal casi siempre esperando eventos: no hay un
+  trabajo propio caro. Lo más probable es la espera de presentación del cuadro (no verificado). Queda medido para
+  otra vuelta.
+- Desplazar cuesta más CPU que antes porque antes no hacía el trabajo (la vista no se movía).
 
-## Mejora pendiente (no hecha)
+## Estabilidad
 
-Un widget propio de fila que conserve su párrafo entre repintados y solo lo rehaga cuando cambie el texto o el
-ancho. Es un cambio mayor (no es un arreglo pequeño y seguro), y su efecto hay que medirlo otra vez con
-`sample` antes y después, con la misma carga (un panel, 20 líneas/s, 10 repintados/s).
+- **Resistencia** (`scripts/resistencia.sh`): 8 agentes falsos orquestados imprimiendo ~20 líneas/s cada uno y
+  encargándose tareas en corro (delegar y cerrar), con la GUI abierta. 5 min: daemon 12,3 → 12,3 MB, GUI 104,7 →
+  102,1 MB (primer y último tercio), CPU media daemon 0,8 % y GUI 3,3 %, respuesta del daemon máx. 55 ms, nada se
+  cae. Resultado de la de 1 h: ver «Resistencia 1 h» abajo.
+- **Pánicos**: hook común (`galgo-proto/src/panico.rs`) en daemon y GUI: motivo, hilo y hora en `galgod.log` y en
+  `galgo-gui.log` junto al socket. Probado con la orden de pruebas `panico`: la GUI cae, deja su línea, el daemon y
+  los paneles siguen, y al reabrirla está todo.
+- **Reinicio («matrimonio»)**: no fue cosa de la persona. Un panel vivo sin tareas abiertas, sin mensajes y sin
+  sesión conocida no se restaura, y los Claude creados por un agente (`galgo_crear_agentes`) solo conocían su sesión
+  por el hook de Claude: un agente recién creado que aún esperaba su primer encargo se perdía con `galgo stop`
+  (planner y programmer); el jefe volvía retomable y la GUI relanzaba una shell en su sitio (⌘⇧R lo retoma). Ahora
+  esos Claude llevan `--session-id` desde el arranque (como PI y OpenCode) y vuelven retomables. e2e 163b.

@@ -2028,8 +2028,7 @@ en_panel jefe163b "printf '%s\\n' '$INI163' '$CREA163' | GALGO_PANE=jefe163b PAT
 sleep 2
 galgo ls | grep -q plan163b && galgo ls | grep -q prog163b; check "el jefe creó sus dos agentes" $?
 galgo stop >/dev/null 2>&1; sleep 1
-for n in plan163b prog163b; do galgo ls --json | tr -d '\n' | grep -o "\"name\": *\"$n\"[^}]*" | grep -q '"retomable": *true' || echo "falta $n"; done > "$TMP/c163/faltan"
-[ ! -s "$TMP/c163/faltan" ]; check "tras galgo stop, planner y programmer siguen ahí, retomables" $?
+galgo ls --json | python3 -c 'import json,sys; r={p["name"] for p in json.load(sys.stdin) if p.get("retomable")}; sys.exit(0 if {"plan163b","prog163b"} <= r else 1)'; check "tras galgo stop, planner y programmer siguen ahí, retomables" $?
 galgo stop >/dev/null 2>&1
 export GALGO_SOCKET="$TMP/galgo.sock"
 
