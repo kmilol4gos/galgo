@@ -53,14 +53,16 @@ fn representante(app: &App, paneles: &[&PaneInfo]) -> Option<u32> {
         .map(|p| p.id)
 }
 
-/// Las últimas `n` líneas con texto de una pantalla, sin espacios sobrantes.
+/// Las últimas `n` líneas con texto de una pantalla (sin las vacías), sin espacios sobrantes. Son lo último que se
+/// escribió en el panel: el final de la pantalla, no el principio.
 pub fn lineas_del_snap(lineas: &[Vec<galgo_proto::Run>], n: usize) -> Vec<String> {
-    let mut filas: Vec<String> = lineas.iter().map(|fila| fila.iter().map(|r| r.t.as_str()).collect::<String>().trim_end().to_string()).collect();
-    while filas.last().is_some_and(|l| l.is_empty()) {
-        filas.pop();
-    }
+    let filas: Vec<String> = lineas
+        .iter()
+        .map(|fila| fila.iter().map(|r| r.t.as_str()).collect::<String>().trim_end().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
     let desde = filas.len().saturating_sub(n);
-    filas.split_off(desde)
+    filas[desde..].to_vec()
 }
 
 /// Mueve el cursor `delta` posiciones dentro de `n` elementos, dando la vuelta (como la paleta).
@@ -166,12 +168,29 @@ mod tests {
         assert_eq!(mover(0, 1, 0), 0, "sin nada, el cursor no se mueve");
     }
 
+    /// Una pantalla de 34 filas con la salida al principio y el prompt al final: la mini muestra el final, no el principio.
+    #[test]
+    fn la_mini_pantalla_muestra_el_final_de_una_pantalla_llena() {
+        use galgo_proto::{Color, Run};
+        let run = |t: &str| Run { t: t.to_string(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
+        let mut filas: Vec<Vec<Run>> = (1..=30).map(|i| vec![run(&format!("linea {i}"))]).collect();
+        filas.push(vec![run("RESPUESTA FINAL")]);
+        filas.push(vec![run("bash-3.2$")]);
+        filas.extend((0..2).map(|_| vec![run("")]));
+        let mostradas = lineas_del_snap(&filas, 8);
+        assert_eq!(mostradas.first().map(String::as_str), Some("linea 25"));
+        assert_eq!(mostradas.last().map(String::as_str), Some("bash-3.2$"));
+        assert!(mostradas.iter().any(|l| l == "RESPUESTA FINAL"), "lo último que dijo el agente está en la mini");
+        assert_eq!(mostradas.len(), 8);
+    }
+
     #[test]
     fn la_mini_pantalla_muestra_las_ultimas_lineas_con_texto() {
         use galgo_proto::{Color, Run};
         let run = |t: &str| Run { t: t.to_string(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
         let filas: Vec<Vec<Run>> = ["uno", "dos", "tres   ", "", "cuatro", ""].iter().map(|t| vec![run(t)]).collect();
-        assert_eq!(lineas_del_snap(&filas, 2), vec!["".to_string(), "cuatro".to_string()], "las dos últimas con texto o vacías de dentro");
-        assert_eq!(lineas_del_snap(&filas, 10), vec!["uno", "dos", "tres", "", "cuatro"].into_iter().map(String::from).collect::<Vec<_>>(), "las vacías de dentro cuentan; las del final no");
+        assert_eq!(lineas_del_snap(&filas, 2), vec!["tres", "cuatro"].into_iter().map(String::from).collect::<Vec<_>>(), "las dos últimas no vacías");
+        assert_eq!(lineas_del_snap(&filas, 10), vec!["uno", "dos", "tres", "cuatro"].into_iter().map(String::from).collect::<Vec<_>>(), "las vacías no cuentan");
+        assert!(lineas_del_snap(&[], 8).is_empty(), "sin pantalla, nada");
     }
 }
