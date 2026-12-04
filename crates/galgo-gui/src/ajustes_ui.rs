@@ -210,7 +210,7 @@ pub fn interfaz(app: &crate::App) -> El<'_> {
     );
     column![
         tarjeta(column![titulo("Densidad"), fila("Espaciado", densidad.into()), nota("Se guarda; la densidad aún no cambia el espaciado de las filas.")].spacing(10)),
-        tarjeta(column![titulo("Barra lateral"), fila("Forma", barra.into()), nota("Riel: iniciales de los proyectos; pasa el puntero o pulsa ⌘B para ver el detalle. Completa: la barra de antes. ⌘B fija el riel; Oculta la quita.")].spacing(10)),
+        tarjeta(column![titulo("Barra lateral"), fila("Forma", barra.into()), nota("Riel: iniciales con su estado; pasa el puntero para ver el nombre y clic derecho para cerrar el proyecto. Completa: la barra de antes. ⌘B alterna la barra y oculto.")].spacing(10)),
         tarjeta(column![titulo("Movimiento"), fila("Reducir movimiento", movimiento), nota("Se guarda; la interfaz no tiene animaciones continuas todavía.")].spacing(10)),
     ]
     .spacing(12)

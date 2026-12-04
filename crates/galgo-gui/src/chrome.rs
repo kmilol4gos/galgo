@@ -118,7 +118,8 @@ fn punto_de_proyecto(project: &sidebar::Project<'_>) -> Option<iced::Color> {
 }
 
 /// Riel de proyectos (56 px): una tecla por proyecto con su punto de estado, «+» para uno nuevo y, abajo, la cuota más
-/// alta con su detalle al pasar el puntero. Sin lista de agentes: viven en la fila de su proyecto.
+/// alta con su detalle al pasar el puntero. Al pasar sobre una tecla: su nombre (tooltip) y una × para cerrarlo;
+/// clic derecho abre el menú «Cerrar proyecto». Sin lista de agentes: viven en la fila de su proyecto.
 fn rail_view(app: &App) -> Element<'_, Message> {
     let seleccionado = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
     let mut col = column![].spacing(8).align_x(Alignment::Center);
@@ -145,7 +146,25 @@ fn rail_view(app: &App) -> Element<'_, Message> {
         if let Some(id) = primero {
             b = b.on_press(Message::Select(id));
         }
-        col = col.push(b);
+        // La × aparece solo con el puntero encima de la tecla; cerrar pasa por la confirmación de siempre.
+        let sobre = app.riel_pasa.as_deref() == Some(project.name.as_str());
+        let cruz: Element<'_, Message> = if sobre {
+            container(mouse_area(text("×").size(theme::SMALL_SIZE + 2.0).color(theme::texto_suave())).on_press(Message::CloseWorkspace(project.name.clone())))
+                .width(Length::Fixed(38.0))
+                .height(Length::Fixed(38.0))
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding([2, 4])
+                .into()
+        } else {
+            Space::new(Length::Fixed(38.0), Length::Fixed(38.0)).into()
+        };
+        let nombre = project.name.clone();
+        let celda = mouse_area(stack![b, cruz])
+            .on_enter(Message::RielPasa(Some(nombre.clone())))
+            .on_exit(Message::RielPasa(None))
+            .on_right_press(Message::RielMenu(Some(nombre.clone())));
+        col = col.push(tooltip(celda, container(text(nombre)).padding([4, 8]).style(theme::overlay), tooltip::Position::Right));
     }
     col = col.push(Space::with_height(4));
     let nuevo = theme::btn(container(text("+").size(theme::BODY_SIZE + 2.0).color(theme::texto_suave())).width(Length::Fixed(38.0)).height(Length::Fixed(30.0)).align_x(Alignment::Center).align_y(Alignment::Center))
@@ -173,32 +192,17 @@ fn rail_view(app: &App) -> Element<'_, Message> {
         .height(Length::Fill)
         .clip(true)
         .style(theme::card(theme::lateral()));
-    // El puntero sobre el riel abre el desplegable tras una pausa; al salir se cierra (ver `RielSobre`).
-    mouse_area(tarjeta).on_enter(Message::RielSobre(true)).on_exit(Message::RielSobre(false)).into()
+    tarjeta.into()
 }
 
-/// Desplegable del riel, encima de la terminal: por proyecto, su nombre, la línea de vistazo y una × siempre visible.
-/// Lo abre el puntero (250 ms) o ⌘B (fijo hasta Esc o ⌘B).
-pub fn riel_desplegable(app: &App) -> Element<'_, Message> {
-    let mut lista = column![text("Proyectos").size(theme::SMALL_SIZE).color(theme::apagado())].spacing(4);
-    for project in sidebar::tree(&app.panes) {
-        let (linea, necesita) = vistazo_de(app, &project);
-        let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
-        let nombre = column![
-            text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
-            text(sidebar::recortar(&linea, 34)).size(theme::SMALL_SIZE).color(if necesita { theme::bloqueado() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None),
-        ];
-        let cerrar = mouse_area(text("×").size(theme::SMALL_SIZE + 3.0).color(theme::texto_suave())).on_press(Message::CloseWorkspace(project.name.clone()));
-        let fila = row![nombre, Space::with_width(Length::Fill), cerrar].align_y(Alignment::Center);
-        let mut b = theme::btn(container(fila).padding([6, 8]).width(Length::Fill)).padding(0).width(Length::Fill);
-        if let Some(id) = primero {
-            b = b.on_press(Message::Select(id));
-        }
-        lista = lista.push(b);
-    }
-    let pie = text("⌘B fija · Esc cierra").size(theme::SMALL_SIZE).color(theme::apagado());
-    let caja = container(column![lista, pie].spacing(8)).padding(10).width(Length::Fixed(260.0)).style(theme::overlay);
-    mouse_area(caja).on_enter(Message::RielSobre(true)).on_exit(Message::RielSobre(false)).into()
+/// Menú del clic derecho en una tecla del riel: cerrar el proyecto (con su confirmación). Esc o clic fuera lo cierran.
+pub fn riel_menu_panel(nombre: &str) -> Element<'_, Message> {
+    let etiqueta = format!("Cerrar proyecto «{}»", sidebar::recortar(nombre, 24));
+    let elegir = theme::btn(container(text(etiqueta).size(theme::BODY_SIZE).color(theme::texto())).padding([6, 8]).width(Length::Fill))
+        .padding(0)
+        .width(Length::Fill)
+        .on_press(Message::RielCerrar(nombre.to_string()));
+    container(column![elegir, text("Esc cancela").size(theme::SMALL_SIZE).color(theme::apagado())].spacing(8)).padding(8).into()
 }
 
 

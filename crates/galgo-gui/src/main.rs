@@ -598,11 +598,9 @@ struct App {
     palette: Option<String>,
     /// Mapa del equipo (⌘⇧M) abierto: el árbol de jefes y trabajadores, desde el estado actual.
     mapa: bool,
-    /// Riel: el desplegable fijado con ⌘B, el abierto por el puntero, si el puntero está sobre él y la cuenta de esperas.
-    riel_fijo: bool,
-    riel_abierto: bool,
-    riel_sobre: bool,
-    riel_gen: u64,
+    /// Riel: la tecla bajo el puntero (su proyecto, para la × y el nombre) y el menú de clic derecho abierto.
+    riel_pasa: Option<String>,
+    riel_menu: Option<String>,
     /// Panorama (⌘\): cursor sobre las tarjetas (la última es «+ Nuevo proyecto»). `None` si está cerrado.
     panorama: Option<usize>,
     palette_cursor: usize,
@@ -764,12 +762,18 @@ enum Message {
     FileDropped(std::path::PathBuf),
     /// Muestra u oculta la barra lateral (Cmd+B) y la barra de estado (Cmd+/). Se recuerda la preferencia.
     ToggleSidebar,
-    /// ⌘B con el riel: fija o suelta el desplegable.
-    ToggleRiel,
-    /// El puntero entra (true) o sale (false) del riel o de su desplegable.
-    RielSobre(bool),
-    /// Espera tras entrar o salir del riel: abre o cierra el desplegable si el puntero sigue igual.
-    RielTimer(u64),
+    /// El puntero entra en la tecla de un proyecto del riel (Some: nombre que se muestra) o sale (None).
+    RielPasa(Option<String>),
+    /// Pruebas (orden `riel`): el puntero pasa por la primera tecla del riel.
+    RielPasaPrimero,
+    /// Clic derecho en una tecla del riel: abre (Some) o cierra (None) su menú.
+    RielMenu(Option<String>),
+    /// Pruebas (orden `riel-menu`): abre el menú del riel de la primera tecla.
+    RielMenuPrimero,
+    /// Cerrar el proyecto desde el menú del riel (con la confirmación de siempre).
+    RielCerrar(String),
+    /// ⌘⇧W: cierra el proyecto del panel enfocado (con la confirmación de siempre).
+    CerrarProyectoEnfocado,
     TogglePanorama,
     PanoramaMover(isize),
     PanoramaElegir(usize),
@@ -996,6 +1000,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         ("a", true) => Some(Message::AbrirMenu(Menu::Agregar)),
         ("t", false) => Some(Message::NewTab),
         ("w", false) => Some(Message::CloseFocused),
+        ("w", true) => Some(Message::CerrarProyectoEnfocado),
         ("[", false) => Some(Message::NextTab(-1)),
         ("]", false) => Some(Message::NextTab(1)),
         // Con Shift, el teclado da «{» y «}» (o «[» y «]» según la distribución).
@@ -1472,6 +1477,7 @@ fn manager_of(app: &App, key: Option<&str>) -> Option<String> {
 fn capa_modal(app: &App) -> bool {
     app.mapa
         || app.panorama.is_some()
+        || app.riel_menu.is_some()
         || app.quien.is_some()
         || app.menu.is_some()
         || app.papel_en_edicion.is_some()
@@ -3156,25 +3162,30 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.mods = m;
             Task::none()
         }
-        Message::ToggleRiel => {
-            app.riel_fijo = !app.riel_fijo;
-            app.riel_abierto = app.riel_fijo;
+        Message::RielPasa(nombre) => {
+            app.riel_pasa = nombre;
             Task::none()
         }
-        Message::RielSobre(sobre) => {
-            app.riel_sobre = sobre;
-            app.riel_gen += 1;
-            let gen = app.riel_gen;
-            // Al entrar, el desplegable espera 250 ms (no se abre al cruzar el riel); al salir, 150 ms para llegar a él.
-            let espera = if sobre { 250 } else { 150 };
-            Task::perform(async move { tokio::time::sleep(Duration::from_millis(espera)).await }, move |_| Message::RielTimer(gen))
-        }
-        Message::RielTimer(gen) => {
-            if gen == app.riel_gen {
-                app.riel_abierto = app.riel_sobre;
-            }
+        Message::RielPasaPrimero => {
+            app.riel_pasa = sidebar::tree(&app.panes).first().map(|p| p.name.clone());
             Task::none()
         }
+        Message::RielMenu(nombre) => {
+            app.riel_menu = nombre;
+            Task::none()
+        }
+        Message::RielMenuPrimero => {
+            app.riel_menu = sidebar::tree(&app.panes).first().map(|p| p.name.clone());
+            Task::none()
+        }
+        Message::RielCerrar(nombre) => {
+            app.riel_menu = None;
+            update(app, Message::CloseWorkspace(nombre))
+        }
+        Message::CerrarProyectoEnfocado => match focus_key(app) {
+            Some(key) => update(app, Message::CloseWorkspace(key)),
+            None => Task::none(),
+        },
         Message::TogglePanorama => {
             app.panorama = if app.panorama.is_some() { None } else { Some(0) };
             Task::none()
@@ -3226,10 +3237,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToggleSidebar => {
-            // Con el riel, ⌘B fija o suelta su desplegable; la barra se oculta desde Ajustes («Oculta»).
-            if app.sidebar && app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel {
-                return update(app, Message::ToggleRiel);
-            }
+            // ⌘B alterna el riel (o la barra completa) y oculto.
             app.sidebar = !app.sidebar;
             save_pref(app, "sidebar", serde_json::json!(app.sidebar));
             Task::none()
@@ -4723,9 +4731,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ => Task::none(),
                 };
             }
-            // Con el riel fijado (⌘B), Esc lo suelta; el resto de teclas sigue su curso.
-            if app.riel_fijo && matches!(&key, Key::Named(Named::Escape)) {
-                return update(app, Message::ToggleRiel);
+            // Menú del riel abierto: Esc lo cierra; nada llega al terminal.
+            if app.riel_menu.is_some() {
+                return match &key {
+                    Key::Named(Named::Escape) => update(app, Message::RielMenu(None)),
+                    _ => Task::none(),
+                };
             }
             // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+J cierran; nada llega al terminal.
             if let Some(cursor) = app.quien {
@@ -5655,17 +5666,7 @@ fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .clip(true)
             .style(theme::card(theme::lateral()));
-        let fila: Element<'_, Message> = row![barra, tarjeta_principal].spacing(CARD_GAP).into();
-        if marco().rail && (app.riel_fijo || app.riel_abierto) {
-            // El desplegable va encima de la terminal: no la mueve ni cambia su tamaño de PTY.
-            let encima = container(chrome::riel_desplegable(app))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: RAIL_W + CARD_GAP });
-            stack(vec![fila, encima.into()]).into()
-        } else {
-            fila
-        }
+        row![barra, tarjeta_principal].spacing(CARD_GAP).into()
     } else {
         tarjeta_principal
     };
@@ -5696,6 +5697,9 @@ fn view(app: &App) -> Element<'_, Message> {
     }
     // Diálogos de proyecto: cerrar (con paneles vivos), nombre de un proyecto nuevo y papel de un panel. Mientras están
     // abiertos, las teclas van a ellos (ver el manejo de teclado) y no al terminal.
+    if let Some(nombre) = app.riel_menu.as_deref() {
+        return chrome::floating(base, chrome::riel_menu_panel(nombre), 300.0, Message::RielMenu(None));
+    }
     if let Some(key) = app.cerrar_proyecto.as_deref() {
         return chrome::floating(base, chrome::cerrar_proyecto_panel(app, key), 420.0, Message::CancelCloseWorkspace);
     }
@@ -8059,16 +8063,48 @@ mod tests {
         assert!(!marco_para(&app).rail, "oculta: no hay barra, ni riel");
     }
 
-    /// ⌘B con el riel fija su desplegable (y lo suelta); la barra no se oculta por ese atajo. Esc suelta el fijado.
+    /// ⌘B alterna el riel y oculto; no despliega nada.
     #[test]
-    fn cmd_b_en_el_riel_fija_el_desplegable_y_esc_lo_suelta() {
+    fn cmd_b_alterna_riel_y_oculto() {
         let mut app = App { sidebar: true, window: (1200.0, 750.0), ..Default::default() };
         let _ = update(&mut app, Message::ToggleSidebar);
-        assert!(app.riel_fijo && app.riel_abierto, "⌘B abre fijado");
-        assert!(app.sidebar, "la barra sigue");
+        assert!(!app.sidebar, "⌘B oculta el riel");
         let _ = update(&mut app, Message::ToggleSidebar);
-        assert!(!app.riel_fijo && !app.riel_abierto, "otro ⌘B lo suelta");
-        assert!(app.sidebar);
+        assert!(app.sidebar, "otro ⌘B lo vuelve a mostrar como riel");
+        assert_eq!(app.ajustes.interfaz.barra_modo, ajustes::BarraModo::Riel);
+    }
+
+    /// Pasar el puntero por una tecla del riel guarda su proyecto (para la × y el nombre); al salir, se borra.
+    #[test]
+    fn el_puntero_sobre_una_tecla_del_riel_la_marca() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::RielPasa(Some("nexo".into())));
+        assert_eq!(app.riel_pasa.as_deref(), Some("nexo"));
+        let _ = update(&mut app, Message::RielPasa(None));
+        assert!(app.riel_pasa.is_none());
+    }
+
+    /// Clic derecho en una tecla abre el menú del riel: captura el teclado, Esc lo cierra y nada más cambia.
+    #[test]
+    fn clic_derecho_en_el_riel_abre_el_menu_y_esc_lo_cierra() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::RielMenu(Some("nexo".into())));
+        assert_eq!(app.riel_menu.as_deref(), Some("nexo"));
+        assert!(capa_modal(&app), "con el menú abierto, el teclado es suyo");
+        let _ = update(&mut app, Message::RielMenu(None));
+        assert!(app.riel_menu.is_none());
+    }
+
+    /// ⌘⇧W cierra el proyecto enfocado (la misma ruta que la paleta); sin foco, no hace nada.
+    #[test]
+    fn cmd_mayus_w_pide_cerrar_el_proyecto_enfocado() {
+        let mods = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
+        let key = Key::Character("w".into());
+        assert!(matches!(shortcut(&key, mods), Some(Message::CerrarProyectoEnfocado)));
+        assert!(matches!(shortcut(&key, keyboard::Modifiers::COMMAND), Some(Message::CloseFocused)), "⌘W sigue cerrando el panel");
+        let mut app = App::default();
+        let _ = update(&mut app, Message::CerrarProyectoEnfocado);
+        assert!(app.cerrar_proyecto.is_none(), "sin proyecto enfocado no pide nada");
     }
 
     /// Ajustes > Barra lateral: «oculta» cierra la barra; «completa» y «riel» la abren con su forma.
