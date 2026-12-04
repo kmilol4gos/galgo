@@ -571,6 +571,8 @@ struct App {
     copia_osc52: bool,
     /// Aviso breve de la última copia: pestaña, caracteres y cuándo (se oculta a los pocos segundos).
     aviso_copia: Option<(String, usize, std::time::Instant)>,
+    /// «Copiado» discreto (≈1 s) tras copiar una selección al soltar el botón.
+    aviso_seleccion: Option<std::time::Instant>,
     /// Cuotas por agente del daemon, y el último error si no se pudieron leer.
     limits: Vec<Limits>,
     limits_error: Option<String>,
@@ -848,6 +850,8 @@ enum Message {
     AjustesAcento(String),
     AjustesDensidad(String),
     AjustesReducir(bool),
+    /// Ajustes > Selección: copiar al seleccionar, sí o no.
+    AjustesCopiarSeleccion(bool),
     /// Ajustes > Interfaz: elige el tema (id de temas::incluidos) y lo guarda en ajustes.toml.
     AjustesTema(String),
     /// ⌘⇧M: abre o cierra el mapa del equipo.
@@ -2768,6 +2772,20 @@ fn token_en(chars: &[char], col: u16) -> Option<String> {
     ruta.exists().then(|| ruta.to_string_lossy().into_owned())
 }
 
+/// Lo que se copia al soltar el botón: la selección arrastrada, si el ajuste está activo. Un clic sin arrastre o una
+/// selección vacía no copian nada.
+fn texto_al_soltar(app: &App) -> Option<String> {
+    if !app.ajustes.interfaz.copiar_al_seleccionar {
+        return None;
+    }
+    let sel = app.sel?;
+    if sel.anchor == sel.head {
+        return None;
+    }
+    let texto = selection_text(shown(app)?, sel);
+    (!texto.is_empty()).then_some(texto)
+}
+
 /// Texto de la selección. Las filas que continúan en la siguiente (soft wrap) se unen sin salto de
 /// línea; el resto termina en `\n` y sin espacios de relleno al final.
 fn selection_text(snap: &Snapshot, sel: Selection) -> String {
@@ -3759,6 +3777,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AjustesReducir(b) => {
             app.ajustes.interfaz.reducir_movimiento = b;
+            guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesCopiarSeleccion(b) => {
+            app.ajustes.interfaz.copiar_al_seleccionar = b;
             guardar_ajustes(app);
             Task::none()
         }
@@ -5131,7 +5154,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if app.sel.is_some_and(|s| s.anchor == s.head) {
                 clear_selection(app);
             }
-            Task::none()
+            // Copiar al seleccionar: lo que se acaba de seleccionar va al portapapeles, sin ⌘C.
+            match texto_al_soltar(app) {
+                Some(texto) => {
+                    app.aviso_seleccion = Some(std::time::Instant::now());
+                    iced::clipboard::write(texto)
+                }
+                None => Task::none(),
+            }
         }
         // Central o derecho sobre la cuadrícula, si el programa pide ratón.
         Message::Event(Event::Mouse(mouse::Event::ButtonPressed(b))) => {
@@ -5751,6 +5781,17 @@ fn aviso_sobre<'a>(app: &App, base: Element<'a, Message>) -> Element<'a, Message
             stack(vec![
                 base,
                 container(ayuda).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Left).align_y(iced::alignment::Vertical::Bottom).padding(16).into(),
+            ])
+            .into()
+        }
+        None => base,
+    };
+    let base = match app.aviso_seleccion.filter(|cuando| cuando.elapsed() <= std::time::Duration::from_secs(1)) {
+        Some(_) => {
+            let aviso = container(text("Copiado").size(theme::SMALL_SIZE).color(theme::texto())).padding([6, 12]).style(theme::surface(theme::lateral()));
+            stack(vec![
+                base,
+                container(aviso).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom).padding(16).into(),
             ])
             .into()
         }
@@ -8061,6 +8102,23 @@ mod tests {
         app.sidebar = false;
         app.window = (800.0, 600.0);
         assert!(!marco_para(&app).rail, "oculta: no hay barra, ni riel");
+    }
+
+    /// Copiar al seleccionar: un arrastre deja su texto para el portapapeles; un clic sin arrastre o un ajuste apagado no.
+    #[test]
+    fn copiar_al_seleccionar_solo_tras_arrastrar_y_con_el_ajuste() {
+        let mut app = App { snap: Some(snap(&["hola mundo"], 20)), ..Default::default() };
+        assert!(app.ajustes.interfaz.copiar_al_seleccionar, "activado por defecto");
+        app.sel = Some(Selection { anchor: (0, 0), head: (0, 3) });
+        assert_eq!(texto_al_soltar(&app).as_deref(), Some("hola"), "el arrastre copia lo seleccionado");
+        app.sel = Some(Selection { anchor: (0, 2), head: (0, 2) });
+        assert!(texto_al_soltar(&app).is_none(), "un clic sin arrastre no copia");
+        app.sel = Some(Selection { anchor: (0, 0), head: (0, 3) });
+        app.ajustes.interfaz.copiar_al_seleccionar = false;
+        assert!(texto_al_soltar(&app).is_none(), "con el ajuste apagado, no copia");
+        app.ajustes.interfaz.copiar_al_seleccionar = true;
+        app.sel = None;
+        assert!(texto_al_soltar(&app).is_none(), "sin selección, no copia");
     }
 
     /// ⌘B alterna el riel y oculto; no despliega nada.

@@ -200,6 +200,11 @@ Para verificar cualquier opción de tu versión, usa `galgo --help` y la ayuda d
 - **⌘\\** abre el **panorama**: una tarjeta por proyecto con las últimas líneas de su panel, su línea de vistazo y su ×. Flechas eligen, Enter abre, ⌫ cierra el proyecto (con confirmación) y Esc vuelve. Mientras está abierto se piden las pantallas de los demás proyectos cada segundo; cerrado, no pide nada.
 - En **Ajustes > Interfaz > Barra lateral** eliges **Riel**, **Completa** (la barra de antes) u **Oculta**.
 
+## Selección y copiar
+
+- Al **soltar el botón** tras seleccionar con el ratón (arrastre, doble o triple clic), el texto va al portapapeles del sistema, sin ⌘C. Aparece un «Copiado» discreto un segundo. Un clic sin arrastre no copia nada.
+- Se desactiva en **Ajustes > Selección > Copiar al seleccionar** (activado por defecto). ⌘C sigue funcionando igual.
+
 ## Vistazo de proyectos
 
 - Cada proyecto de la barra lateral tiene una línea: quién trabaja (`trabajan: …`), la vuelta del jefe (`vuelta N/30`), las tareas abiertas, `te necesita` si un agente espera a la persona, y la rama de git de su carpeta con `●` si hay cambios sin confirmar. La rama se lee fuera de la interfaz, cada 10 s como mucho.

@@ -109,6 +109,24 @@ pub fn paso() -> Option<Task<Message>> {
                 .chain(Task::done(mover(v[2], v[3])))
                 .chain(Task::done(Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)))))
         }
+        "puntero" => {
+            let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            if v.len() != 2 {
+                eprintln!("guion: puntero X Y");
+                return Some(Task::none());
+            }
+            use iced::mouse;
+            Task::done(Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(v[0], v[1]) })))
+        }
+        "rueda" | "rueda-px" => {
+            let Ok(n) = resto.trim().parse::<f32>() else {
+                eprintln!("guion: {orden} N (positivo, hacia arriba)");
+                return Some(Task::none());
+            };
+            use iced::mouse;
+            let delta = if orden == "rueda" { mouse::ScrollDelta::Lines { x: 0.0, y: n } } else { mouse::ScrollDelta::Pixels { x: 0.0, y: n } };
+            Task::done(Message::Event(Event::Mouse(mouse::Event::WheelScrolled { delta })))
+        }
         otra => {
             eprintln!("guion: orden desconocida «{otra}»");
             Task::none()
