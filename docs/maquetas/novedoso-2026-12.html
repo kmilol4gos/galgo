@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>galgo · tres propuestas</title>
+<style>
+  :root{
+    --fondo:#17181b; --marco:#1b1c20; --lat:#1f2024; --sup:#1e1f22; --elev:#26282d; --sel:#2c3038;
+    --borde:#33363d; --texto:#dfe1e5; --apagado:#9aa0aa; --acento:#8ab4f8;
+    --trab:#7cc4c9; --bloq:#e2c27a; --hecho:#9cc98a; --mono:"JetBrains Mono","SF Mono",Menlo,monospace;
+    --ui:-apple-system,"SF Pro Text","Inter",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#0e0f11;font-family:var(--ui);color:var(--texto);padding:40px;display:flex;flex-direction:column;gap:56px}
+  h2{font-weight:600;font-size:22px;margin-bottom:6px}
+  .lead{color:var(--apagado);font-size:15px;margin-bottom:18px;max-width:900px;line-height:1.5}
+  .win{width:1200px;height:740px;background:var(--marco);border-radius:14px;overflow:hidden;position:relative;border:1px solid #2a2c31;box-shadow:0 30px 80px #0008}
+  .bar{height:40px;display:flex;align-items:center;padding:0 14px;gap:8px;border-bottom:1px solid #26282d}
+  .dots i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px}
+  .dots i:nth-child(1){background:#ff5f57}.dots i:nth-child(2){background:#febc2e}.dots i:nth-child(3){background:#28c840}
+  .term{font-family:var(--mono);font-size:13.5px;line-height:21px;color:var(--texto);white-space:pre}
+  .dim{color:var(--apagado)} .ac{color:var(--acento)} .ok{color:var(--hecho)} .w{color:var(--trab)} .b{color:var(--bloq)}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%}
+  .kbd{font-size:11px;color:var(--apagado);border:1px solid var(--borde);border-radius:5px;padding:1px 5px}
+
+  /* A: riel */
+  .A .body{display:flex;height:700px}
+  .A .riel{width:56px;background:var(--lat);border-right:1px solid #26282d;display:flex;flex-direction:column;align-items:center;padding:12px 0;gap:10px}
+  .A .proj{width:36px;height:36px;border-radius:10px;background:var(--elev);display:grid;place-items:center;font-weight:600;font-size:14px;position:relative;color:var(--apagado)}
+  .A .proj.on{background:var(--sel);color:var(--texto);box-shadow:inset 0 0 0 1px var(--acento)}
+  .A .proj .dot{position:absolute;right:-2px;bottom:-2px;border:2px solid var(--lat)}
+  .A .riel .sep{flex:1}
+  .A .main{flex:1;display:flex;flex-direction:column}
+  .A .equipo{height:38px;display:flex;align-items:center;gap:8px;padding:0 16px;border-bottom:1px solid #24262b;font-size:13px}
+  .A .chip{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:8px;color:var(--apagado)}
+  .A .chip.on{background:var(--sel);color:var(--texto)}
+  .A .content{flex:1;padding:12px 16px}
+  .A .pop{position:absolute;left:62px;top:52px;width:250px;background:var(--elev);border:1px solid var(--borde);border-radius:12px;padding:10px;box-shadow:0 20px 50px #0009;font-size:13px}
+  .A .pop .r{display:flex;align-items:center;justify-content:space-between;padding:7px 8px;border-radius:8px}
+  .A .pop .r.h{background:var(--sel)}
+  .A .pop small{color:var(--apagado);font-size:11.5px}
+  .A .pop .x{color:var(--apagado);font-size:12px}
+
+  /* B: isla */
+  .B .body{height:700px;position:relative;padding:58px 22px 16px}
+  .B .isla{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#0d0e10;border:1px solid #2b2d33;border-radius:22px;height:36px;display:flex;align-items:center;gap:14px;padding:0 8px 0 14px;font-size:13px;box-shadow:0 10px 30px #0007}
+  .B .isla .p{font-weight:600}
+  .B .isla .ag{display:flex;gap:6px}
+  .B .isla .av{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:600;background:var(--elev);position:relative}
+  .B .isla .av.w{box-shadow:0 0 0 2px var(--trab)} .B .isla .av.b{box-shadow:0 0 0 2px var(--bloq)}
+  .B .isla .vuelta{color:var(--apagado);font-size:12px}
+  .B .ov{position:absolute;inset:40px 0 0 0;background:#0e0f11ee;backdrop-filter:blur(6px);padding:30px 40px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;align-content:start}
+  .B .card{background:var(--sup);border:1px solid var(--borde);border-radius:12px;padding:12px;height:190px;display:flex;flex-direction:column;gap:8px}
+  .B .card.on{border-color:var(--acento)}
+  .B .card .t{display:flex;justify-content:space-between;align-items:center;font-size:13.5px;font-weight:600}
+  .B .card .mini{flex:1;background:#141518;border-radius:8px;padding:8px;font-family:var(--mono);font-size:9.5px;line-height:13px;color:#b9bdc4;overflow:hidden;white-space:pre}
+  .B .card .f{display:flex;gap:6px;align-items:center;font-size:11.5px;color:var(--apagado)}
+  .B .hint{grid-column:1/-1;color:var(--apagado);font-size:12.5px;display:flex;gap:16px}
+
+  /* C: lienzo */
+  .C .body{height:700px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;padding:8px}
+  .C .pane{background:var(--sup);border-radius:10px;border:1px solid #26282d;display:flex;flex-direction:column;overflow:hidden}
+  .C .pane.big{grid-row:1/3}
+  .C .pane.on{border-color:var(--acento)}
+  .C .ph{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;font-size:12.5px;color:var(--apagado);border-bottom:1px solid #24262b}
+  .C .ph b{color:var(--texto);font-weight:600}
+  .C .ph .sp{flex:1}
+  .C .pc{padding:10px 12px;flex:1}
+  .C .pc.term{font-size:12.5px;line-height:19px}
+  .C .flujo{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:#0d0e10;border:1px solid #2b2d33;border-radius:12px;padding:8px 12px;font-size:12.5px;display:flex;gap:10px;align-items:center;box-shadow:0 10px 30px #0008}
+  .C .proyectos{display:flex;gap:6px;margin-left:12px}
+  .C .pt{font-size:12.5px;padding:3px 10px;border-radius:7px;color:var(--apagado)}
+  .C .pt.on{background:var(--sel);color:var(--texto)}
+</style>
+</head>
+<body>
+
+<section>
+  <h2>A · Riel</h2>
+  <p class="lead">La barra lateral pasa de 330 a 56 px: solo las iniciales de cada proyecto con un punto de estado. Al pasar el puntero o con ⌘B se despliega encima, sin mover la terminal, con el nombre, quién trabaja y una × visible para borrar el proyecto. Los agentes ya no se repiten en la barra: viven en la fila del proyecto.</p>
+  <div class="win A">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span style="font-size:13px;color:var(--apagado);margin-left:8px">matrimonio</span><span style="flex:1"></span><span class="kbd">⌘K</span></div>
+    <div class="body">
+      <div class="riel">
+        <div class="proj on">M<span class="dot" style="background:var(--trab)"></span></div>
+        <div class="proj">I<span class="dot" style="background:var(--bloq)"></span></div>
+        <div class="proj">S</div>
+        <div class="proj" style="background:transparent;border:1px dashed var(--borde)">+</div>
+        <div class="sep"></div>
+        <div class="proj" style="background:transparent;font-size:12px">23%</div>
+      </div>
+      <div class="main">
+        <div class="equipo">
+          <span class="chip on"><span class="dot" style="background:var(--apagado)"></span>claude</span>
+          <span class="chip"><span class="dot" style="background:var(--apagado)"></span>planner · pi</span>
+          <span class="chip"><span class="dot" style="background:var(--trab)"></span>programmer · opencode</span>
+          <span class="chip" style="border:1px solid var(--borde)">+ Agregar</span>
+          <span style="flex:1"></span><span class="dim" style="font-size:12px">⎇ main ● · vuelta 3/30</span>
+        </div>
+        <div class="content term"><span class="dim">❯</span> haz correr el localhost para poder verlo
+
+  <span class="dim">Ran 2 shell commands</span>
+
+<span class="ok">●</span> El servidor de desarrollo de Astro ya está corriendo. Ábrelo aquí:
+
+  - Página genérica: <span class="ac">http://localhost:4322/</span>
+  - Invitado de ejemplo: <span class="ac">http://localhost:4322/i/familia-perez/</span>
+
+  La página se actualiza sola cuando el programmer guarda cambios.
+
+<span class="dim">✻ Churned for 22s · done 11:18 p.m.</span>
+<span class="dim">────────────────────────────────────────────────────────────────────────────────────────────────</span>
+<span class="ac">❯</span> </div>
+      </div>
+      <div class="pop">
+        <div class="r h"><div><b>matrimonio</b><br><small>programmer trabaja · ⎇ main</small></div><span class="x">✕</span></div>
+        <div class="r"><div>inventia<br><small class="b">rev te necesita</small></div><span class="x">✕</span></div>
+        <div class="r"><div>plataforma-sii<br><small>nadie trabaja</small></div><span class="x">✕</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>B · Isla y panorama</h2>
+  <p class="lead">Sin barra lateral. Arriba, una isla flotante con el proyecto, los avatares del equipo (el anillo dice quién trabaja o te espera) y la vuelta. La terminal ocupa todo. Con ⌘\ o un gesto de tres dedos aparece el panorama: todos los proyectos como tarjetas con su pantalla en vivo, para saltar, cerrar (×) o crear. Como Mission Control, pero de agentes.</p>
+  <div class="win B">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span></div>
+    <div class="body">
+      <div class="isla"><span class="p">matrimonio</span><span class="ag"><span class="av">C</span><span class="av">π</span><span class="av w">O</span></span><span class="vuelta">vuelta 3/30</span><span class="kbd">⌘\</span></div>
+      <div class="ov">
+        <div class="card on"><div class="t">matrimonio <span class="dim">✕</span></div><div class="mini">● El servidor de Astro ya está corriendo
+  http://localhost:4322/
+  http://localhost:4322/i/familia-perez/
+✻ Churned for 22s
+❯ </div><div class="f"><span class="dot" style="background:var(--trab)"></span>programmer trabaja · ⎇ main ●</div></div>
+        <div class="card"><div class="t">inventia <span class="dim">✕</span></div><div class="mini">  ¿Permitir que rev ejecute
+  npm test -- variantes?
+  › Sí   No
+</div><div class="f"><span class="dot" style="background:var(--bloq)"></span>rev te necesita</div></div>
+        <div class="card"><div class="t">plataforma-sii <span class="dim">✕</span></div><div class="mini">✓ 412 tests ok
+  migración 114 lista
+❯ </div><div class="f"><span class="dot" style="background:var(--hecho)"></span>terminado hace 4 min</div></div>
+        <div class="card" style="border-style:dashed;align-items:center;justify-content:center;color:var(--apagado)">+ Nuevo proyecto</div>
+        <div class="hint"><span>← → elegir</span><span>Enter abrir</span><span>⌫ cerrar proyecto</span><span>Esc volver</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>C · Lienzo del equipo</h2>
+  <p class="lead">El proyecto se ve como un lienzo: el jefe grande a la izquierda y el equipo a la derecha, todos vivos a la vez, sin cambiar de pestaña. Los proyectos son pestañas finas arriba (× visible). Abajo flota una línea con el encargo en curso. Un clic en un panel lo enfoca; doble clic lo maximiza.</p>
+  <div class="win C">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="proyectos"><span class="pt on">matrimonio ✕</span><span class="pt"><span class="dot" style="background:var(--bloq)"></span> inventia ✕</span><span class="pt">plataforma-sii ✕</span><span class="pt">+</span></span><span style="flex:1"></span><span class="kbd">⌘K</span></div>
+    <div class="body" style="position:relative">
+      <div class="pane big on"><div class="ph"><b>claude</b> jefe<span class="sp"></span>libre</div><div class="pc term">● El servidor de Astro ya está corriendo.
+
+  - <span class="ac">http://localhost:4322/</span>
+  - <span class="ac">http://localhost:4322/i/familia-perez/</span>
+
+<span class="dim">✻ Churned for 22s · done 11:18 p.m.</span>
+
+<span class="ac">❯</span> </div></div>
+      <div class="pane"><div class="ph"><b>planner</b> pi<span class="sp"></span>libre</div><div class="pc term"><span class="dim">PLAN-FASE2.md escrito
+7 tareas · accesibilidad · OG</span></div></div>
+      <div class="pane"><div class="ph"><b>programmer</b> opencode<span class="sp"></span><span class="w">● trabajando 3 min</span></div><div class="pc term">Tarea 6 — Antes de venir
+- Fragmento real de tabla periódica
+- <span class="ok">npm run build exit 0</span></div></div>
+      <div class="flujo"><span class="dot" style="background:var(--trab)"></span>claude → programmer: «Revisión visual de las tareas 4 a 6» · vuelta 3/30</div>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
