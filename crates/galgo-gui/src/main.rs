@@ -2676,7 +2676,18 @@ fn etiqueta_pestana(p: &PaneInfo, rol: Option<&str>) -> String {
 /// caiga sobre texto, así que filtrar por «no capturado» dejaba sin foco ni selección a un terminal con contenido.
 /// Quien lo recibe comprueba dónde cae (capas abiertas, divisor, panel, cuadrícula).
 fn reenviar_evento(event: Event, status: event::Status) -> Option<Message> {
+    reenviar_con(event, status, pruebas_guion_activo())
+}
+
+/// La ventana de pruebas con guion no admite teclado real: las teclas que llegan son solo las del guion (que no pasan por
+/// aquí). Así nadie que tenga el foco puede escribir en un panel de la prueba.
+fn pruebas_guion_activo() -> bool {
+    cfg!(feature = "pruebas") && std::env::var_os("GALGO_GUI_GUION").is_some()
+}
+
+fn reenviar_con(event: Event, status: event::Status, guion: bool) -> Option<Message> {
     match event {
+        Event::Keyboard(_) if guion => None,
         Event::Keyboard(keyboard::Event::KeyPressed { .. }) | Event::Keyboard(keyboard::Event::ModifiersChanged(_)) => Some(Message::Event(event)),
         Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
         Event::Window(iced::window::Event::Resized(_))
@@ -5679,11 +5690,12 @@ fn view(app: &App) -> Element<'_, Message> {
     ];
     let mut avisos_col = column![aviso_version(app), aviso_equipo(app)];
     if let Some(ciclo) = aviso_ciclo(app) {
-        avisos_col = avisos_col.push(container(ciclo).padding(iced::Padding { top: 0.0, bottom: 0.0, left: area_x(), right: OUTER_PAD }));
+        avisos_col = avisos_col.push(ciclo);
     }
+    // Los avisos viven dentro del área de la terminal: ni bajo el riel ni en el margen de la ventana.
     let avisos = container(avisos_col)
         .width(Length::Fill)
-        .padding(iced::Padding { top: area_y(), right: 0.0, bottom: 0.0, left: 0.0 })
+        .padding(iced::Padding { top: area_y(), right: OUTER_PAD, bottom: 0.0, left: area_x() })
         .align_y(iced::alignment::Vertical::Top);
     let base: Element<'_, Message> = stack(vec![
         container(cuerpo).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::marco())).into(),
@@ -8119,6 +8131,14 @@ mod tests {
         let _ = update(&mut app, Message::AjustesBarra("riel".into()));
         assert_eq!(app.ajustes.interfaz.barra_modo, ajustes::BarraModo::Riel);
         assert!(app.sidebar);
+    }
+
+    /// En la ventana de pruebas con guion, el teclado real no llega a la app; sin guion, sí.
+    #[test]
+    fn la_ventana_de_pruebas_con_guion_ignora_el_teclado_real() {
+        let tecla = Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::empty()));
+        assert!(reenviar_con(tecla.clone(), event::Status::Ignored, true).is_none(), "con guion, el teclado real se descarta");
+        assert!(reenviar_con(tecla, event::Status::Ignored, false).is_some(), "sin guion, el teclado llega como siempre");
     }
 
     /// Panorama: ⌘\ lo abre y lo cierra; con él abierto, las teclas no llegan al terminal y Esc lo cierra.
