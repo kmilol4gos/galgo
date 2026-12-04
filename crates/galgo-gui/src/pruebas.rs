@@ -147,7 +147,7 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             if v.len() != 2 {
                 eprintln!("guion: puntero X Y");
-                return Some(Task::none());
+                return Task::none();
             }
             use iced::mouse;
             Task::done(Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(v[0], v[1]) })))
@@ -155,7 +155,7 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "rueda" | "rueda-px" => {
             let Ok(n) = resto.trim().parse::<f32>() else {
                 eprintln!("guion: {orden} N (positivo, hacia arriba)");
-                return Some(Task::none());
+                return Task::none();
             };
             use iced::mouse;
             let delta = if orden == "rueda" { mouse::ScrollDelta::Lines { x: 0.0, y: n } } else { mouse::ScrollDelta::Pixels { x: 0.0, y: n } };

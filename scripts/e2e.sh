@@ -2017,6 +2017,22 @@ galgo ls --json | grep -q '"retomable": *true'; check "tras reiniciar, el panel 
 galgo ls --json | grep -q '"retomable": *true' && galgo ls --json | grep -q '"ret163"'; check "el panel retomable es el de la sesión" $?
 
 # El comprobador se niega si el directorio contiene HOME, así que se le da el real.
+echo "163b. reinicio: los Claude que crea un agente vuelven retomables aunque no hayan avisado de su sesión (caso «matrimonio»)"
+# Su propio daemon, con el Claude falso primero en el PATH: los agentes creados ejecutan `claude` con el PATH del daemon.
+export GALGO_SOCKET="$TMP/c163/b.sock"
+PATH="$TMP/c163/bin:$PATH" galgo spawn jefe163b --orquestador --workspace boda163b -- "$TMP/c163/bin/claude" >/dev/null
+sleep 1
+CREA163='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"galgo_crear_agentes","arguments":{"agentes":[{"nombre":"plan163b","papel":"planifica"},{"nombre":"prog163b","papel":"programa"}]}}}'
+INI163='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+en_panel jefe163b "printf '%s\\n' '$INI163' '$CREA163' | GALGO_PANE=jefe163b PATH=\"$TMP/c163/bin:\$PATH\" \"$ROOT/target/debug/galgo-mcp\"" >/dev/null
+sleep 2
+galgo ls | grep -q plan163b && galgo ls | grep -q prog163b; check "el jefe creó sus dos agentes" $?
+galgo stop >/dev/null 2>&1; sleep 1
+for n in plan163b prog163b; do galgo ls --json | tr -d '\n' | grep -o "\"name\": *\"$n\"[^}]*" | grep -q '"retomable": *true' || echo "falta $n"; done > "$TMP/c163/faltan"
+[ ! -s "$TMP/c163/faltan" ]; check "tras galgo stop, planner y programmer siguen ahí, retomables" $?
+galgo stop >/dev/null 2>&1
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 echo "164. PI: recoge su tarea por petición; el turno cierra la tarea y una segunda petición no devuelve nada"
 galgo spawn jefe164 -- bash --norc >/dev/null
 mkdir -p "$TMP/bin164"
