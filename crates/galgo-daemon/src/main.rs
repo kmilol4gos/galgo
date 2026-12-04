@@ -4103,7 +4103,7 @@ impl Daemon {
                     (cmd, false, None)
                 }
             };
-            // PI y OpenCode fijan su sesión al arrancar (`--session-id` / `--session`).
+            // PI, OpenCode y Claude fijan su sesión al arrancar (`--session-id` / `--session`).
             let (argv, sesion_fijada) = match programa.as_str() {
                 "pi" => {
                     let (c, id) = retomar::argv_con_id_pi(&argv);
@@ -4112,6 +4112,10 @@ impl Daemon {
                 "opencode" => {
                     let (c, id) = retomar::argv_con_id_opencode(&argv);
                     (c, Some((id, "opencode")))
+                }
+                "claude" => {
+                    let (c, id) = retomar::argv_con_id_claude(&argv);
+                    (c, Some((id, "claude")))
                 }
                 _ => (argv, None),
             };
@@ -4129,7 +4133,10 @@ impl Daemon {
                             if let Some((sid, agente)) = &sesion_fijada {
                                 p.session_id = Some(sid.clone());
                                 p.session_agente = Some(agente.to_string());
-                                p.claude_argv = Some(argv_guardado.clone());
+                                // Claude se retoma con `claude_argv` (sin `--session-id`); PI y OpenCode, con su orden.
+                                if *agente != "claude" {
+                                    p.claude_argv = Some(argv_guardado.clone());
+                                }
                             }
                         }
                     }

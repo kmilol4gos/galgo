@@ -90,6 +90,16 @@ pub fn argv_con_id_pi(argv: &[String]) -> (Vec<String>, String) {
     (out, id)
 }
 
+/// Claude creado por un agente: `--session-id <id>` fija su sesión desde el arranque, así el panel vuelve retomable tras
+/// reiniciar aunque Claude no haya llegado a avisar con un hook (sin sesión ni tareas, el panel se perdía). Lo que se
+/// guarda para retomar es el comando sin la opción: `--resume` y `--session-id` juntos no los acepta Claude.
+pub fn argv_con_id_claude(argv: &[String]) -> (Vec<String>, String) {
+    let id = uuid_nuevo();
+    let mut out = argv.to_vec();
+    out.extend(["--session-id".to_string(), id.clone()]);
+    (out, id)
+}
+
 /// Carpeta de las sesiones de PI para un directorio: `~/.pi/agent/sessions/--ruta-con-guiones--`.
 pub fn carpeta_sesiones_pi(home: &Path, cwd: &str) -> PathBuf {
     let codificada = cwd.trim_start_matches('/').replace('/', "-");
@@ -264,5 +274,16 @@ mod tests {
         assert!(!terminal_libre(Some(11), Some(10), true), "algo corre en primer plano");
         assert!(!terminal_libre(Some(10), Some(10), false), "la persona está escribiendo");
         assert!(!terminal_libre(None, None, true), "sin pty no se sabe");
+    }
+
+    /// El Claude creado lleva su sesión fijada; lo guardado para retomar no repite la opción.
+    #[test]
+    fn claude_creado_fija_su_sesion() {
+        let base = vec!["claude".to_string(), "--settings".to_string(), "{}".to_string()];
+        let (argv, id) = argv_con_id_claude(&base);
+        assert!(sesion_valida(&id));
+        assert_eq!(&argv[argv.len() - 2..], &["--session-id".to_string(), id.clone()]);
+        let retomar = argv_retomar(&base, &id).unwrap();
+        assert!(!retomar.contains(&"--session-id".to_string()) && retomar.contains(&"--resume".to_string()));
     }
 }
