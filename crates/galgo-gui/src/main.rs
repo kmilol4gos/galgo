@@ -5041,6 +5041,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 if next as u16 != app.scroll {
                     app.scroll = next as u16;
                     clear_selection(app);
+                    // La vista desplazada hay que pedirla al daemon: los empujes solo llevan la pantalla viva. Sin esto,
+                    // un panel en reposo se quedaba con la última pantalla viva pintada (el fotograma mezclado).
+                    if let Some(id) = app.selected {
+                        return pedir_pantalla(app, id);
+                    }
                 }
             }
             Task::none()
@@ -8102,6 +8107,18 @@ mod tests {
         app.sidebar = false;
         app.window = (800.0, 600.0);
         assert!(!marco_para(&app).rail, "oculta: no hay barra, ni riel");
+    }
+
+    /// La rueda que desplaza pide al daemon la pantalla desplazada, aunque el panel esté en reposo (sin salida nueva).
+    #[test]
+    fn la_rueda_pide_la_pantalla_desplazada_aunque_el_panel_este_en_reposo() {
+        let mut app = App { panes: vec![pane_info(1, "build", Status::Idle)], selected: Some(1), snap: Some(snap(&["x"; 30], 80)), window: (1200.0, 750.0), ..Default::default() };
+        app.snap.as_mut().unwrap().scrollback_max = 500;
+        app.pointer = Some(Point::new(500.0, 300.0));
+        assert!(pointer_in_grid(&app), "el puntero está sobre la terminal");
+        let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: 3.0 } })));
+        assert!(app.scroll > 0, "la rueda desplaza el historial");
+        assert!(app.loading, "y pide la pantalla con ese desplazamiento");
     }
 
     /// Copiar al seleccionar: un arrastre deja su texto para el portapapeles; un clic sin arrastre o un ajuste apagado no.
