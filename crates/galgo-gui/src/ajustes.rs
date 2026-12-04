@@ -121,16 +121,42 @@ impl Default for TemaElegido {
     }
 }
 
+/// Cómo se ve la barra lateral cuando está abierta: el riel de proyectos (por defecto) o la barra completa.
+/// «Oculta» no es un modo: es la barra cerrada (`sidebar` en las preferencias, ⌘B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarraModo {
+    #[default]
+    Riel,
+    Completa,
+}
+
+impl BarraModo {
+    pub fn clave(self) -> &'static str {
+        match self {
+            BarraModo::Riel => "riel",
+            BarraModo::Completa => "completa",
+        }
+    }
+    pub fn desde_clave(s: &str) -> Option<Self> {
+        match s {
+            "riel" => Some(BarraModo::Riel),
+            "completa" => Some(BarraModo::Completa),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interfaz {
     pub densidad: Densidad,
     pub barra_abierta: bool,
+    pub barra_modo: BarraModo,
     pub reducir_movimiento: bool,
 }
 
 impl Default for Interfaz {
     fn default() -> Self {
-        Interfaz { densidad: Densidad::Comoda, barra_abierta: true, reducir_movimiento: false }
+        Interfaz { densidad: Densidad::Comoda, barra_abierta: true, barra_modo: BarraModo::Riel, reducir_movimiento: false }
     }
 }
 
@@ -267,6 +293,12 @@ pub fn desde_texto(texto: &str, ruta: Option<&Path>) -> (Ajustes, Vec<Aviso>) {
         if let Some(v) = l.booleano(t, "interfaz.barra_abierta") {
             a.interfaz.barra_abierta = v;
         }
+        if let Some(v) = l.texto(t, "interfaz.barra_modo") {
+            match BarraModo::desde_clave(v.trim()) {
+                Some(m) => a.interfaz.barra_modo = m,
+                None => l.aviso(format!("interfaz.barra_modo «{v}» no existe (riel, completa); se usa riel")),
+            }
+        }
         if let Some(v) = l.booleano(t, "interfaz.reducir_movimiento") {
             a.interfaz.reducir_movimiento = v;
         }
@@ -291,6 +323,7 @@ pub fn a_texto(a: &Ajustes) -> String {
     let mut interfaz = toml::Table::new();
     interfaz.insert("densidad".into(), a.interfaz.densidad.clave().into());
     interfaz.insert("barra_abierta".into(), a.interfaz.barra_abierta.into());
+    interfaz.insert("barra_modo".into(), a.interfaz.barra_modo.clave().into());
     interfaz.insert("reducir_movimiento".into(), a.interfaz.reducir_movimiento.into());
     let mut raiz = toml::Table::new();
     raiz.insert("terminal".into(), terminal.into());
@@ -485,7 +518,7 @@ fuente = \"x\"").unwrap();
                 cursor_parpadeo: false,
             },
             tema: TemaElegido { nombre: "grafito".into(), acento: Some("salvia".into()) },
-            interfaz: Interfaz { densidad: Densidad::Compacta, barra_abierta: false, reducir_movimiento: true },
+            interfaz: Interfaz { densidad: Densidad::Compacta, barra_abierta: false, barra_modo: BarraModo::Riel, reducir_movimiento: true },
         };
         guardar(&r, &a).unwrap();
         let (b, avisos) = cargar(&r);

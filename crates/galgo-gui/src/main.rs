@@ -26,6 +26,7 @@ mod nuevo_proyecto_ui;
 mod encargo;
 mod primer_agente_ui;
 mod retomar_ui;
+mod panorama;
 mod quien;
 mod prefs;
 #[cfg(feature = "pruebas")]
@@ -182,7 +183,7 @@ fn term_origin() -> (f32, f32) {
 /// Geometría del marco que corresponde al estado de la app (función pura, para probarla).
 fn marco_para(app: &App) -> Marco {
     let dividida = focus_key(app).and_then(|k| app.layouts.active_tab(&k)).is_some_and(|t| matches!(t.root, layout::Node::Split { .. }));
-    Marco { sidebar: app.sidebar, rail: app.sidebar && app.window.0 <= RAIL_MAX_W, status: app.status, cabecera: dividida || maximized(app).is_some() }
+    Marco { sidebar: app.sidebar, rail: app.sidebar && (app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel || app.window.0 <= RAIL_MAX_W), status: app.status, cabecera: dividida || maximized(app).is_some() }
 }
 
 /// Fija la geometría del marco según el estado de la app.
@@ -597,6 +598,13 @@ struct App {
     palette: Option<String>,
     /// Mapa del equipo (⌘⇧M) abierto: el árbol de jefes y trabajadores, desde el estado actual.
     mapa: bool,
+    /// Riel: el desplegable fijado con ⌘B, el abierto por el puntero, si el puntero está sobre él y la cuenta de esperas.
+    riel_fijo: bool,
+    riel_abierto: bool,
+    riel_sobre: bool,
+    riel_gen: u64,
+    /// Panorama (⌘\): cursor sobre las tarjetas (la última es «+ Nuevo proyecto»). `None` si está cerrado.
+    panorama: Option<usize>,
     palette_cursor: usize,
     /// «Quién me necesita» abierta: la fila elegida (índice en `quien::elegibles`). `None` = cerrada.
     quien: Option<usize>,
@@ -756,6 +764,20 @@ enum Message {
     FileDropped(std::path::PathBuf),
     /// Muestra u oculta la barra lateral (Cmd+B) y la barra de estado (Cmd+/). Se recuerda la preferencia.
     ToggleSidebar,
+    /// ⌘B con el riel: fija o suelta el desplegable.
+    ToggleRiel,
+    /// El puntero entra (true) o sale (false) del riel o de su desplegable.
+    RielSobre(bool),
+    /// Espera tras entrar o salir del riel: abre o cierra el desplegable si el puntero sigue igual.
+    RielTimer(u64),
+    TogglePanorama,
+    PanoramaMover(isize),
+    PanoramaElegir(usize),
+    PanoramaCerrar,
+    /// Mientras el panorama está abierto: pide la pantalla de los proyectos que no están enfocados.
+    TickPanorama,
+    /// Ajustes > Interfaz > Barra lateral: «riel», «completa» u «oculta».
+    AjustesBarra(String),
     ToggleStatus,
     CancelClose,
     ConfirmClose,
@@ -910,7 +932,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     if proyecto::activa(app).is_some_and(|k| proyecto::paneles_de(app, &k).iter().any(|p| p.retomable)) {
         items.push(PaletteItem { label: "Retomar todos los agentes de este proyecto".into(), detail: "sesiones de Claude tras un reinicio".into(), message: Message::RetomarProyecto });
     }
-    let commands: [(&str, &str, Message); 31] = [
+    let commands: [(&str, &str, Message); 32] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -931,6 +953,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Limpiar la pantalla", "Cmd+Shift+K", Message::ClearScreen),
         ("Ajustes…", "Cmd+,", Message::OpenSettings),
         ("Mostrar u ocultar la barra lateral", "Cmd+B", Message::ToggleSidebar),
+        ("Panorama de proyectos", "Cmd+\\", Message::TogglePanorama),
         ("Mostrar u ocultar la barra de estado", "Cmd+/", Message::ToggleStatus),
         ("Dividir a la derecha", "Cmd+D", Message::SplitFocused(true)),
         ("Dividir hacia abajo", "Cmd+Shift+D", Message::SplitFocused(false)),
@@ -981,6 +1004,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         ("d", false) => Some(Message::SplitFocused(true)),
         ("f", false) => Some(Message::OpenSearch),
         ("b", false) => Some(Message::ToggleSidebar),
+        ("\\", false) => Some(Message::TogglePanorama),
         ("/", false) => Some(Message::ToggleStatus),
         ("d", true) => Some(Message::SplitFocused(false)),
         ("l", true) => Some(Message::OpenLauncher),
@@ -1447,6 +1471,7 @@ fn manager_of(app: &App, key: Option<&str>) -> Option<String> {
 /// ninguna tecla llega al terminal de detrás.
 fn capa_modal(app: &App) -> bool {
     app.mapa
+        || app.panorama.is_some()
         || app.quien.is_some()
         || app.menu.is_some()
         || app.papel_en_edicion.is_some()
@@ -3131,7 +3156,80 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.mods = m;
             Task::none()
         }
+        Message::ToggleRiel => {
+            app.riel_fijo = !app.riel_fijo;
+            app.riel_abierto = app.riel_fijo;
+            Task::none()
+        }
+        Message::RielSobre(sobre) => {
+            app.riel_sobre = sobre;
+            app.riel_gen += 1;
+            let gen = app.riel_gen;
+            // Al entrar, el desplegable espera 250 ms (no se abre al cruzar el riel); al salir, 150 ms para llegar a él.
+            let espera = if sobre { 250 } else { 150 };
+            Task::perform(async move { tokio::time::sleep(Duration::from_millis(espera)).await }, move |_| Message::RielTimer(gen))
+        }
+        Message::RielTimer(gen) => {
+            if gen == app.riel_gen {
+                app.riel_abierto = app.riel_sobre;
+            }
+            Task::none()
+        }
+        Message::TogglePanorama => {
+            app.panorama = if app.panorama.is_some() { None } else { Some(0) };
+            Task::none()
+        }
+        Message::PanoramaMover(delta) => {
+            let n = panorama::tarjetas(app).len() + 1;
+            if let Some(c) = app.panorama {
+                app.panorama = Some(panorama::mover(c, delta, n));
+            }
+            Task::none()
+        }
+        Message::PanoramaElegir(indice) => {
+            app.panorama = None;
+            match panorama::tarjetas(app).get(indice).and_then(|t| t.panel) {
+                Some(id) => select(app, id),
+                None => update(app, Message::AbrirNuevoProyecto),
+            }
+        }
+        Message::PanoramaCerrar => {
+            app.panorama = None;
+            Task::none()
+        }
+        Message::TickPanorama => {
+            // Solo mientras el panorama está abierto: cada proyecto no enfocado manda su pantalla (la enfocada ya es viva).
+            let mut pedir = Vec::new();
+            for t in panorama::tarjetas(app) {
+                if let Some(id) = t.panel.filter(|id| Some(*id) != app.selected && !app.others_loading.contains(id)) {
+                    app.others_loading.insert(id);
+                    pedir.push(load_other(id, app.others_gen.get(&id).copied()));
+                }
+            }
+            Task::batch(pedir)
+        }
+        Message::AjustesBarra(clave) => {
+            match clave.as_str() {
+                "riel" => {
+                    app.ajustes.interfaz.barra_modo = ajustes::BarraModo::Riel;
+                    app.sidebar = true;
+                }
+                "completa" => {
+                    app.ajustes.interfaz.barra_modo = ajustes::BarraModo::Completa;
+                    app.sidebar = true;
+                }
+                "oculta" => app.sidebar = false,
+                _ => return Task::none(),
+            }
+            save_pref(app, "sidebar", serde_json::json!(app.sidebar));
+            guardar_ajustes(app);
+            Task::none()
+        }
         Message::ToggleSidebar => {
+            // Con el riel, ⌘B fija o suelta su desplegable; la barra se oculta desde Ajustes («Oculta»).
+            if app.sidebar && app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel {
+                return update(app, Message::ToggleRiel);
+            }
             app.sidebar = !app.sidebar;
             save_pref(app, "sidebar", serde_json::json!(app.sidebar));
             Task::none()
@@ -4607,6 +4705,28 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ => Task::none(),
                 };
             }
+            // Panorama (⌘\): flechas eligen, Enter abre, ⌫ cierra el proyecto elegido, Esc o ⌘\ lo cierran.
+            if let Some(cursor) = app.panorama {
+                return match &key {
+                    Key::Named(Named::Escape) => update(app, Message::PanoramaCerrar),
+                    Key::Named(Named::ArrowDown) | Key::Named(Named::ArrowRight) => update(app, Message::PanoramaMover(1)),
+                    Key::Named(Named::ArrowUp) | Key::Named(Named::ArrowLeft) => update(app, Message::PanoramaMover(-1)),
+                    Key::Named(Named::Enter) => update(app, Message::PanoramaElegir(cursor)),
+                    Key::Named(Named::Backspace) => match panorama::tarjetas(app).get(cursor) {
+                        Some(t) => {
+                            app.panorama = None;
+                            update(app, Message::CloseWorkspace(t.clave.clone()))
+                        }
+                        None => Task::none(),
+                    },
+                    _ if modifiers.command() && matches!(&key, Key::Character(c) if c.as_str() == "\\") => update(app, Message::TogglePanorama),
+                    _ => Task::none(),
+                };
+            }
+            // Con el riel fijado (⌘B), Esc lo suelta; el resto de teclas sigue su curso.
+            if app.riel_fijo && matches!(&key, Key::Named(Named::Escape)) {
+                return update(app, Message::ToggleRiel);
+            }
             // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+J cierran; nada llega al terminal.
             if let Some(cursor) = app.quien {
                 return match &key {
@@ -5535,7 +5655,17 @@ fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .clip(true)
             .style(theme::card(theme::lateral()));
-        row![barra, tarjeta_principal].spacing(CARD_GAP).into()
+        let fila: Element<'_, Message> = row![barra, tarjeta_principal].spacing(CARD_GAP).into();
+        if marco().rail && (app.riel_fijo || app.riel_abierto) {
+            // El desplegable va encima de la terminal: no la mueve ni cambia su tamaño de PTY.
+            let encima = container(chrome::riel_desplegable(app))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: RAIL_W + CARD_GAP });
+            stack(vec![fila, encima.into()]).into()
+        } else {
+            fila
+        }
     } else {
         tarjeta_principal
     };
@@ -5581,6 +5711,10 @@ fn view(app: &App) -> Element<'_, Message> {
     }
     if app.mapa {
         return chrome::floating(base, chrome::mapa_panel(app), 520.0, Message::ToggleMapa);
+    }
+    if app.panorama.is_some() {
+        let ancho = (app.window.0 - 120.0).clamp(480.0, 1100.0);
+        return chrome::floating(base, panorama::vista(app), ancho, Message::PanoramaCerrar);
     }
     match body_mode(app) {
         Body::Palette => chrome::floating(base, chrome::palette_panel(app), 600.0, Message::ClosePalette),
@@ -5709,6 +5843,8 @@ fn main() -> iced::Result {
         .subscription(|app: &App| Subscription::batch([
             // Respaldo cada 2 s (errores de envío, panel enfocado si su suscripción cae). Sin cambios no hay más vistas.
             iced::time::every(Duration::from_secs(2)).map(|_| Message::TickScreen),
+            // Panorama abierto: cada segundo se piden las pantallas de los proyectos no enfocados. Cerrado, no hay reloj.
+            if app.panorama.is_some() { iced::time::every(Duration::from_secs(1)).map(|_| Message::TickPanorama) } else { Subscription::none() },
             // Un redimensionado pendiente se asienta con un reloj corto; sin redimensionados pendientes no hay reloj.
             if app.resize_pendiente.is_empty() { Subscription::none() } else { iced::time::every(Duration::from_millis(60)).map(|_| Message::TickScreen) },
             // Paneles visibles sin foco: cada uno avisa de sus cambios (sin vista empujada), y se pide solo entonces.
@@ -7907,18 +8043,57 @@ mod tests {
         assert!(app.resaltes_equipo.is_none(), "el fin del resalte vigente lo apaga");
     }
 
-    /// F4: a 900 px o menos la barra lateral es un carril de íconos (y su ancho lo usa el terminal); por encima, la barra completa.
+    /// La barra por defecto es el riel a cualquier ancho. La barra completa (Ajustes) solo se hace carril a 900 px o menos.
     #[test]
-    fn a_900_px_la_barra_es_un_carril() {
-        let mut app = App { sidebar: true, window: (900.0, 650.0), ..Default::default() };
-        assert!(marco_para(&app).rail, "900 px: carril");
+    fn el_riel_es_la_barra_por_defecto_y_la_completa_se_estrecha_a_900() {
+        let mut app = App { sidebar: true, window: (1200.0, 750.0), ..Default::default() };
+        assert!(marco_para(&app).rail, "riel por defecto, ventana ancha");
+        app.ajustes.interfaz.barra_modo = ajustes::BarraModo::Completa;
+        assert!(!marco_para(&app).rail, "completa a 1200 px: barra completa");
+        app.window = (900.0, 650.0);
+        assert!(marco_para(&app).rail, "completa a 900 px: carril");
         app.window = (901.0, 650.0);
-        assert!(!marco_para(&app).rail, "901 px: barra completa");
-        app.window = (1200.0, 750.0);
-        assert!(!marco_para(&app).rail);
+        assert!(!marco_para(&app).rail, "completa a 901 px: barra completa");
         app.sidebar = false;
         app.window = (800.0, 600.0);
-        assert!(!marco_para(&app).rail, "⌘B oculta la barra también en el carril");
+        assert!(!marco_para(&app).rail, "oculta: no hay barra, ni riel");
+    }
+
+    /// ⌘B con el riel fija su desplegable (y lo suelta); la barra no se oculta por ese atajo. Esc suelta el fijado.
+    #[test]
+    fn cmd_b_en_el_riel_fija_el_desplegable_y_esc_lo_suelta() {
+        let mut app = App { sidebar: true, window: (1200.0, 750.0), ..Default::default() };
+        let _ = update(&mut app, Message::ToggleSidebar);
+        assert!(app.riel_fijo && app.riel_abierto, "⌘B abre fijado");
+        assert!(app.sidebar, "la barra sigue");
+        let _ = update(&mut app, Message::ToggleSidebar);
+        assert!(!app.riel_fijo && !app.riel_abierto, "otro ⌘B lo suelta");
+        assert!(app.sidebar);
+    }
+
+    /// Ajustes > Barra lateral: «oculta» cierra la barra; «completa» y «riel» la abren con su forma.
+    #[test]
+    fn el_ajuste_de_barra_cambia_forma_y_visibilidad() {
+        let mut app = App { sidebar: true, ..Default::default() };
+        let _ = update(&mut app, Message::AjustesBarra("completa".into()));
+        assert_eq!(app.ajustes.interfaz.barra_modo, ajustes::BarraModo::Completa);
+        assert!(app.sidebar);
+        let _ = update(&mut app, Message::AjustesBarra("oculta".into()));
+        assert!(!app.sidebar);
+        let _ = update(&mut app, Message::AjustesBarra("riel".into()));
+        assert_eq!(app.ajustes.interfaz.barra_modo, ajustes::BarraModo::Riel);
+        assert!(app.sidebar);
+    }
+
+    /// Panorama: ⌘\ lo abre y lo cierra; con él abierto, las teclas no llegan al terminal y Esc lo cierra.
+    #[test]
+    fn el_panorama_se_abre_con_cmd_backslash_y_se_cierra_con_esc() {
+        let mut app = App::default();
+        let _ = update(&mut app, Message::TogglePanorama);
+        assert_eq!(app.panorama, Some(0));
+        assert!(capa_modal(&app), "con el panorama abierto, el teclado es suyo");
+        let _ = update(&mut app, Message::PanoramaCerrar);
+        assert_eq!(app.panorama, None);
     }
 
     /// Mapa del equipo: abrirlo no lo alterna (dos veces, sigue abierto), y con un equipo sin encargos muestra el árbol.

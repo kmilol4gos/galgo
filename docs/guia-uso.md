@@ -190,6 +190,13 @@ Para verificar cualquier opción de tu versión, usa `galgo --help` y la ayuda d
 - PI y OpenCode también guardan su sesión y se retoman igual que Claude. Ambos fijan el id al arrancar (`--session-id` en PI, `--session ses_…` en OpenCode) y lo retoman con la misma orden. Sin sesión (o si ya no existe), se abre un agente nuevo en la misma carpeta con el aviso «sesión anterior no disponible». Probado: OpenCode crea y retoma la sesión con ese id (`opencode run --session`, en un directorio aislado). No probado en vivo en la TUI ni PI con credenciales.
 - Las tareas abiertas al reiniciar quedan canceladas con el motivo «reinicio de galgo».
 
+## Riel, desplegable y panorama
+
+- La barra lateral es un **riel** de 56 px por defecto: una inicial por proyecto con su punto de estado (trabajando, te necesita, terminado), un «+» para uno nuevo y, abajo, la cuota más alta (el detalle de 5 h y 7 d aparece al pasar el puntero).
+- Al pasar el puntero sobre el riel se abre un **desplegable** encima de la terminal (no la mueve ni cambia su tamaño): por proyecto, su nombre, la línea de vistazo y una × para cerrarlo. Se cierra al salir del riel y su desplegable. **⌘B** lo fija (queda abierto hasta **Esc** o otro ⌘B).
+- **⌘\\** abre el **panorama**: una tarjeta por proyecto con las últimas líneas de su panel, su línea de vistazo y su ×. Flechas eligen, Enter abre, ⌫ cierra el proyecto (con confirmación) y Esc vuelve. Mientras está abierto se piden las pantallas de los demás proyectos cada segundo; cerrado, no pide nada.
+- En **Ajustes > Interfaz > Barra lateral** eliges **Riel**, **Completa** (la barra de antes) u **Oculta**. Con «Oculta», ⌘B vuelve a mostrar la barra.
+
 ## Vistazo de proyectos
 
 - Cada proyecto de la barra lateral tiene una línea: quién trabaja (`trabajan: …`), la vuelta del jefe (`vuelta N/30`), las tareas abiertas, `te necesita` si un agente espera a la persona, y la rama de git de su carpeta con `●` si hay cambios sin confirmar. La rama se lee fuera de la interfaz, cada 10 s como mucho.

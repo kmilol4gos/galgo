@@ -12,6 +12,8 @@
 //!   agregar                 abre el menú «+ Agregar»
 //!   esperar 8               no hace nada durante 8 pasos
 //!   arrastrar X1 Y1 X2 Y2   arrastra con el botón izquierdo (puntos lógicos de la ventana): selecciona texto
+//!   riel                    abre el desplegable del riel (como si el puntero estuviera encima)
+//!   panorama                abre o cierra el panorama (⌘\\)
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
 
 use crate::{settings, Menu, Message};
@@ -77,6 +79,9 @@ pub fn paso() -> Option<Task<Message>> {
         "tamano" => Task::done(Message::AjustesTamanoFijo(resto.trim().parse().unwrap_or(14.0))),
         "acento" => Task::done(Message::AjustesAcento(resto.trim().to_string())),
         "mapa" => Task::done(Message::AbrirMapa),
+        // Capturas del riel y del panorama: el riel abre su desplegable como si el puntero estuviera encima; el panorama, ⌘\.
+        "riel" => Task::done(Message::RielSobre(true)),
+        "panorama" => Task::done(Message::TogglePanorama),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);
             let mut guion = GUION.lock().unwrap();
