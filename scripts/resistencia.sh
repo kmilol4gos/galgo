@@ -5,7 +5,7 @@
 # Uso: scripts/resistencia.sh <segundos> <informe.txt> [--sin-gui] [--sin-compilar]
 #   CI: scripts/resistencia.sh 300 /tmp/r.txt      larga: scripts/resistencia.sh 3600 /tmp/r.txt
 # Cada 10 s anota RSS y CPU de daemon y GUI, tareas y si el daemon responde. Falla (código 1) si algo se cae, el daemon
-# deja de responder (> 3 s), o la memoria del último tercio supera en más de un 20 % (y 15 MB) a la del primero.
+# deja de responder (> 3 s), las tareas dejan de circular en el último tercio, o la memoria del último tercio supera en más de un 20 % (y 15 MB) a la del primero.
 set -u
 DUR="${1:?uso: resistencia.sh <segundos> <informe> [--sin-gui] [--sin-compilar]}"; INF="${2:?falta el informe}"
 SIN_GUI=0; COMPILAR=1
@@ -25,14 +25,18 @@ trap parar EXIT INT TERM HUP
 # Agente falso: un shell que ejecuta lo que se le escribe (como en e2e.sh).
 printf '#!/bin/sh\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
 # Bucle de cada agente (en segundo plano dentro de su panel: el agente falso sigue leyendo lo que se le entrega):
-# imprime ~20 líneas/s; cada 5 s delega una tarea al siguiente y cierra las que le encargaron con `galgo task done`.
+# imprime ~20 líneas/s; cada INTERVALO s delega una tarea al siguiente y cierra las que le encargaron con
+# `galgo task done`. El daemon admite 20 delegaciones por remitente y hora (anti-bucles): el intervalo reparte unas 18
+# por agente a lo largo de la prueba (mínimo 5 s), así las tareas circulan hasta el final.
 cat > "$T/agente.sh" <<'EOF'
-yo=$1; otro=$2; i=0
+yo=$1; otro=$2; intervalo=$3; i=0; ultima=$(date +%s)
 printf '{"hook_event_name":"SessionStart","session_id":"0f8c3a1e-2b4d-4c5e-9a7f-00000000000%s"}\n' "$yo" | galgo hook claude >/dev/null 2>&1
 while :; do
   i=$((i + 1))
   printf 'ag%s línea %d \033[3%dm%s\033[0m resultado intermedio de prueba\n' "$yo" "$i" $((i % 7 + 1)) "$(date +%s)"
-  if [ $((i % 100)) = 0 ]; then
+  ahora=$(date +%s)
+  if [ $((ahora - ultima)) -ge "$intervalo" ]; then
+    ultima=$ahora
     galgo delegate "$otro" "true tarea $i de ag$yo" >/dev/null 2>&1
     for id in $(galgo tasks 2>/dev/null | grep -E "→ ag$yo \[(pendiente|iniciando|en curso)" | grep -o '^#[0-9]*' | tr -d '#'); do
       galgo task done "$id" "hecha por ag$yo" >/dev/null 2>&1
@@ -45,7 +49,8 @@ for n in 1 2 3 4 5 6 7 8; do
   "$G" spawn "ag$n" --orquestador --workspace resistencia --cwd "$T" -- claude >/dev/null || { echo "no se creó ag$n"; exit 1; }
 done
 sleep 1
-for n in 1 2 3 4 5 6 7 8; do "$G" send "ag$n" "sh $T/agente.sh $n ag$(( n % 8 + 1 )) &" >/dev/null; done
+INTERVALO=$(( DUR / 18 )); [ "$INTERVALO" -lt 5 ] && INTERVALO=5
+for n in 1 2 3 4 5 6 7 8; do "$G" send "ag$n" "sh $T/agente.sh $n ag$(( n % 8 + 1 )) $INTERVALO &" >/dev/null; done
 DPID=$(for p in $(lsof -t "$T/g.sock" 2>/dev/null); do ps -o comm= -p "$p" | grep -q galgod && echo "$p"; done | head -1)
 if [ $SIN_GUI = 0 ]; then
   GALGO_BIN="$G" GALGO_GUI_MEDIR="$T/medir.jsonl" "$GUI" > "$T/gui.log" 2>&1 & GUIPID=$!
@@ -90,6 +95,7 @@ if n >= 6:
     dur = filas[-1][0] - filas[0][0] or 1
     print(f"CPU media: daemon {(filas[-1][3] - filas[0][3]) / dur * 100:.1f} %, GUI {(filas[-1][4] - filas[0][4]) / dur * 100:.1f} %")
     print(f"respuesta del daemon: máx {max(f[6] for f in filas):.0f} ms; tareas creadas: {filas[-1][5]:.0f} (el daemon guarda las 200 últimas cerradas)")
+    if filas[-1][5] <= filas[2 * n // 3][5] and not fallo: fallo = "las tareas dejaron de circular en el último tercio"
 if vivos != 8 and not fallo: fallo = f"solo {vivos} de 8 agentes siguen vivos"
 print("RESULTADO:", "FALLO — " + fallo if fallo else "ok (nada se cayó, nada se colgó, la memoria no crece)")
 sys.exit(1 if fallo else 0)
