@@ -14,10 +14,10 @@ use iced::widget::{column, container, mouse_area, row, text, Space};
 use crate::Menu;
 use iced::{Alignment, Length};
 
-/// Columnas de lectura máximas de la terminal de un proyecto.
-pub const COLUMNAS_MAX: f32 = 96.0;
+/// Tope de columnas de la terminal de un proyecto: alto a propósito, la terminal ocupa todo el ancho como en otras terminales.
+pub const COLUMNAS_MAX: f32 = 400.0;
 /// Margen mínimo a cada lado de la columna.
-pub const MARGEN_COLUMNA: f32 = 24.0;
+pub const MARGEN_COLUMNA: f32 = 10.0;
 /// Entradas de la fila del equipo antes de «+N».
 pub const MAX_EQUIPO: usize = 5;
 
@@ -168,8 +168,9 @@ fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
     };
     // El estado se lee en palabras, sin color como única señal («sin datos» incluido).
     let estado = row![forma(m), text(palabra(m)).size(theme::SMALL_SIZE).color(color(m))].spacing(6).align_y(Alignment::Center);
-    let caja = column![nombre_el, estado].spacing(3).width(Length::Shrink);
-    let tarjeta = container(caja).padding([7, 14]).style(move |_| container::Style {
+    // Una sola línea: nombre y estado juntos, para que la terminal se quede con el alto.
+    let caja = row![nombre_el, estado].spacing(10).align_y(Alignment::Center).width(Length::Shrink);
+    let tarjeta = container(caja).padding([4, 12]).style(move |_| container::Style {
         background: Some(iced::Background::Color(if seleccionado { theme::seleccion() } else { iced::Color::TRANSPARENT })),
         border: iced::Border { color: if seleccionado { theme::acento() } else { theme::borde() }, width: 1.0, radius: 10.0.into() },
         ..Default::default()
@@ -189,7 +190,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         }
         lista.into()
     } else {
-        let mut fila = row![].spacing(24).align_y(Alignment::Center);
+        let mut fila = row![].spacing(10).align_y(Alignment::Center);
         for p in paneles.iter().take(MAX_EQUIPO) {
             fila = fila.push(entrada(app, p));
         }
@@ -207,7 +208,7 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         pila = pila.push(menu_lista(app, Menu::Agregar, sel));
     }
     // Alineada con el texto de la terminal: el mismo borde que la columna.
-    Some(container(pila).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill).into())
+    Some(container(pila).padding(iced::Padding { top: 4.0, bottom: 4.0, left: 0.0, right: 0.0 }).width(Length::Fill).into())
 }
 
 /// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
@@ -216,7 +217,7 @@ fn agregar_boton(app: &App) -> Element<'static, Message> {
     let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::BODY_SIZE).color(if abierto { theme::texto() } else { theme::texto_suave() });
     let atajo = text("⌘⇧A").size(theme::SMALL_SIZE).color(theme::apagado());
     // Tarjeta como las de los agentes: la etiqueta y, debajo, el atajo.
-    let tarjeta = container(column![etiqueta, atajo].spacing(3)).padding([7, 14]).style(move |_| container::Style {
+    let tarjeta = container(row![etiqueta, atajo].spacing(8).align_y(Alignment::Center)).padding([4, 12]).style(move |_| container::Style {
         border: iced::Border { color: if abierto { theme::acento() } else { theme::borde() }, width: 1.0, radius: 10.0.into() },
         ..Default::default()
     });
@@ -295,10 +296,12 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
 
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
 /// Altura fija de la fila del equipo (lo que ocupa la primera línea de la vista de proyecto).
-const TEAM_ROW_H: f32 = 52.0;
+const TEAM_ROW_H: f32 = 36.0;
 /// Hueco fijo bajo la terminal para el pie del encargo (vacío si no hay encargo). Así el tamaño de la terminal no depende
 /// de encargos ni de avisos: solo de la ventana y de la fila del equipo.
-pub const PIE_H: f32 = 40.0;
+pub const PIE_H: f32 = 26.0;
+/// Aire encima y debajo de la terminal del proyecto: poco, como en otras terminales.
+const PAD_TERMINAL: f32 = 6.0;
 
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
@@ -310,8 +313,8 @@ pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     };
     // Los avisos van superpuestos y el pie del encargo en su hueco fijo (PIE_H): ninguno mueve el tamaño de la terminal.
     let aviso = 0.0;
-    let pie = if encargo_pie(app, key).is_some() { 34.0 } else { 0.0 };
-    equipo + menu + aviso + pie
+    // El pie del encargo ya tiene su hueco fijo (PIE_H): no se resta otra vez.
+    equipo + menu + aviso
 }
 
 /// Mover una elección `delta` posiciones dentro de `n`, dando la vuelta (para menús con el teclado).
@@ -387,7 +390,7 @@ pub fn ancho_columna() -> f32 {
 pub fn grid(app: &App, key: &str) -> (u16, u16) {
     let rect = terminal_area(app.window, alto_cabecera(app, key), PIE_H);
     let ancho = (rect.w - 2.0 * MARGEN_COLUMNA).min(ancho_columna()).max(0.0);
-    let filas = ((rect.h - 2.0 * LEAF_PAD) / line_h()).floor().max(5.0) as u16;
+    let filas = ((rect.h - 2.0 * PAD_TERMINAL) / line_h()).floor().max(5.0) as u16;
     let cols = (ancho / cell_w()).floor().max(20.0) as u16;
     (filas, cols.saturating_sub(COLS_MARGIN).max(20))
 }
@@ -415,7 +418,7 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
         pila = pila.push(f);
     }
     // Sin margen horizontal: el texto de la terminal empieza en el mismo borde que la fila y el aviso.
-    pila = pila.push(container(terminal(app)).padding(iced::Padding { top: LEAF_PAD, bottom: LEAF_PAD, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));
+    pila = pila.push(container(terminal(app)).padding(iced::Padding { top: PAD_TERMINAL, bottom: PAD_TERMINAL, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));
     // Pie del encargo en un hueco fijo de PIE_H (vacío si no hay encargo abierto): nunca mueve la terminal.
     let pie: Element<'a, Message> = match encargo_pie(app, key) {
         Some(p) => container(p).width(Length::Fill).height(Length::Fixed(PIE_H)).into(),
@@ -435,7 +438,7 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     container(columna)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(iced::Padding { top: 8.0, bottom: 8.0, left: MARGEN_COLUMNA, right: MARGEN_COLUMNA })
+        .padding(iced::Padding { top: 0.0, bottom: 0.0, left: MARGEN_COLUMNA, right: MARGEN_COLUMNA })
         .align_x(iced::alignment::Horizontal::Center)
         .style(theme::surface(theme::superficie()))
         .into()
