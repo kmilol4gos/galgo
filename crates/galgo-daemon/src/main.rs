@@ -971,7 +971,10 @@ impl State {
         if p.pull_agent() || p.espera_desde.is_some() {
             return;
         }
-        if !(p.inject || p.orquestador) || !p.libre_para_entrega(ahora) {
+        // Un agente con hooks que delegó tareas también recibe sus resultados por la terminal, aunque la persona lo
+        // abriera a mano (sin `--orquestador`): si su espera (asyncRewake) venció mientras otro trabajaba, es la única vía.
+        let delego = p.hooked && self.tasks.iter().any(|t| t.from == pane);
+        if !(p.inject || p.orquestador || delego) || !p.libre_para_entrega(ahora) {
             return;
         }
         // A1: con el proyecto en pausa (tope de vueltas), los resultados esperan a que la persona diga Seguir.
@@ -5662,6 +5665,29 @@ mod orquestador_tests {
         st.entregar(3);
         assert!(otro_rx.try_recv().is_err(), "sin orquestador ni inject, el resultado se queda para `galgo inbox`");
         assert!(st.panes[&3].inbox.iter().all(|m| !m.acked));
+    }
+
+    /// Un Claude abierto a mano (sin `--orquestador` ni inject) que delegó una tarea: si su espera venció mientras el otro
+    /// trabajaba, el resultado le llega pegado al quedar libre, no se queda en la bandeja hasta que alguien lo note.
+    #[test]
+    fn el_resultado_llega_a_un_claude_abierto_a_mano_que_delego() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let jefe_rx = vivo(&mut st, 1, "jefe", true, Status::Idle);
+        let _w_rx = vivo(&mut st, 2, "w", true, Status::Idle);
+        let id = 9;
+        st.tasks.push(Task {
+            id, from: 1, to: 2, from_name: "jefe".into(), to_name: "w".into(), workspace: None,
+            text: "haz algo".into(), context: None, status: TaskStatus::Lista, summary: None,
+            files: vec![], depth: 1, created_unix: 0,
+        });
+        st.push(1, 2, "done", format!("tarea #{id} lista: hecho"));
+        {
+            let p = st.panes.get_mut(&1).unwrap();
+            p.listo_desde = Some(Instant::now() - Duration::from_secs(60));
+        }
+        st.entregar(1);
+        let texto = String::from_utf8(jefe_rx.try_recv().expect("le llega al quedar libre")).unwrap();
+        assert!(texto.contains("hecho"), "{texto}");
     }
 
     /// En un panel orquestado, la tarea se cierra con la herramienta galgo_task_done; en el resto, con la CLI.
