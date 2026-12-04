@@ -2125,6 +2125,12 @@ fn origin_in(rect: layout::Rect) -> (f32, f32) {
 
 /// Origen de la cuadrícula del panel enfocado; sin rectángulo conocido, el de referencia.
 fn focus_origin(app: &App) -> (f32, f32) {
+    // Vista de proyecto: la terminal enfocada va bajo la fila del equipo, no donde la pondría la pestaña.
+    if let Some(key) = proyecto::activa(app) {
+        if app.selected.is_some() {
+            return proyecto::origen(app, &key);
+        }
+    }
     app.selected.and_then(|id| pane_rect(app, id)).map_or(term_origin(), origin_in)
 }
 
@@ -7328,6 +7334,34 @@ mod tests {
         assert_eq!(app.selected, Some(1));
         let _ = update(&mut app, Message::FocusDir(layout::Dir::Left));
         assert_eq!(app.selected, Some(1), "no hay nada más a la izquierda");
+    }
+
+    /// En la vista de proyecto el clic usa el origen de esa vista (bajo la fila del equipo): seleccionar una línea marca
+    /// esa línea y no otra más abajo.
+    #[test]
+    fn en_la_vista_de_proyecto_el_clic_cae_en_la_celda_que_se_ve() {
+        let mut p1 = pane_info(1, "jefe", Status::Idle);
+        p1.workspace = Some("boda".into());
+        let mut p2 = pane_info(2, "w", Status::Idle);
+        p2.workspace = Some("boda".into());
+        let mut app = App { panes: vec![p1, p2], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        app.explicit.insert("boda".into(), "/tmp/boda".into());
+        assert_eq!(proyecto::activa(&app).as_deref(), Some("boda"));
+        let o = focus_origin(&app);
+        assert_eq!(o, proyecto::origen(&app, "boda"));
+        let (filas, cols) = proyecto::grid(&app, "boda");
+        assert_eq!(pixel_to_cell(o, o.0 + 0.5 * cell_w(), o.1 + 3.5 * line_h(), (filas, cols)), Some((3, 0)), "la cuarta línea, no otra");
+        // El gesto entero: pulsar en la cuarta línea y arrastrar por ella deja la selección en esa línea.
+        let lineas: Vec<String> = (0..filas).map(|i| format!("linea {i}")).collect();
+        let refs: Vec<&str> = lineas.iter().map(String::as_str).collect();
+        app.snap = Some(snap(&refs, cols));
+        let en = |x: f32, y: f32| Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: Point::new(x, y) }));
+        let _ = update(&mut app, en(o.0 + 0.5 * cell_w(), o.1 + 3.5 * line_h()));
+        let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))));
+        let _ = update(&mut app, en(o.0 + 5.5 * cell_w(), o.1 + 3.5 * line_h()));
+        let sel = app.sel.expect("hay selección");
+        assert_eq!((sel.anchor.0, sel.head.0), (3, 3), "la selección queda en la línea pulsada: {sel:?}");
     }
 
     /// E: con un solo panel, el origen de su cuadrícula es el de referencia; un split lo desplaza.

@@ -11,6 +11,7 @@
 //!   buscar jefe             escribe en el buscador de la paleta abierta
 //!   agregar                 abre el menú «+ Agregar»
 //!   esperar 8               no hace nada durante 8 pasos
+//!   arrastrar X1 Y1 X2 Y2   arrastra con el botón izquierdo (puntos lógicos de la ventana): selecciona texto
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
 
 use crate::{settings, Menu, Message};
@@ -85,6 +86,21 @@ pub fn paso() -> Option<Task<Message>> {
                 }
             }
             Task::none()
+        }
+        "arrastrar" => {
+            let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            if v.len() != 4 {
+                eprintln!("guion: arrastrar X1 Y1 X2 Y2");
+                return Some(Task::none());
+            }
+            use iced::mouse;
+            let mover = |x: f32, y: f32| Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(x, y) }));
+            // En orden (chain, no batch): mover, pulsar, arrastrar y soltar.
+            Task::done(mover(v[0], v[1]))
+                .chain(Task::done(Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)))))
+                .chain(Task::done(mover((v[0] + v[2]) / 2.0, (v[1] + v[3]) / 2.0)))
+                .chain(Task::done(mover(v[2], v[3])))
+                .chain(Task::done(Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)))))
         }
         otra => {
             eprintln!("guion: orden desconocida «{otra}»");

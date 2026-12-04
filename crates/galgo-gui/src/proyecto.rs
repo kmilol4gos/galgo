@@ -208,7 +208,10 @@ pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
         pila = pila.push(menu_lista(app, Menu::Agregar, sel));
     }
     // Alineada con el texto de la terminal: el mismo borde que la columna.
-    Some(container(pila).padding(iced::Padding { top: 4.0, bottom: 4.0, left: 0.0, right: 0.0 }).width(Length::Fill).into())
+    let fila = container(pila).padding(iced::Padding { top: 4.0, bottom: 4.0, left: 0.0, right: 0.0 }).width(Length::Fill);
+    // Plegada y sin menú, mide exactamente TEAM_ROW_H: la terminal empieza donde lo calculan `grid` y `origen`.
+    let plegada = !app.equipo_extra && !app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
+    Some(if plegada { fila.height(Length::Fixed(TEAM_ROW_H)).center_y(Length::Fixed(TEAM_ROW_H)).into() } else { fila.into() })
 }
 
 /// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
@@ -393,6 +396,13 @@ pub fn grid(app: &App, key: &str) -> (u16, u16) {
     let filas = ((rect.h - 2.0 * PAD_TERMINAL) / line_h()).floor().max(5.0) as u16;
     let cols = (ancho / cell_w()).floor().max(20.0) as u16;
     (filas, cols.saturating_sub(COLS_MARGIN).max(20))
+}
+
+/// Origen (x, y) del primer carácter de la terminal del proyecto: el mismo rectángulo que `grid`, así el clic cae en la
+/// celda que se ve.
+pub fn origen(app: &App, key: &str) -> (f32, f32) {
+    let rect = terminal_area(app.window, alto_cabecera(app, key), PIE_H);
+    (rect.x + MARGEN_COLUMNA, rect.y + PAD_TERMINAL)
 }
 
 /// La terminal del panel enfocado, sin borde ni cabecera: el mismo dibujo que un panel, sin su marco.
