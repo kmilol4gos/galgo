@@ -17,6 +17,7 @@ mod cajas;
 mod chrome;
 mod launch;
 mod fonts;
+mod git_estado;
 mod layout;
 mod palette;
 mod proyecto;
@@ -394,6 +395,9 @@ fn route_input(app: &mut App, bytes: String) -> Option<String> {
     }
 }
 
+/// Intentos de retoma automática de un panel tras un reinicio (la terminal puede estar ocupada al principio).
+const RETOMA_INTENTOS: u8 = 10;
+
 #[derive(Default)]
 struct App {
     panes: Vec<PaneInfo>,
@@ -418,6 +422,14 @@ struct App {
     equipos_avisos: Vec<AvisoEquipo>,
     /// Iteración automática de cada proyecto (vuelta, pausa, jefe, turno), tal como la reporta el daemon.
     vueltas: Vec<galgo_proto::VueltasInfo>,
+    /// Rama y cambios sin commit de cada carpeta de proyecto, leídos en un hilo de trabajo (paso 3).
+    git: std::collections::HashMap<String, Option<git_estado::Estado>>,
+    /// Cuándo se pidió por última vez el estado de cada carpeta (para no releerla en cada tick).
+    git_pedido: std::collections::HashMap<String, std::time::Instant>,
+    /// Retomas automáticas tras un reinicio: intentos por panel (nombre). Se corta a los `RETOMA_INTENTOS` intentos.
+    retomas_auto: std::collections::HashMap<String, u8>,
+    /// Retomas automáticas pedidas y sin respuesta: no se pide otra mientras tanto.
+    retomas_en_vuelo: std::collections::HashSet<String>,
     /// La pastilla del equipo muestra el texto de las instrucciones de cada agente creado.
     equipo_instrucciones_abiertas: bool,
     /// Agentes recién creados por un equipo (ids) y cuándo empezó el resalte de 2 s.
@@ -682,6 +694,8 @@ enum Message {
     EquiposLeidos(Result<serde_json::Value, String>),
     /// Vueltas de los proyectos (se piden en cada tick de la lista).
     VueltasLeidas(Result<serde_json::Value, String>),
+    /// Estado de git de una carpeta de proyecto (leído fuera del hilo de la interfaz).
+    GitLeido(String, Option<git_estado::Estado>),
     /// Seguir o Parar la iteración de un proyecto (solo la persona; ⌘⇧S / ⌘⇧P o los botones de la pastilla).
     AccionVueltas { workspace: String, accion: String },
     AccionVueltasHecha(Result<serde_json::Value, String>),
@@ -695,6 +709,8 @@ enum Message {
     FuenteEscaneada(String, Vec<String>),
     /// «Detener» del aviso de equipo: detiene a sus agentes (sin quitar paneles) y avisa a quien los creó.
     DetenerEquipo,
+    /// «Limpiar» del grupo Terminados: quita de la barra los paneles cerrados.
+    LimpiarTerminados,
     /// «Ver instrucciones» del aviso de equipo: despliega o pliega el texto de cada agente creado.
     AlternarInstrucciones,
     PedirReinicio,
@@ -3283,9 +3299,17 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::VueltasLeidas(Err(_)) => Task::none(),
+        Message::GitLeido(carpeta, estado) => {
+            app.git.insert(carpeta, estado);
+            Task::none()
+        }
         Message::AccionVueltas { workspace, accion } => send_request(Request::AccionVueltas { workspace: Some(workspace), accion }, Message::AccionVueltasHecha),
         // Tras Seguir/Parar se vuelve a leer el estado: la pastilla refleja lo que el daemon dejó.
         Message::AccionVueltasHecha(_) => send_request(Request::Vueltas, Message::VueltasLeidas),
+        Message::LimpiarTerminados => {
+            let ids = chrome::ids_terminados(&app.panes);
+            Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar: false }, |_| Message::Echo)))
+        }
         Message::OcultarEquipo => {
             if !app.equipos_avisos.is_empty() {
                 app.equipos_avisos.remove(0);
@@ -3366,12 +3390,42 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::TickList if !app.listing => {
             app.listing = true;
+            // Reinicio: cada panel con sesión de Claude guardada se retoma solo (la terminal nueva está libre). Con la
+            // terminal ocupada se reintenta en los siguientes ticks, hasta `RETOMA_INTENTOS`.
+            let mut retomas = Vec::new();
+            for p in app.panes.iter().filter(|p| p.retomable) {
+                if app.retomas_en_vuelo.contains(&p.name) {
+                    continue;
+                }
+                let n = app.retomas_auto.entry(p.name.clone()).or_insert(0);
+                if *n < RETOMA_INTENTOS {
+                    *n += 1;
+                    app.retomas_en_vuelo.insert(p.name.clone());
+                    retomas.push(retomar_ui::pedir(p.name.clone(), false));
+                }
+            }
             // Los programas instalados se piden al arrancar (el selector de un proyecto vacío los necesita), no solo al abrir un menú.
             let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
             let version = if app.build_daemon.is_none() { send_request(Request::Version, Message::VersionLeida) } else { Task::none() };
             let equipos = send_request(Request::EquiposNuevos, Message::EquiposLeidos);
             let vueltas = send_request(Request::Vueltas, Message::VueltasLeidas);
-            Task::batch([load_panes(), load_limits(), cargar_tareas(), cargar_preguntas(), programas, version, equipos, vueltas])
+            retomas.push(load_panes());
+            // Rama y cambios de cada carpeta de proyecto, cada 10 s como mucho, en un hilo de trabajo (no bloquea la interfaz).
+            let ahora = std::time::Instant::now();
+            let carpetas: std::collections::BTreeSet<String> = app.panes.iter().filter_map(|p| p.cwd.clone()).collect();
+            for carpeta in carpetas {
+                let vencida = app.git_pedido.get(&carpeta).is_none_or(|t| ahora.duration_since(*t) >= std::time::Duration::from_secs(10));
+                if vencida {
+                    app.git_pedido.insert(carpeta.clone(), ahora);
+                    let c = carpeta.clone();
+                    retomas.push(Task::perform(
+                        async move { tokio::task::spawn_blocking(move || git_estado::leer(std::path::Path::new(&c))).await.ok().flatten() },
+                        move |e| Message::GitLeido(carpeta.clone(), e),
+                    ));
+                }
+            }
+            retomas.extend([load_limits(), cargar_tareas(), cargar_preguntas(), programas, version, equipos, vueltas]);
+            Task::batch(retomas)
         }
         Message::TareasLeidas(Ok(v)) => {
             if let Ok(lista) = serde_json::from_value::<Vec<galgo_proto::TaskInfo>>(v) {
@@ -3646,8 +3700,26 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let nombres: Vec<String> = proyecto::paneles_de(app, &key).into_iter().filter(|p| p.retomable).map(|p| p.name.clone()).collect();
             Task::batch(nombres.into_iter().map(|n| retomar_ui::pedir(n, false)))
         }
-        Message::Retomado(_, Ok(_)) => load_panes(),
+        Message::Retomado(nombre, Ok(v)) => {
+            app.retomas_en_vuelo.remove(&nombre);
+            app.retomas_auto.remove(&nombre);
+            // Sin sesión que reanudar, el daemon abrió uno nuevo en la misma carpeta y lo dice: «sesión anterior no disponible».
+            if let Some(aviso) = v["aviso"].as_str() {
+                app.error = Some(format!("{nombre}: {aviso}"));
+            }
+            load_panes()
+        }
         Message::Retomado(nombre, Err(e)) => {
+            app.retomas_en_vuelo.remove(&nombre);
+            // Una retoma automática con la terminal ocupada se reintenta en el siguiente tick, sin avisar. Cualquier otro
+            // fallo (p. ej. la sesión ya no existe) se corta y se dice; el aviso «Retomar / Nueva» sigue en la barra.
+            if app.retomas_auto.contains_key(&nombre) && e.contains("ocupada") && app.retomas_auto[&nombre] < RETOMA_INTENTOS {
+                return Task::none();
+            }
+            if app.retomas_auto.remove(&nombre).is_some() && !e.contains("ocupada") {
+                app.error = Some(format!("la sesión anterior de {nombre} no está disponible: abre una nueva (Nueva)"));
+                return Task::none();
+            }
             app.error = Some(format!("no se retomó {nombre}: {e}"));
             Task::none()
         }
@@ -5348,7 +5420,8 @@ fn aviso_ciclo(app: &App) -> Option<Element<'_, Message>> {
         fila = fila.push(button(text("Seguir  ⌘⇧S").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws.clone(), accion: "seguir".into() }).padding([4, 10]));
         fila = fila.push(button(text("Parar  ⌘⇧P").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws, accion: "parar".into() }).padding([4, 10]));
     }
-    Some(container(fila).padding([6, 12]).width(Length::Fill).into())
+    // Sobre el terminal, no sobre la barra lateral: el margen izquierdo es el de la columna del terminal.
+    Some(container(fila).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 12.0, right: 12.0 }).width(Length::Fill).into())
 }
 
 fn aviso_equipo(app: &App) -> Element<'_, Message> {
@@ -5475,7 +5548,7 @@ fn view(app: &App) -> Element<'_, Message> {
     ];
     let mut avisos_col = column![aviso_version(app), aviso_equipo(app)];
     if let Some(ciclo) = aviso_ciclo(app) {
-        avisos_col = avisos_col.push(ciclo);
+        avisos_col = avisos_col.push(container(ciclo).padding(iced::Padding { top: 0.0, bottom: 0.0, left: area_x(), right: OUTER_PAD }));
     }
     let avisos = container(avisos_col)
         .width(Length::Fill)
@@ -7788,6 +7861,21 @@ mod tests {
         assert_eq!(pausa_de_foco(&app), None, "sin pausa no hay destino");
         assert!(aviso_ciclo(&app).is_some());
         assert_eq!(app.vueltas[0].turno, vec!["rev".to_string()]);
+    }
+
+    /// Retoma automática: con la terminal ocupada reintenta sin avisar; si la sesión ya no existe, avisa una vez y corta.
+    #[test]
+    fn la_retoma_automatica_reintenta_si_esta_ocupada_y_avisa_si_no_hay_sesion() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.retomas_en_vuelo.insert("rev".into());
+        app.retomas_auto.insert("rev".into(), 1);
+        let _ = update(&mut app, Message::Retomado("rev".into(), Err("la terminal de rev está ocupada".into())));
+        assert!(app.error.is_none(), "ocupada: reintenta sin avisar");
+        assert!(!app.retomas_en_vuelo.contains("rev"), "ya no está en vuelo");
+        app.retomas_en_vuelo.insert("rev".into());
+        let _ = update(&mut app, Message::Retomado("rev".into(), Err("la sesión abc ya no está en Claude".into())));
+        assert!(app.error.as_deref().is_some_and(|e| e.contains("no está disponible")), "sin sesión: se avisa");
+        assert!(!app.retomas_auto.contains_key("rev"), "y se corta");
     }
 
     #[test]

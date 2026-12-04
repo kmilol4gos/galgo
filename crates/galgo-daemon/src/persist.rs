@@ -99,6 +99,9 @@ pub struct SavedPane {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_argv: Option<Vec<String>>,
+    /// Agente de la sesión (claude | pi | opencode). Ausente: Claude (estados anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_agente: Option<String>,
     /// El panel tenía proceso al guardar. Al restaurar, su manager recibe el aviso de que ya no existe.
     pub alive: bool,
     pub inbox: Vec<SavedMsg>,
@@ -351,6 +354,7 @@ pub fn snapshot(st: &State) -> Saved {
                 creado_por_propuesta: p.creado_por_propuesta,
                 session_id: p.session_id.clone(),
                 claude_argv: p.claude_argv.clone(),
+                session_agente: p.session_agente.clone(),
                 alive: !p.ghost && !p.exited,
                 inbox: p
                     .inbox
@@ -454,15 +458,22 @@ pub fn restore(st: &mut State, saved: Saved) {
                 inherited: false,
             });
         }
+        let cmd_guardado = sp.cmd.clone();
         let mut pane = Pane::ghost(sp.id, sp.name, sp.cmd, sp.manager, inbox, sp.workspace, sp.cwd);
         pane.orquestador = sp.orquestador;
         pane.creado_por_propuesta = sp.creado_por_propuesta;
         pane.session_id = sp.session_id.clone();
         pane.claude_argv = sp.claude_argv.clone();
         // Tras un reinicio la shell no es el agente: no queda orquestada. Si había una sesión de Claude, queda para retomar.
+        // Sin id guardado, pero el panel era un agente: se retoma abriendo uno nuevo en su carpeta (aviso en la barra).
+        let agente = sp.session_agente.clone().unwrap_or_else(|| "claude".to_string());
+        pane.session_agente = sp.session_agente.clone();
         pane.retomable = match (sp.session_id.clone(), sp.claude_argv.clone()) {
-            (Some(session_id), Some(argv)) => Some(crate::Retomable { session_id, argv, orquestado: sp.orquestador }),
-            _ => None,
+            (Some(session_id), Some(argv)) => Some(crate::Retomable { session_id, argv, orquestado: sp.orquestador, agente }),
+            _ => match crate::retomar::programa_base(&cmd_guardado) {
+                "claude" | "pi" | "opencode" => Some(crate::Retomable { session_id: String::new(), argv: cmd_guardado.clone(), orquestado: false, agente: crate::retomar::programa_base(&cmd_guardado).to_string() }),
+                _ => None,
+            },
         };
         pane.orquestador = false;
         st.panes.insert(sp.id, pane);
@@ -546,6 +557,7 @@ mod tests {
                     creado_por_propuesta: false,
                     session_id: None,
                     claude_argv: None,
+                session_agente: None,
                     inbox: vec![SavedMsg { id: (1 << 32) | 1, from: 1, from_name: "mgr".into(), kind: "done".into(), summary: "previo".into(), created_unix: unix_now(), cuerpo: None, ref_id: None, de_galgo: false }],
                 },
                 SavedPane {
@@ -560,6 +572,7 @@ mod tests {
                     creado_por_propuesta: false,
                     session_id: None,
                     claude_argv: None,
+                session_agente: None,
                     inbox: vec![SavedMsg { id: (2 << 32) | 4, from: 2, from_name: "w".into(), kind: "done".into(), summary: "hecho".into(), created_unix: unix_now(), cuerpo: None, ref_id: None, de_galgo: false }],
                 },
             ],
@@ -762,7 +775,7 @@ mod marca_persistente_tests {
     /// «Creado por propuesta» sobrevive al guardado; un estado anterior (sin el campo) se carga como no creado.
     #[test]
     fn la_marca_de_creado_por_propuesta_se_guarda() {
-        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![] };
+        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![], session_agente: None };
         let json = serde_json::to_string(&con).unwrap();
         assert!(json.contains("creado_por_propuesta"));
         let vuelta: SavedPane = serde_json::from_str(&json).unwrap();
