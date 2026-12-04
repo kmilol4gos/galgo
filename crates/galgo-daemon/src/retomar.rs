@@ -1,7 +1,6 @@
 //! Retomar una sesión de Claude tras un reinicio del daemon. Nada se lanza solo: la persona lo pide desde la GUI, y la
 //! orden se escribe en la shell del panel solo si la terminal está libre. Aquí viven las validaciones y la orden.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Un id de sesión de Claude es un UUID (8-4-4-4-12 hexadecimales). Cualquier otra cosa se rechaza antes de que llegue a
@@ -135,10 +134,25 @@ pub fn argv_retomar_agente(agente: &str, argv: &[String], id: &str) -> Result<Ve
     }
 }
 
-/// La sesión de OpenCode que es de este panel: una que no existía al arrancarlo (`base`) y que no tiene ya otro panel
-/// (`asignadas`). Si dos OpenCode arrancan en la misma carpeta, el segundo no toma la sesión del primero.
-pub fn elegir_sesion_opencode(base: &HashSet<String>, ahora: &[String], asignadas: &HashSet<String>) -> Option<String> {
-    ahora.iter().find(|s| !base.contains(*s) && !asignadas.contains(*s)).cloned()
+/// OpenCode: el id de sesión se fija al arrancar con `--session <id>` (lo crea si no existe, y la retoma con la misma
+/// orden). Un id válido empieza por `ses_` y solo lleva letras, cifras o guion bajo; si el comando ya trae uno, se usa.
+pub fn sesion_opencode_valida(id: &str) -> bool {
+    id.strip_prefix("ses_").is_some_and(|r| (1..=60).contains(&r.len()) && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+pub fn argv_con_id_opencode(argv: &[String]) -> (Vec<String>, String) {
+    for flag in ["--session", "-s"] {
+        if let Some(i) = argv.iter().position(|a| a == flag) {
+            if let Some(id) = argv.get(i + 1).filter(|id| sesion_opencode_valida(id)) {
+                return (argv.to_vec(), id.clone());
+            }
+        }
+    }
+    // 26 caracteres hexadecimales de un UUID nuevo: `ses_` + alfanumérico, el formato que OpenCode acepta.
+    let id = format!("ses_{}", uuid_nuevo().replace('-', "")[..26].to_string());
+    let mut out = argv.to_vec();
+    out.extend(["--session".to_string(), id.clone()]);
+    (out, id)
 }
 
 /// Sesiones de OpenCode de un directorio, por su CLI (solo lectura), con su id. Vacío si el CLI no responde.
@@ -156,29 +170,17 @@ pub fn sesiones_opencode(cwd: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn conjunto(ids: &[&str]) -> HashSet<String> {
-        ids.iter().map(|s| s.to_string()).collect()
-    }
-
     #[test]
-    fn dos_opencode_en_la_misma_carpeta_no_toman_la_misma_sesion() {
-        let base = conjunto(&[]);
-        let primera = elegir_sesion_opencode(&base, &["ses_a".to_string(), "ses_b".to_string()], &conjunto(&[]));
-        assert_eq!(primera.as_deref(), Some("ses_a"));
-        // El segundo panel ya ve la sesión del primero como asignada: se queda con la suya.
-        let segunda = elegir_sesion_opencode(&base, &["ses_a".to_string(), "ses_b".to_string()], &conjunto(&["ses_a"]));
-        assert_eq!(segunda.as_deref(), Some("ses_b"));
-        assert_eq!(elegir_sesion_opencode(&base, &["ses_a".to_string()], &conjunto(&["ses_a"])), None, "todas asignadas: no hay nada que tomar");
-    }
-
-    #[test]
-    fn la_sesion_que_aparece_con_el_primer_mensaje_tambien_se_captura() {
-        // Al arrancar no hay sesión nueva (OpenCode la crea con el primer encargo): la búsqueda no la encuentra...
-        let base = conjunto(&["ses_vieja"]);
-        assert_eq!(elegir_sesion_opencode(&base, &["ses_vieja".to_string()], &conjunto(&[])), None);
-        // ...y cuando el primer encargo llega, un nuevo intento la ve.
-        let despues = ["ses_vieja".to_string(), "ses_nueva".to_string()];
-        assert_eq!(elegir_sesion_opencode(&base, &despues, &conjunto(&[])).as_deref(), Some("ses_nueva"));
+    fn opencode_recibe_un_id_ses_fijo_que_acepta_su_cli() {
+        let (argv, id) = argv_con_id_opencode(&["opencode".to_string(), "--log-level".to_string(), "info".to_string()]);
+        assert!(sesion_opencode_valida(&id), "{id}");
+        assert_eq!(argv, vec!["opencode", "--log-level", "info", "--session", id.as_str()]);
+        let (otro, mismo) = argv_con_id_opencode(&argv);
+        assert_eq!(mismo, id, "si ya lleva id, se conserva");
+        assert_eq!(otro, argv);
+        assert!(!sesion_opencode_valida("abc123"), "sin prefijo ses_ no lo acepta");
+        assert!(!sesion_opencode_valida("ses_"), "vacío");
+        assert!(!sesion_opencode_valida("ses_a; rm -rf ~"), "nada de shell en el id");
     }
 
     #[test]

@@ -187,7 +187,7 @@ Para verificar cualquier opción de tu versión, usa `galgo --help` y la ayuda d
 - Un panel con sesión de Claude guardada se retoma solo al volver galgo (`claude --resume <id>` con sus mismos argumentos). Si la terminal aún está ocupada, se reintenta unas veces sin avisar.
 - Si la sesión ya no existe, la barra avisa: abre una nueva con «Nueva».
 - Los paneles cerrados van al grupo «Terminados» de la barra; «Limpiar» los quita.
-- PI y OpenCode también guardan su sesión y se retoman igual que Claude. Sin sesión (o si ya no existe), se abre un agente nuevo en la misma carpeta con el aviso «sesión anterior no disponible». Esta ruta está cubierta por tests; no se ha probado en vivo con PI ni con OpenCode.
+- PI y OpenCode también guardan su sesión y se retoman igual que Claude. Ambos fijan el id al arrancar (`--session-id` en PI, `--session ses_…` en OpenCode) y lo retoman con la misma orden. Sin sesión (o si ya no existe), se abre un agente nuevo en la misma carpeta con el aviso «sesión anterior no disponible». Probado: OpenCode crea y retoma la sesión con ese id (`opencode run --session`, en un directorio aislado). No probado en vivo en la TUI ni PI con credenciales.
 - Las tareas abiertas al reiniciar quedan canceladas con el motivo «reinicio de galgo».
 
 ## Vistazo de proyectos
