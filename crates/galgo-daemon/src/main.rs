@@ -1744,6 +1744,16 @@ fn check_text(what: &str, text: &str, max: usize) -> Result<()> {
 }
 
 /// Quita los caracteres de control y acota la longitud: para lo que deduce git, que no se valida.
+/// Nombre de proyecto para un panel sin proyecto: el nombre de su carpeta (sin la casa ni la raíz).
+fn proyecto_de_carpeta(carpeta: &str) -> Option<String> {
+    let p = std::path::Path::new(carpeta);
+    if std::env::var_os("HOME").is_some_and(|h| p == std::path::Path::new(&h)) {
+        return None;
+    }
+    let nombre = clean_label(p.file_name()?.to_str()?.trim());
+    (!nombre.is_empty()).then_some(nombre)
+}
+
 fn clean_label(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(MAX_LABEL).collect()
 }
@@ -3931,12 +3941,20 @@ impl Daemon {
             if !p.es_claude() {
                 bail!("solo Claude puede crear agentes");
             }
-            let ws = p.workspace.clone().ok_or_else(|| anyhow!("no estás en un proyecto"))?;
+            let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
+            let creador = p.name.clone();
+            // Un Claude abierto en una terminal suelta no tiene proyecto: su carpeta lo define, y el panel pasa a él.
+            let ws = match p.workspace.clone() {
+                Some(w) => w,
+                None => {
+                    let w = proyecto_de_carpeta(&carpeta).ok_or_else(|| anyhow!("no estás en un proyecto y no sé nombrarlo por tu carpeta"))?;
+                    st.panes.get_mut(&from).unwrap().workspace = Some(w.clone());
+                    w
+                }
+            };
             if let Some(x) = proyecto.as_deref().filter(|x| *x != ws) {
                 bail!("solo puedes crear agentes en tu proyecto («{ws}»): «{x}» no es tuyo; crear proyectos es cosa de la persona");
             }
-            let carpeta = p.cwd_vivo().or_else(|| p.cwd.clone()).ok_or_else(|| anyhow!("no sé la carpeta de tu panel"))?;
-            let creador = p.name.clone();
             // Contar, validar y reservar con el mismo candado: dos llamadas a la vez no ven el mismo hueco.
             let validados = st.reservar_creacion(from, &ws, &agentes, std::time::Instant::now())?;
             (ws, carpeta, validados, creador)
@@ -7213,6 +7231,36 @@ mod crear_equipo_tests {
         for id in e["ids"].as_array().unwrap() {
             let _ = r.block_on(d.kill_pane(&id.to_string()));
         }
+    }
+
+    /// Un Claude abierto en una terminal sin proyecto crea igual: el proyecto sale de su carpeta, y él pasa a ese proyecto.
+    #[test]
+    fn crear_sin_proyecto_usa_la_carpeta_del_panel() {
+        std::env::set_var("SHELL", "/bin/sh");
+        let r = rt();
+        let dir = std::env::temp_dir().join(format!("mi-boda-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nombre = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let mut st = State { epoch: 0, ..State::default() };
+        claude(&mut st, 1, "jefe");
+        st.panes.get_mut(&1).unwrap().workspace = None;
+        st.panes.get_mut(&1).unwrap().cwd = Some(dir.to_string_lossy().into_owned());
+        st.next_pane = 100;
+        let d = daemon_con(st);
+        let v = r.block_on(d.handle(Some(1), Request::Proponer { proyecto: None, agentes: vec![agente("planner", "pi", None)] })).unwrap();
+        assert_eq!(v["creados"].as_array().unwrap().len(), 1, "{v}");
+        let ids: Vec<u32> = {
+            let st = d.state.lock().unwrap();
+            assert_eq!(st.panes[&1].workspace.as_deref(), Some(nombre.as_str()), "el creador pasa al proyecto de su carpeta");
+            let creados: Vec<&Pane> = st.panes.values().filter(|p| p.name == "planner").collect();
+            assert!(creados.iter().all(|p| p.workspace.as_deref() == Some(nombre.as_str())), "el creado, en el mismo proyecto");
+            creados.iter().map(|p| p.id).collect()
+        };
+        for id in ids {
+            let _ = r.block_on(d.kill_pane(&id.to_string()));
+        }
+        assert_eq!(proyecto_de_carpeta(&std::env::var("HOME").unwrap()), None, "la casa no es un proyecto");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
