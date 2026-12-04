@@ -4404,7 +4404,7 @@ impl Daemon {
         }
     }
 
-    async fn watch<R, W>(self: &Arc<Self>, pane: String, push: bool, lines: &mut tokio::io::Lines<BufReader<R>>, w: &mut W)
+    async fn watch<R, W>(self: &Arc<Self>, pane: String, push: bool, diff: bool, lines: &mut tokio::io::Lines<BufReader<R>>, w: &mut W)
     where
         R: tokio::io::AsyncRead + Unpin,
         W: tokio::io::AsyncWrite + Unpin,
@@ -4423,6 +4423,8 @@ impl Daemon {
             return;
         }
         let mut last = None;
+        // Con `diff`: la última vista enviada por esta conexión, base de la siguiente.
+        let mut enviada: Option<galgo_proto::Snapshot> = None;
         loop {
             // El aviso queda registrado antes de leer la generación: un cambio entre las dos cosas no se pierde
             // (sin `enable`, un aviso que llega antes de la primera espera se perdería hasta el respaldo de 1 s).
@@ -4435,7 +4437,15 @@ impl Daemon {
                     // Un solo viaje: el aviso lleva la vista en vivo. Su generación es la que se captura, no la leída antes.
                     let (snap, bruta) = captura_vista(&screen, &gen, &portapapeles, 0);
                     last = Some(bruta);
-                    json!({ "ok": true, "event": "changed", "gen": snap.gen, "snap": snap })
+                    let delta = enviada.as_ref().filter(|_| diff).and_then(|a| galgo_proto::delta::calcular(a, &snap));
+                    let msg = match delta {
+                        Some(d) => json!({ "ok": true, "event": "changed", "gen": snap.gen, "delta": d }),
+                        None => json!({ "ok": true, "event": "changed", "gen": snap.gen, "snap": snap }),
+                    };
+                    if diff {
+                        enviada = Some(snap);
+                    }
+                    msg
                 } else {
                     last = Some(g);
                     json!({ "ok": true, "event": "changed", "gen": g })
@@ -4510,7 +4520,7 @@ fn extra_de<'a>(creador: &'a str, a: &'a galgo_proto::AgentePropuesto) -> Option
 }
 
 /// Intervalo mínimo entre avisos de una suscripción: agrupa los trozos de salida (un PTY entrega ~1 KB cada vez).
-const COALESCE_MS: u64 = 12;
+const COALESCE_MS: u64 = 16;
 
 /// Peticiones que solo hace la persona (la GUI): las propuestas, y crear agentes de una propuesta aprobada.
 fn es_solo_persona(req: &Request) -> bool {
@@ -4549,8 +4559,8 @@ async fn serve(d: Arc<Daemon>, stream: UnixStream) {
         let (resp, ack) = match serde_json::from_str::<Request>(&line) {
             Ok(req) if es_solo_persona(&req) && !es_gui => (Response::err("solo la interfaz de galgo decide las propuestas de agentes"), None),
             // La suscripción es dueña de la conexión: al terminar, se cierra.
-            Ok(Request::Watch { pane, push }) => {
-                d.watch(pane, push, &mut lines, &mut w).await;
+            Ok(Request::Watch { pane, push, diff }) => {
+                d.watch(pane, push, diff, &mut lines, &mut w).await;
                 break;
             }
             Ok(Request::Eventos) => {
@@ -4699,6 +4709,8 @@ fn instalar_cierre_por_senal(d: Arc<Daemon>) -> std::io::Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Un pánico deja su motivo, con la hora y el hilo, en galgod.log (el stderr del daemon) antes de salir.
+    galgo_proto::panico::instalar("galgod", None);
     let socket = galgo_proto::socket_path();
     if let Some(dir) = socket.parent() {
         std::fs::create_dir_all(dir)?;
@@ -5609,7 +5621,7 @@ mod watch_tests {
             let tarea = tokio::spawn(async move {
                 let mut lines = BufReader::new(r).lines();
                 let mut w = w;
-                d2.watch("1".into(), false, &mut lines, &mut w).await;
+                d2.watch("1".into(), false, false, &mut lines, &mut w).await;
             });
             let mut c = BufReader::new(cliente).lines();
             assert!(siguiente(&mut c).await.contains("watching"));
@@ -5669,7 +5681,7 @@ mod watch_tests {
             let tarea = tokio::spawn(async move {
                 let mut lines = BufReader::new(r).lines();
                 let mut w = w;
-                d2.watch("1".into(), true, &mut lines, &mut w).await;
+                d2.watch("1".into(), true, false, &mut lines, &mut w).await;
             });
             let mut c = BufReader::new(cliente).lines();
             assert!(siguiente(&mut c).await.contains("watching"));
@@ -5681,6 +5693,55 @@ mod watch_tests {
             let otro: Value = serde_json::from_str(&siguiente(&mut c).await).unwrap();
             assert!(otro["snap"]["lines"].to_string().contains("segundo"), "el cambio llega con su vista: {otro}");
             assert_eq!(otro["gen"], otro["snap"]["gen"], "el gen del aviso es el de su vista");
+            tarea.abort();
+        });
+    }
+
+    /// Con `diff`: la primera vista va entera y las siguientes solo con lo que cambió; aplicadas en orden, dan la vista
+    /// en vivo exacta. La salida que avanza no reenvía las filas que solo subieron.
+    #[test]
+    fn la_suscripcion_con_diff_manda_solo_lo_que_cambia() {
+        let mut st = State { epoch: 3, ..State::default() };
+        let mut p = fantasma(1, "shell", None);
+        p.ghost = false;
+        p.exited = false;
+        for i in 0..30 {
+            p.screen.lock().unwrap().process(format!("linea {i}\r\n").as_bytes());
+        }
+        st.panes.insert(1, p);
+        let d = daemon_con(st);
+        let (gen, changed, screen) = {
+            let st = d.state.lock().unwrap();
+            (Arc::clone(&st.panes[&1].gen), Arc::clone(&st.panes[&1].changed), Arc::clone(&st.panes[&1].screen))
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let (cliente, servidor) = tokio::io::duplex(1 << 20);
+            let (r, w) = tokio::io::split(servidor);
+            let d2 = Arc::clone(&d);
+            let tarea = tokio::spawn(async move {
+                let mut lines = BufReader::new(r).lines();
+                let mut w = w;
+                d2.watch("1".into(), true, true, &mut lines, &mut w).await;
+            });
+            let mut c = BufReader::new(cliente).lines();
+            assert!(siguiente(&mut c).await.contains("watching"));
+            let primero: Value = serde_json::from_str(&siguiente(&mut c).await).unwrap();
+            let mut vista: galgo_proto::Snapshot = serde_json::from_value(primero["snap"].clone()).expect("la primera va entera");
+            for i in 30..33 {
+                screen.lock().unwrap().process(format!("linea {i}\r\n").as_bytes());
+            }
+            gen.fetch_add(1, Ordering::SeqCst);
+            changed.notify_waiters();
+            let linea = siguiente(&mut c).await;
+            let otro: Value = serde_json::from_str(&linea).unwrap();
+            let delta: galgo_proto::delta::Delta = serde_json::from_value(otro["delta"].clone()).expect("llega como delta");
+            assert_eq!(delta.sube, 3, "la salida subió tres líneas");
+            assert!(delta.filas.len() <= 4, "solo las filas nuevas: {:?}", delta.filas);
+            assert!(linea.len() < 2000, "el aviso es pequeño ({} bytes)", linea.len());
+            vista = galgo_proto::delta::aplicar(&vista, delta).expect("se aplica sobre la anterior");
+            let (en_vivo, _) = captura_vista(&screen, &gen, &Mutex::new(None), 0);
+            assert_eq!(vista, en_vivo, "la vista reconstruida es la del daemon");
             tarea.abort();
         });
     }
@@ -5706,7 +5767,7 @@ mod watch_tests {
             let tarea = tokio::spawn(async move {
                 let mut lines = BufReader::new(r).lines();
                 let mut w = w;
-                d2.watch("1".into(), true, &mut lines, &mut w).await;
+                d2.watch("1".into(), true, false, &mut lines, &mut w).await;
             });
             let mut c = BufReader::new(cliente).lines();
             assert!(siguiente(&mut c).await.contains("watching"));

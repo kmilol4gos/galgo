@@ -1,0 +1,133 @@
+//! Medidas del banco de rendimiento (`scripts/banco.sh`). Solo con `GALGO_GUI_MEDIR=<archivo>`: sin la variable no
+//! se cuenta nada (una comprobación por llamada). Pasivo: no cambia lo que hace la GUI, solo cuenta.
+//!
+//! Cada segundo se añade al archivo una línea JSON con lo de ese segundo:
+//!   unix, vistas (llamadas a `view`), updates, lentos (update o view de más de 16 ms), max_update_ms, max_view_ms,
+//!   bytes (recibidos de las suscripciones de pantalla), latencias (tecla → primera vista con una pantalla nueva tras
+//!   ella, en ms), latido_max_ms (retraso máximo del latido: cuánto tardó el hilo de la UI en atenderlo),
+//!   filas_rehechas (filas a las que hubo que dar forma de texto) y bytes_formados (contadores de la vista).
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+static RUTA: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+/// Bytes leídos de las suscripciones de pantalla (las lee otro hilo).
+static BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct Segundo {
+    vistas: u64,
+    updates: u64,
+    lentos: u64,
+    max_update: f64,
+    max_view: f64,
+    latencias: Vec<f64>,
+    latido_max: f64,
+}
+
+#[derive(Default)]
+struct Estado {
+    seg: Segundo,
+    /// Tecla sin vista aún, y si ya llegó una pantalla nueva tras ella.
+    tecla: Option<Instant>,
+    pantalla_tras_tecla: bool,
+}
+
+thread_local! {
+    static ESTADO: RefCell<Estado> = RefCell::new(Estado::default());
+}
+
+pub fn activo() -> bool {
+    RUTA.get_or_init(|| std::env::var_os("GALGO_GUI_MEDIR").map(Into::into)).is_some()
+}
+
+fn con(f: impl FnOnce(&mut Estado)) {
+    if activo() {
+        ESTADO.with(|e| f(&mut e.borrow_mut()));
+    }
+}
+
+pub fn bytes(n: usize) {
+    if activo() {
+        BYTES.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+
+pub fn update_hecho(desde: Instant) {
+    let ms = desde.elapsed().as_secs_f64() * 1000.0;
+    con(|e| {
+        e.seg.updates += 1;
+        e.seg.max_update = e.seg.max_update.max(ms);
+        if ms > 16.0 {
+            e.seg.lentos += 1;
+        }
+    });
+}
+
+pub fn vista_hecha(desde: Instant) {
+    let ms = desde.elapsed().as_secs_f64() * 1000.0;
+    con(|e| {
+        e.seg.vistas += 1;
+        e.seg.max_view = e.seg.max_view.max(ms);
+        if ms > 16.0 {
+            e.seg.lentos += 1;
+        }
+        if e.pantalla_tras_tecla {
+            // Más de 2 s no es el eco de esa tecla (una tecla sin eco, y la pantalla de otra cosa después).
+            if let Some(ms) = e.tecla.take().map(|t| t.elapsed().as_secs_f64() * 1000.0).filter(|ms| *ms < 2000.0) {
+                e.seg.latencias.push(ms);
+            }
+            e.pantalla_tras_tecla = false;
+        }
+    });
+}
+
+/// Llegó una tecla que va al terminal.
+pub fn tecla() {
+    con(|e| {
+        e.tecla = Some(Instant::now());
+        e.pantalla_tras_tecla = false;
+    });
+}
+
+/// Se aplicó una pantalla nueva del panel enfocado.
+pub fn pantalla() {
+    con(|e| {
+        if e.tecla.is_some() {
+            e.pantalla_tras_tecla = true;
+        }
+    });
+}
+
+/// Un latido emitido en `emitido` se atiende ahora: el retraso es lo que el hilo de la UI tardó en llegar a él.
+pub fn latido(emitido: Instant) {
+    let ms = emitido.elapsed().as_secs_f64() * 1000.0;
+    con(|e| e.seg.latido_max = e.seg.latido_max.max(ms));
+}
+
+/// Añade la línea del último segundo y empieza otro.
+pub fn volcar() {
+    let Some(Some(ruta)) = RUTA.get() else { return };
+    let seg = ESTADO.with(|e| std::mem::take(&mut e.borrow_mut().seg));
+    let c = crate::contadores();
+    crate::reiniciar_solo_contadores();
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let linea = serde_json::json!({
+        "unix": unix,
+        "vistas": seg.vistas,
+        "updates": seg.updates,
+        "lentos": seg.lentos,
+        "max_update_ms": (seg.max_update * 10.0).round() / 10.0,
+        "max_view_ms": (seg.max_view * 10.0).round() / 10.0,
+        "bytes": BYTES.swap(0, Ordering::Relaxed),
+        "latencias": seg.latencias.iter().map(|l| (l * 10.0).round() / 10.0).collect::<Vec<_>>(),
+        "latido_max_ms": (seg.latido_max * 10.0).round() / 10.0,
+        "filas_rehechas": crate::fila::formadas(),
+        "bytes_formados": c.bytes_formados,
+    });
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ruta) {
+        let _ = writeln!(f, "{linea}");
+    }
+}

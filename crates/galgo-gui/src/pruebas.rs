@@ -16,6 +16,14 @@
 //!   riel-menu               abre el menú del clic derecho en la primera tecla del riel
 //!   panorama                abre o cierra el panorama (⌘\\)
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
+//!
+//! `GALGO_GUI_ORDENES=archivo` (banco de rendimiento, `scripts/banco.sh`): las mismas órdenes, pero las que se añaden al
+//! archivo mientras la ventana corre, en cuanto aparecen (se mira cada 50 ms). Además:
+//!   latido on|off           tic cada 20 ms cuyo retraso mide si el hilo de la UI se bloquea (ver `medir`)
+//!   desplazar 5             rueda sobre la cuadrícula del panel enfocado durante 5 s, una muesca por latido
+//!   panel 3                 enfoca el panel 3 (en orden de id, desde 0)
+//!   enfocar hist            enfoca el panel de ese nombre (lo espera hasta 10 s si aún no aparece)
+//!   panico                  la GUI cae a propósito (prueba del hook de pánico)
 
 use crate::{settings, Menu, Message};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
@@ -37,9 +45,35 @@ fn siguiente() -> Option<String> {
 /// Un paso del guion, o `None` si no queda nada.
 pub fn paso() -> Option<Task<Message>> {
     let linea = siguiente()?;
+    Some(ejecutar(&linea))
+}
+
+static ORDENES_LEIDAS: Mutex<usize> = Mutex::new(0);
+
+/// Las líneas que se añadieron al archivo de órdenes desde la última vez.
+pub fn ordenes_nuevas() -> Vec<String> {
+    let Some(ruta) = std::env::var_os("GALGO_GUI_ORDENES") else { return Vec::new() };
+    let texto = std::fs::read_to_string(ruta).unwrap_or_default();
+    // Solo las líneas completas: una que aún se está escribiendo se lee la próxima vez.
+    let completas: Vec<&str> = texto.split_inclusive('\n').filter(|l| l.ends_with('\n')).collect();
+    let mut leidas = ORDENES_LEIDAS.lock().unwrap();
+    let nuevas = completas.iter().skip(*leidas).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    *leidas = completas.len();
+    nuevas
+}
+
+/// Ejecuta una orden (del guion o del archivo de órdenes).
+pub fn ejecutar(linea: &str) -> Task<Message> {
+    let linea = linea.to_string();
     let (orden, resto) = linea.split_once(' ').unwrap_or((linea.as_str(), ""));
     eprintln!("guion: {linea}");
-    Some(match orden {
+    match orden {
+        // Cae a propósito (prueba del hook de pánico: el motivo queda en galgo-gui.log y el daemon sigue).
+        "panico" => panic!("pánico pedido por el guion"),
+        "latido" => Task::done(Message::MedirLatido(resto.trim() == "on")),
+        "desplazar" => Task::done(Message::MedirDesplazar(resto.trim().parse().unwrap_or(5.0))),
+        "panel" => Task::done(Message::MedirPanel(resto.trim().parse().unwrap_or(0))),
+        "enfocar" => Task::done(Message::MedirEnfocar(resto.trim().to_string(), 50)),
         "ventana" => {
             let mut n = resto.split_whitespace().filter_map(|v| v.parse::<f32>().ok());
             match (n.next(), n.next()) {
@@ -98,7 +132,7 @@ pub fn paso() -> Option<Task<Message>> {
             let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             if v.len() != 4 {
                 eprintln!("guion: arrastrar X1 Y1 X2 Y2");
-                return Some(Task::none());
+                return Task::none();
             }
             use iced::mouse;
             let mover = |x: f32, y: f32| Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(x, y) }));
@@ -131,7 +165,7 @@ pub fn paso() -> Option<Task<Message>> {
             eprintln!("guion: orden desconocida «{otra}»");
             Task::none()
         }
-    })
+    }
 }
 
 fn tecla(texto: &str) -> Task<Message> {

@@ -3,6 +3,7 @@
 //! Transporte: socket Unix, un JSON por línea. Cada solicitud recibe una respuesta.
 
 pub mod client;
+pub mod delta;
 
 /// Identificador de build: un hash del código fuente de galgo-proto, calculado al compilar (`build.rs`). Lo comparten la
 /// CLI, el daemon y la GUI de un mismo código; un código distinto da otro identificador.
@@ -12,6 +13,7 @@ pub fn build_actual() -> &'static str {
 
 pub mod opencode;
 pub mod orquestacion;
+pub mod panico;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -288,6 +290,10 @@ pub enum Request {
         /// Un daemon antiguo lo ignora y solo manda `gen`; el cliente entonces pide el `Snapshot` como antes.
         #[serde(default)]
         push: bool,
+        /// Con `push`, cada aviso trae solo lo que cambió respecto al anterior de esta conexión (`"delta"`, ver
+        /// `delta.rs`) salvo el primero y los cambios de tamaño (`"snap"` entero). Un daemon antiguo lo ignora.
+        #[serde(default)]
+        diff: bool,
     },
     /// Busca `query` en todo el historial del panel (y la pantalla). Sin mayúsculas en la consulta, no distingue
     /// mayúsculas. Responde `{ matches: [[línea, columna, longitud]], scrollback }`: la línea 0 es la más antigua del
@@ -855,7 +861,7 @@ mod watch_proto_tests {
     #[test]
     fn watch_se_lee_del_protocolo() {
         let req: Request = serde_json::from_str(r#"{"op":"watch","pane":"3"}"#).unwrap();
-        assert!(matches!(req, Request::Watch { ref pane, push: false } if pane == "3"));
+        assert!(matches!(req, Request::Watch { ref pane, push: false, diff: false } if pane == "3"));
         let con_vista: Request = serde_json::from_str(r#"{"op":"watch","pane":"3","push":true}"#).unwrap();
         assert!(matches!(con_vista, Request::Watch { push: true, .. }), "push se lee; un cliente antiguo (sin push) sigue siendo válido");
     }

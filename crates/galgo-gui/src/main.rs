@@ -29,6 +29,8 @@ mod retomar_ui;
 mod panorama;
 mod quien;
 mod prefs;
+mod fila;
+mod medir;
 #[cfg(feature = "pruebas")]
 mod pruebas;
 mod settings;
@@ -291,6 +293,7 @@ fn guardar_ajustes(app: &mut App) {
 
 /// Sale de la app escribiendo antes los ajustes pendientes (con espera máxima de `ESPERA_VACIADO`).
 fn salir_guardando() -> Task<Message> {
+    prefs::vaciar(ESPERA_VACIADO);
     if escritura_de_ajustes_permitida() {
         vaciar_ajustes(escritor_de_ajustes(), ESPERA_VACIADO);
     }
@@ -300,9 +303,7 @@ fn salir_guardando() -> Task<Message> {
 /// Guarda una preferencia de la GUI junto al socket (si hay dónde guardarla). Un fallo no detiene la app.
 fn save_pref(app: &App, key: &str, value: serde_json::Value) {
     if let Some(path) = &app.prefs_path {
-        if let Err(e) = prefs::set(path, key, value) {
-            eprintln!("galgo-gui: no pude guardar la preferencia {key}: {e}");
-        }
+        prefs::guardar(path, key, value);
     }
 }
 /// Primera opción del desplegable de manager del formulario: ningún manager.
@@ -406,6 +407,10 @@ struct App {
     snap: Option<Snapshot>,
     /// Generación y desplazamiento de `snap`, para pedir solo lo que cambió.
     snap_gen: Option<u64>,
+    /// Banco: latido activo y desplazamiento continuo (hasta cuándo, y en qué sentido).
+    latido: bool,
+    desplazar_hasta: Option<std::time::Instant>,
+    desplazar_arriba: bool,
     snap_offset: u16,
     /// Copia de la pantalla tomada al empezar una selección: lo que se resalta y se copia.
     /// Mientras existe, la vista no se actualiza, así la selección no se desplaza.
@@ -633,6 +638,20 @@ struct App {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// Banco de rendimiento (`GALGO_GUI_MEDIR`): vuelca las medidas del último segundo.
+    MedirVolcar,
+    /// Latido del banco (GUI de pruebas): un tic emitido en ese instante; su retraso mide si el hilo de la UI se bloquea.
+    Latido(std::time::Instant),
+    /// GUI de pruebas: órdenes nuevas del archivo `GALGO_GUI_ORDENES` (las lee otro hilo; solo llega si hay alguna).
+    Ordenes(Vec<String>),
+    /// GUI de pruebas: activa o apaga el latido.
+    MedirLatido(bool),
+    /// GUI de pruebas: desplaza el historial del panel enfocado sin parar durante estos segundos (una muesca por latido).
+    MedirDesplazar(f32),
+    /// GUI de pruebas: enfoca el panel N (en orden de id, desde 0).
+    MedirPanel(usize),
+    /// GUI de pruebas: enfoca el panel con ese nombre; si aún no está en la lista, lo reintenta (hasta N veces más).
+    MedirEnfocar(String, u8),
     /// Paleta: «Equipo: jefe + worker». Abre una pestaña nueva con jefe y worker en modo orquestador.
     LaunchDuo,
     /// Respuesta al lanzar el jefe del equipo.
@@ -1804,6 +1823,7 @@ fn aplicar_vista(app: &mut App, id: u32, mut snap: Snapshot) -> Task<Message> {
     app.snap_offset = 0;
     app.snap = Some(snap);
     traza_tecla_vista();
+    medir::pantalla();
     copiar
 }
 
@@ -1846,6 +1866,7 @@ fn snapshot_request(id: u32, offset: u16, since: Option<u64>) -> Result<ScreenRe
     stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).map_err(|e| e.to_string())?;
+    medir::bytes(reply.len());
     if reply.is_empty() {
         return Err("el daemon cerró la conexión sin responder".into());
     }
@@ -2040,7 +2061,7 @@ fn renombrar_tecla(app: &mut App, key: &Key, text: Option<&str>) -> Task<Message
                     app.alias.insert(clave, nombre);
                 }
                 if let Some(path) = app.prefs_path.clone() {
-                    let _ = prefs::set(&path, "aliases", serde_json::to_value(&app.alias).unwrap_or_default());
+                    prefs::guardar(&path, "aliases", serde_json::to_value(&app.alias).unwrap_or_default());
                 }
             }
         }
@@ -2251,6 +2272,16 @@ fn inside_grid(origin: (f32, f32), x: f32, y: f32, grid: (u16, u16)) -> bool {
 
 /// M4: el puntero cuenta para el terminal solo si está dentro del rectángulo del panel enfocado (y de su cuadrícula),
 /// y solo si no hay una vista superpuesta.
+/// Centro de la cuadrícula del panel enfocado, en puntos de la ventana (para el banco).
+fn centro_de_cuadricula(app: &App) -> (f32, f32) {
+    let r = app.selected.and_then(|id| pane_rect(app, id)).unwrap_or_else(|| terminal_area_for(app));
+    let o = focus_origin(app);
+    let (filas, cols) = shown(app).map_or((10, 40), |s| (s.rows, s.cols));
+    let x = (o.0 + cols as f32 * cell_w() / 2.0).clamp(r.x + 1.0, r.x + r.w - 1.0);
+    let y = (o.1 + filas as f32 * line_h() / 2.0).clamp(r.y + 1.0, r.y + r.h - 1.0);
+    (x, y)
+}
+
 fn pointer_in_grid(app: &App) -> bool {
     if body_mode(app) != Body::Screen {
         return false;
@@ -2369,6 +2400,8 @@ enum Aviso {
     Cambio(u64),
     /// Un cambio con su vista en vivo (suscripción `push`).
     Vista(Box<galgo_proto::Snapshot>),
+    /// Lo que cambió respecto a la vista anterior de esta suscripción (`diff`).
+    Delta(Box<galgo_proto::delta::Delta>),
     Inicio,
     Cerrado,
     /// Un error del daemon (`ok:false`), una línea que no se entiende, o un evento desconocido.
@@ -2381,6 +2414,10 @@ fn leer_aviso(linea: &str) -> Aviso {
         return Aviso::Fallo;
     }
     match v["event"].as_str() {
+        Some("changed") if v["delta"].is_object() => match serde_json::from_value::<galgo_proto::delta::Delta>(v["delta"].clone()) {
+            Ok(d) => Aviso::Delta(Box::new(d)),
+            Err(_) => Aviso::Fallo,
+        },
         Some("changed") => match serde_json::from_value::<galgo_proto::Snapshot>(v["snap"].clone()) {
             Ok(snap) if v["snap"].is_object() => Aviso::Vista(Box::new(snap)),
             _ => Aviso::Cambio(v["gen"].as_u64().unwrap_or(0)),
@@ -2399,6 +2436,28 @@ fn otros_ids_suscritos(app: &App) -> Vec<u32> {
 }
 
 /// Suscripción de un panel sin foco: reintenta como `watch_stream`, pero cada cambio es solo `OtherChanged`.
+/// GUI de pruebas: un hilo mira el archivo de órdenes cada 50 ms y solo manda un mensaje cuando hay órdenes nuevas (un
+/// tic periódico despertaría la interfaz 20 veces por segundo y falsearía las medidas de reposo).
+fn ordenes_de_pruebas() -> Subscription<Message> {
+    #[cfg(feature = "pruebas")]
+    if std::env::var_os("GALGO_GUI_ORDENES").is_some() {
+        return Subscription::run_with_id(
+            "ordenes",
+            iced::stream::channel(16, |mut salida| async move {
+                use iced::futures::SinkExt;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let nuevas = pruebas::ordenes_nuevas();
+                    if !nuevas.is_empty() && salida.send(Message::Ordenes(nuevas)).await.is_err() {
+                        break;
+                    }
+                }
+            }),
+        );
+    }
+    Subscription::none()
+}
+
 fn otro_stream(pane: u32) -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(16, move |mut salida| async move {
         loop {
@@ -2417,7 +2476,7 @@ async fn otro_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<
         return WatchEnd::Cayo;
     };
     let (r, mut w) = stream.into_split();
-    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string(), push: false }).unwrap_or_default() + "\n";
+    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string(), push: false, diff: false }).unwrap_or_default() + "\n";
     if w.write_all(pedido.as_bytes()).await.is_err() {
         return WatchEnd::Cayo;
     }
@@ -2428,7 +2487,7 @@ async fn otro_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<
             _ => return WatchEnd::Cayo,
         };
         match leer_aviso(&linea) {
-            Aviso::Cambio(_) | Aviso::Vista(_) => {
+            Aviso::Cambio(_) | Aviso::Vista(_) | Aviso::Delta(_) => {
                 if salida.send(Message::OtherChanged(pane)).await.is_err() {
                     return WatchEnd::Cerrado;
                 }
@@ -2489,7 +2548,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
         return WatchEnd::Cayo;
     };
     let (r, mut w) = stream.into_split();
-    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string(), push: true }).unwrap_or_default() + "\n";
+    let pedido = serde_json::to_string(&Request::Watch { pane: pane.to_string(), push: true, diff: true }).unwrap_or_default() + "\n";
     if w.write_all(pedido.as_bytes()).await.is_err() {
         return WatchEnd::Cayo;
     }
@@ -2499,6 +2558,8 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
     // el intervalo. Así la GUI no recibe ni repinta cada una. `next_line` es cancelable: el `timeout` no pierde líneas.
     let mut pendiente: Option<Box<Snapshot>> = None;
     let mut ultimo_envio: Option<std::time::Instant> = None;
+    // La última vista recibida: cada aviso `delta` se aplica sobre ella (todos, también los que no se pintan).
+    let mut actual: Option<Snapshot> = None;
     loop {
         let proximo = match (&pendiente, ultimo_envio) {
             (Some(_), Some(u)) => Some(u + INTERVALO_PANTALLA),
@@ -2521,13 +2582,33 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
             None => lineas.next_line().await,
         };
         let linea = match leido {
-            Ok(Some(linea)) => linea,
+            Ok(Some(linea)) => {
+                medir::bytes(linea.len() + 1);
+                linea
+            }
             _ => {
                 enviar_pendiente(pane, &mut pendiente, salida).await;
                 return WatchEnd::Cayo;
             }
         };
-        match leer_aviso(&linea) {
+        let aviso = match leer_aviso(&linea) {
+            Aviso::Delta(d) => match actual.as_ref().and_then(|a| galgo_proto::delta::aplicar(a, *d)) {
+                Some(snap) => Aviso::Vista(Box::new(snap)),
+                // No casa con la vista que se tiene (no debería pasar): se vuelve a suscribir y llega entera.
+                None => {
+                    enviar_pendiente(pane, &mut pendiente, salida).await;
+                    return WatchEnd::Cayo;
+                }
+            },
+            otro => otro,
+        };
+        if let Aviso::Vista(snap) = &aviso {
+            let mut base = (**snap).clone();
+            base.portapapeles = None;
+            actual = Some(base);
+        }
+        match aviso {
+            Aviso::Delta(_) => unreachable!("aplicado arriba"),
             Aviso::Cambio(gen) => {
                 if salida.send(Message::PaneChanged(pane, gen)).await.is_err() {
                     return WatchEnd::Cerrado;
@@ -2855,11 +2936,13 @@ fn layout_resizes(app: &mut App) -> Vec<Request> {
                 if ahora.duration_since(desde) >= RESIZE_ASENTADO {
                     app.resize_pendiente.remove(&id);
                     app.sizes.insert(id, grid);
+                    traza_una_vez(5, "tamaño del panel: Resize enviado");
                     out.push(Request::Resize { pane: id.to_string(), rows: grid.0, cols: grid.1 });
                 }
             }
             // Tamaño nuevo, o cambió mientras esperaba: se empieza a contar de nuevo.
             _ => {
+                traza_una_vez(4, "tamaño del panel: empieza la espera de asentado");
                 app.resize_pendiente.insert(id, (grid, ahora));
             }
         }
@@ -2939,6 +3022,13 @@ fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
 pub const TEXTO_PERSONA_NO_RECONOCIDA: &str = "galgo no reconoce esta ventana como la persona: reinicia galgo desde la app para que el daemon la acepte";
 
 fn update(app: &mut App, message: Message) -> Task<Message> {
+    let t = std::time::Instant::now();
+    let task = update_medido(app, message);
+    medir::update_hecho(t);
+    task
+}
+
+fn update_medido(app: &mut App, message: Message) -> Task<Message> {
     // Modo de prueba: cada tic ejecuta una línea del guion, además de lo habitual.
     #[cfg(feature = "pruebas")]
     let paso = if matches!(message, Message::TickScreen) && !app.panes.is_empty() { pruebas::paso() } else { None };
@@ -3038,17 +3128,15 @@ fn persist_workspaces(app: &mut App) {
     let texto = v.to_string();
     if texto != app.ws_saved {
         if let Some(path) = &app.prefs_path {
-            if prefs::set(path, "workspaces", v).is_ok() {
-                app.ws_saved = texto;
-            }
+            prefs::guardar(path, "workspaces", v);
+            app.ws_saved = texto;
         }
     }
     let roles = serde_json::to_value(&app.roles).unwrap_or_default().to_string();
     if roles != app.roles_saved {
         if let Some(path) = &app.prefs_path {
-            if prefs::set(path, "agent_roles", serde_json::to_value(&app.roles).unwrap_or_default()).is_ok() {
-                app.roles_saved = roles;
-            }
+            prefs::guardar(path, "agent_roles", serde_json::to_value(&app.roles).unwrap_or_default());
+            app.roles_saved = roles;
         }
     }
 }
@@ -3109,6 +3197,66 @@ fn keep_focus_visible(app: &mut App) {
 
 fn update_inner(app: &mut App, message: Message) -> Task<Message> {
     match message {
+        Message::MedirVolcar => {
+            medir::volcar();
+            Task::none()
+        }
+        Message::Ordenes(lineas) => {
+            #[cfg(feature = "pruebas")]
+            return Task::batch(lineas.iter().map(|l| pruebas::ejecutar(l)));
+            #[cfg(not(feature = "pruebas"))]
+            {
+                let _ = lineas;
+                Task::none()
+            }
+        }
+        Message::MedirLatido(on) => {
+            app.latido = on;
+            Task::none()
+        }
+        Message::MedirDesplazar(segundos) => {
+            app.desplazar_hasta = Some(std::time::Instant::now() + Duration::from_secs_f32(segundos));
+            app.desplazar_arriba = true;
+            app.latido = true;
+            Task::none()
+        }
+        Message::MedirPanel(n) => {
+            let mut ids: Vec<u32> = app.panes.iter().map(|p| p.id).collect();
+            ids.sort_unstable();
+            match ids.get(n) {
+                Some(&id) => update_inner(app, Message::Select(id)),
+                None => Task::none(),
+            }
+        }
+        Message::MedirEnfocar(nombre, quedan) => match app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) {
+            Some(id) => update_inner(app, Message::Select(id)),
+            None if quedan > 0 => Task::perform(async { tokio::time::sleep(Duration::from_millis(200)).await }, move |_| Message::MedirEnfocar(nombre.clone(), quedan - 1)),
+            None => Task::none(),
+        },
+        Message::Latido(emitido) => {
+            medir::latido(emitido);
+            match app.desplazar_hasta {
+                Some(hasta) if std::time::Instant::now() < hasta => {
+                    // Una muesca de rueda sobre el centro de la cuadrícula, como la haría la persona.
+                    let max = app.snap.as_ref().map_or(0, |s| s.scrollback_max);
+                    if app.scroll >= max.saturating_sub(WHEEL_LINES as u16) {
+                        app.desplazar_arriba = false;
+                    } else if app.scroll <= WHEEL_LINES as u16 {
+                        app.desplazar_arriba = true;
+                    }
+                    let (x, y) = centro_de_cuadricula(app);
+                    let _ = update_inner(app, Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(x, y) })));
+                    let y = if app.desplazar_arriba { 1.0 } else { -1.0 };
+                    update_inner(app, Message::Event(Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y } })))
+                }
+                Some(_) => {
+                    app.desplazar_hasta = None;
+                    app.latido = false;
+                    Task::none()
+                }
+                None => Task::none(),
+            }
+        }
         Message::PaneSnapshot(id, mut snap) => {
             app.watch_down = false;
             // El portapapeles (OSC 52) se aplica aunque la vista se descarte: el daemon ya lo dio por entregado.
@@ -3118,6 +3266,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             };
             // Solo la vista en vivo del panel enfocado; una respuesta más nueva que la guardada es la que vale.
             if app.selected != Some(id) || app.scroll != 0 || !app.tamano_enviado.contains(&id) {
+                traza_una_vez(6, "vista empujada descartada (sin foco o sin tamaño)");
                 return copiar;
             }
             if app.snap_gen.is_some_and(|g| snap.gen <= g) {
@@ -3311,6 +3460,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             // M3: los paneles del layout se redimensionan a su rectángulo cuando cambia (split, cierre, ventana).
             resize_if_needed(app);
+            // Si el tamaño real acaba de salir, su pantalla se pide ya: sin redimensionados pendientes no hay tic corto y
+            // la primera pantalla esperaba al tic de 2 s (arranque de 1,2 s en vez de 0,4 s).
+            if app.forzar_recarga && !app.loading {
+                if let Some(id) = app.selected {
+                    app.forzar_recarga = false;
+                    app.snap_gen = None;
+                    return pedir_pantalla(app, id);
+                }
+            }
             // El panel enfocado no se sondea: le avisa el daemon (`PaneChanged`). Solo si esa suscripción falla, se sondea.
             let focus_task = match app.selected {
                 Some(id) if !app.loading && app.watch_down => {
@@ -4067,9 +4225,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 }
                 app.team_trust[p.root.as_str()] = serde_json::json!(p.fp);
                 if let Some(path) = &app.prefs_path {
-                    if let Err(e) = prefs::set(path, "team_trust", app.team_trust.clone()) {
-                        eprintln!("galgo-gui: no pude guardar la confianza del equipo: {e}");
-                    }
+                    prefs::guardar(path, "team_trust", app.team_trust.clone());
                 }
             }
             launch_team(app, p.key, p.root, p.team)
@@ -4623,6 +4779,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.snap_offset = offset;
                         app.snap = Some(snap);
                         traza_tecla_vista();
+                        medir::pantalla();
                     }
                     Err(e) => {
                         app.error = Some(e);
@@ -4633,6 +4790,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             // Un aviso llegó durante esta lectura: ahora se pide la pantalla que ya cambió.
             if let (true, Some(sel)) = (repetir, app.selected) {
+                // Desplazando: la posición nueva se pide ya, sin el límite de tasa de la vista en vivo.
+                if app.scroll != offset {
+                    app.loading = true;
+                    return Task::batch([copiar, load_screen(sel, app.scroll, None)]);
+                }
                 return Task::batch([copiar, pedir_pantalla(app, sel)]);
             }
             copiar
@@ -4740,6 +4902,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
             // El mapa del equipo: Esc o Cmd+Shift+M lo cierran; el resto de teclas no llega al terminal de detrás.
             marca_tecla();
+            medir::tecla();
             if app.mapa {
                 return match &key {
                     Key::Named(Named::Escape) => update(app, Message::ToggleMapa),
@@ -5053,9 +5216,17 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     app.scroll = next as u16;
                     clear_selection(app);
                     // La vista desplazada hay que pedirla al daemon: los empujes solo llevan la pantalla viva. Sin esto,
-                    // un panel en reposo se quedaba con la última pantalla viva pintada (el fotograma mezclado).
+                    // un panel en reposo se quedaba con la última pantalla viva pintada (el fotograma mezclado). Se pide
+                    // ya, sin el límite de 100 ms de la vista en vivo (desplazar va a 60 vistas/s, no a 10), con una sola
+                    // lectura en vuelo: la que llegue tarde pide la última posición.
                     if let Some(id) = app.selected {
-                        return pedir_pantalla(app, id);
+                        if app.loading {
+                            app.refresh_wanted = true;
+                        } else {
+                            app.loading = true;
+                            app.ultimo_pedido = Some(std::time::Instant::now());
+                            return load_screen(id, app.scroll, None);
+                        }
                     }
                 }
             }
@@ -5450,6 +5621,11 @@ pub fn contadores() -> Contadores {
     CONTADORES.with(|c| c.get())
 }
 
+/// Pone a cero los contadores sin olvidar las filas previas (el banco cuenta por segundo).
+pub fn reiniciar_solo_contadores() {
+    CONTADORES.with(|c| c.set(Contadores::default()));
+}
+
 /// Pone a cero los contadores y olvida las filas previas (para medir desde un estado conocido).
 pub fn reiniciar_contadores() {
     CONTADORES.with(|c| c.set(Contadores::default()));
@@ -5488,6 +5664,7 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
             theme::generacion().hash(&mut h);
             // La forma del cursor cambia el aspecto de la fila del cursor.
             (CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado).hash(&mut h);
+            terminal_font().hash(&mut h);
             h.finish()
         };
         // Contador: la fila cambia si su dependencia no es la que tenía en la vista anterior de este panel.
@@ -5508,9 +5685,11 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
                 c.bytes_formados += bytes;
             });
         }
+        // La fila guarda su texto formado por `dep` (no por posición): la línea que sube al avanzar la salida no se
+        // vuelve a formar (fila.rs).
         lines = lines.push(iced::widget::lazy(dep, move |_| {
             let spans = spans_for_line(&sin_cajas, cursor, selected, &hits);
-            rich_text(spans).size(font_size()).font(terminal_font()).line_height(iced::widget::text::LineHeight::Absolute(line_h().into())).wrapping(iced::widget::text::Wrapping::None)
+            fila::Fila::new(dep, spans, font_size(), line_h(), terminal_font())
         }));
     }
     // Las cajas van encima del texto, en la misma rejilla: cada celda ocupa exactamente cw × lh.
@@ -5673,6 +5852,14 @@ fn aviso_version(app: &App) -> Element<'_, Message> {
 }
 
 fn view(app: &App) -> Element<'_, Message> {
+    let t = std::time::Instant::now();
+    fila::nueva_vista();
+    let e = view_medida(app);
+    medir::vista_hecha(t);
+    e
+}
+
+fn view_medida(app: &App) -> Element<'_, Message> {
     traza_una_vez(0, "primera vista (la ventana dibuja)");
     if app.snap.is_some() {
         traza_una_vez(3, "primer pintado con contenido del panel");
@@ -5884,6 +6071,10 @@ fn es_reinicio(restaurado: bool, hay_paneles: bool, antes: Option<(u64, u64)>, a
 
 fn main() -> iced::Result {
     T0.get_or_init(std::time::Instant::now);
+    // Un pánico deja su motivo en galgo-gui.log, junto al socket (~/.galgo, o la carpeta del daemon aislado). La GUI
+    // que cae no se lleva al daemon ni a los agentes: al reabrirla, todo sigue.
+    let log = galgo_proto::socket_path().parent().map(|d| d.join("galgo-gui.log"));
+    galgo_proto::panico::instalar("galgo-gui", log);
     traza("main");
     // Mientras iced crea la ventana (lo más caro del arranque), el daemon se conecta, se arranca si hace falta, y se
     // pide la lista de paneles. Así, cuando la app la pide, ya está.
@@ -5923,6 +6114,11 @@ fn main() -> iced::Result {
             event::listen_with(|event, status, _id| reenviar_evento(event, status)),
             // La X de la ventana: la app escribe lo pendiente antes de salir (no sale sola).
             iced::window::close_requests().map(|_| Message::PedirSalida),
+            // Banco de rendimiento: medidas por segundo (solo con GALGO_GUI_MEDIR), y en la GUI de pruebas, sus órdenes
+            // y el latido (cada 20 ms mientras está activo).
+            if medir::activo() { iced::time::every(Duration::from_secs(1)).map(|_| Message::MedirVolcar) } else { Subscription::none() },
+            ordenes_de_pruebas(),
+            if app.latido { iced::time::every(Duration::from_millis(20)).map(Message::Latido) } else { Subscription::none() },
         ]))
         // Barra de título integrada: transparente y sin título, con el contenido bajo ella (Rex).
         .window(iced::window::Settings {
