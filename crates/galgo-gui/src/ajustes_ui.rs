@@ -196,11 +196,13 @@ pub fn interfaz(app: &crate::App) -> El<'_> {
         opcion("Compacta".into(), i.densidad == ajustes::Densidad::Compacta, Message::AjustesDensidad("compacta".into())),
     ]
     .spacing(6);
-    let barra = opcion(
-        if app.sidebar { "Abierta".into() } else { "Colapsada".into() },
-        app.sidebar,
-        Message::ToggleSidebar,
-    );
+    let modo = i.barra_modo;
+    let barra = row![
+        opcion("Riel".into(), app.sidebar && modo == ajustes::BarraModo::Riel, Message::AjustesBarra("riel".into())),
+        opcion("Completa".into(), app.sidebar && modo == ajustes::BarraModo::Completa, Message::AjustesBarra("completa".into())),
+        opcion("Oculta".into(), !app.sidebar, Message::AjustesBarra("oculta".into())),
+    ]
+    .spacing(6);
     let movimiento = opcion(
         if i.reducir_movimiento { "Sí".into() } else { "No".into() },
         i.reducir_movimiento,
@@ -208,7 +210,7 @@ pub fn interfaz(app: &crate::App) -> El<'_> {
     );
     column![
         tarjeta(column![titulo("Densidad"), fila("Espaciado", densidad.into()), nota("Se guarda; la densidad aún no cambia el espaciado de las filas.")].spacing(10)),
-        tarjeta(column![titulo("Barra lateral"), fila("Estado", barra), nota("⌘B abre o cierra la barra. A 900 px o menos es un carril de íconos.")].spacing(10)),
+        tarjeta(column![titulo("Barra lateral"), fila("Forma", barra.into()), nota("Riel: iniciales con su estado; pasa el puntero para ver el nombre y clic derecho para cerrar el proyecto. Completa: la barra de antes. ⌘B alterna la barra y oculto.")].spacing(10)),
         tarjeta(column![titulo("Movimiento"), fila("Reducir movimiento", movimiento), nota("Se guarda; la interfaz no tiene animaciones continuas todavía.")].spacing(10)),
     ]
     .spacing(12)

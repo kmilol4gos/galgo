@@ -1769,6 +1769,7 @@ galgo spawn rec154 -- "$TMP/fake154/rec/claude" >/dev/null; sleep 1
 galgo status blocked --pane rec154 >/dev/null
 out=$(galgo send rec154 "hola" 2>&1); sleep 1
 echo "$out" | grep -q "no se envió el Enter"; check "un agente bloqueado no recibe el Enter diferido, y galgo send lo dice" $?
+for k in $(seq 1 20); do [ -s "$TMP/fake154/trozos" ] && break; sleep 0.25; done  # el grabador tarda en arrancar bajo carga
 grep -qxF "b'hola'" "$TMP/fake154/trozos" && ! grep -qxF "b'\\r'" "$TMP/fake154/trozos"; check "el texto sí se escribió y el \\r no" $?
 for p in m154 w154 rec154; do galgo kill "$p" --remove >/dev/null 2>&1; done
 GALGO_SOCKET="$TMP/c154/g.sock" galgo stop >/dev/null 2>&1; unset GALGO_TOPE_VUELTAS

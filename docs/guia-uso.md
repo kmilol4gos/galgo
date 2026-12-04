@@ -143,6 +143,7 @@ La ventana tiene la barra lateral (proyectos, workspaces y paneles, con «Te nec
 | Paleta de comandos | `Cmd+K` o `Cmd+Shift+P`; busca workspaces, paneles y acciones. |
 | Nuevo workspace / abrir carpeta | `Cmd+N` (recientes con búsqueda) / `Cmd+O` (selector de carpeta). |
 | Nueva pestaña · cerrar panel | `Cmd+T` · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
+| Cerrar el proyecto enfocado | `Cmd+Shift+W` (pide confirmación si hay paneles vivos). |
 | Lanzar agente | `Cmd+Shift+L`, luego `1`-`5` (Claude, Codex, PI, opencode, shell). |
 | Workspace n · pestaña anterior/siguiente | `Cmd+1`…`Cmd+9` · `Cmd+[` / `Cmd+]`. |
 | Dividir · mover el foco | `Cmd+D` (derecha), `Cmd+Shift+D` (abajo) · `Cmd+Opt+flechas`. |
@@ -189,6 +190,15 @@ Para verificar cualquier opción de tu versión, usa `galgo --help` y la ayuda d
 - Los paneles cerrados van al grupo «Terminados» de la barra; «Limpiar» los quita.
 - PI y OpenCode también guardan su sesión y se retoman igual que Claude. Ambos fijan el id al arrancar (`--session-id` en PI, `--session ses_…` en OpenCode) y lo retoman con la misma orden. Sin sesión (o si ya no existe), se abre un agente nuevo en la misma carpeta con el aviso «sesión anterior no disponible». Probado: OpenCode crea y retoma la sesión con ese id (`opencode run --session`, en un directorio aislado). No probado en vivo en la TUI ni PI con credenciales.
 - Las tareas abiertas al reiniciar quedan canceladas con el motivo «reinicio de galgo».
+
+## Riel y panorama
+
+- La barra lateral es un **riel** de 56 px por defecto: una inicial por proyecto con su punto de estado (trabajando, te necesita, terminado) y un «+» para uno nuevo. Abajo, la cuota más alta (el detalle de 5 h y 7 d aparece al pasar el puntero).
+- Al pasar el puntero sobre una tecla, aparece su **nombre** (tooltip) y una **×** pequeña para cerrar ese proyecto.
+- Para cerrar un proyecto: la × de la tecla, **clic derecho > Cerrar proyecto**, **⌘⇧W** (cierra el proyecto del panel enfocado) o **⌫** en el panorama. Todas piden la confirmación de siempre si hay paneles vivos.
+- **⌘B** alterna el riel y oculto. La forma de la barra (riel o completa) se elige en Ajustes.
+- **⌘\\** abre el **panorama**: una tarjeta por proyecto con las últimas líneas de su panel, su línea de vistazo y su ×. Flechas eligen, Enter abre, ⌫ cierra el proyecto (con confirmación) y Esc vuelve. Mientras está abierto se piden las pantallas de los demás proyectos cada segundo; cerrado, no pide nada.
+- En **Ajustes > Interfaz > Barra lateral** eliges **Riel**, **Completa** (la barra de antes) u **Oculta**.
 
 ## Vistazo de proyectos
 
