@@ -71,9 +71,20 @@ independientes.
 ## Estabilidad
 
 - **Resistencia** (`scripts/resistencia.sh`): 8 agentes falsos orquestados imprimiendo ~20 líneas/s cada uno y
-  encargándose tareas en corro (delegar y cerrar), con la GUI abierta. 5 min: daemon 12,3 → 12,3 MB, GUI 104,7 →
-  102,1 MB (primer y último tercio), CPU media daemon 0,8 % y GUI 3,3 %, respuesta del daemon máx. 55 ms, nada se
-  cae. Resultado de la de 1 h: ver «Resistencia 1 h» abajo.
+  encargándose tareas en corro (delegar y cerrar, repartido para no chocar con el tope de 20 delegaciones por hora),
+  con la GUI abierta. Falla si algo se cae, el daemon tarda > 3 s, las tareas dejan de circular o la memoria crece.
+
+  | | 5 min (CI) | 1 h |
+  |---|---:|---:|
+  | RSS daemon, primer → último tercio | 9,9 → 13,3 MB | 11,8 → 20,6 MB (oscila 9–27 MB; termina en 9,3) |
+  | RSS GUI, primer → último tercio | 105,3 → 106,8 MB | 105,4 → 91,5 MB |
+  | CPU media daemon / GUI | 0,8 % / 2,9 % | 0,6 % / 2,3 % |
+  | Respuesta del daemon, máx. | 54 ms | 346 ms |
+  | Tareas creadas y cerradas | 149 | 132 |
+  | Caídas / cuelgues | 0 | 0 |
+
+  La memoria del daemon en la de 1 h sube y vuelve a bajar (no crece de forma sostenida); el pico de 346 ms es un
+  caso aislado (el resto, < 80 ms).
 - **Pánicos**: hook común (`galgo-proto/src/panico.rs`) en daemon y GUI: motivo, hilo y hora en `galgod.log` y en
   `galgo-gui.log` junto al socket. Probado con la orden de pruebas `panico`: la GUI cae, deja su línea, el daemon y
   los paneles siguen, y al reabrirla está todo.
