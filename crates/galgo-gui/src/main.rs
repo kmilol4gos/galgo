@@ -643,14 +643,19 @@ enum Message {
     /// Latido del banco (GUI de pruebas): un tic emitido en ese instante; su retraso mide si el hilo de la UI se bloquea.
     Latido(std::time::Instant),
     /// GUI de pruebas: órdenes nuevas del archivo `GALGO_GUI_ORDENES` (las lee otro hilo; solo llega si hay alguna).
+    #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     Ordenes(Vec<String>),
     /// GUI de pruebas: activa o apaga el latido.
+    #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirLatido(bool),
     /// GUI de pruebas: desplaza el historial del panel enfocado sin parar durante estos segundos (una muesca por latido).
+    #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirDesplazar(f32),
     /// GUI de pruebas: enfoca el panel N (en orden de id, desde 0).
+    #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirPanel(usize),
     /// GUI de pruebas: enfoca el panel con ese nombre; si aún no está en la lista, lo reintenta (hasta N veces más).
+    #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirEnfocar(String, u8),
     /// Paleta: «Equipo: jefe + worker». Abre una pestaña nueva con jefe y worker en modo orquestador.
     LaunchDuo,
