@@ -95,7 +95,9 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "elegir" => Task::done(Message::MenuElegir(resto.trim().parse().unwrap_or(0))),
         "paleta" => Task::done(Message::PaletteRun(resto.trim().parse().unwrap_or(0))),
         "buscar" => Task::done(Message::PaletteQuery(resto.to_string())),
-        "agregar" => Task::done(Message::NuevaTerminalActiva),
+        "agregar" | "terminal-nueva" => Task::done(Message::NuevaTerminalActiva),
+        "menu-proyecto" => Task::done(Message::AbrirMenu(Menu::Proyecto(resto.trim().parse().unwrap_or(0)))),
+        "menu-panel" => Task::done(Message::AbrirMenu(Menu::Contexto(resto.trim().parse().unwrap_or(0)))),
         // Capturas de F6: abrir Ajustes en una sección, elegir tema por id y abrir el mapa del equipo.
         "ajustes" => {
             let seccion = match resto.trim() {
