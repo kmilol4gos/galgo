@@ -18,8 +18,8 @@ use iced::{Alignment, Length};
 /// Tope de columnas de la terminal de un proyecto: alto a propósito, la terminal ocupa todo el ancho como en otras terminales.
 pub const COLUMNAS_MAX: f32 = 400.0;
 /// Margen mínimo a cada lado de la columna.
-/// Calma: 32 px a los lados de la terminal y 24 arriba y abajo (la maqueta).
-pub const MARGEN_COLUMNA: f32 = 32.0;
+/// La terminal ocupa todo el hueco, como en Rex u otras terminales: 8 px a los lados.
+pub const MARGEN_COLUMNA: f32 = 8.0;
 /// Entradas de la antigua fila de equipo antes de «+N» (ya sin uso en la vista).
 
 /// Estado de un panel como lo ve la persona. Cada uno tiene forma y palabra; la forma no depende del color.
@@ -228,8 +228,14 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
 /// Hueco fijo bajo la terminal para el pie del encargo (vacío si no hay encargo). Así el tamaño de la terminal no depende
 /// de encargos ni de avisos: solo de la ventana.
 pub const PIE_H: f32 = 26.0;
+
+/// Alto que se reserva bajo la terminal: el del pie solo si hay un encargo o una pregunta que mostrar. Sin nada, la
+/// terminal llega hasta abajo (antes quedaba un hueco vacío fijo).
+pub fn alto_pie(app: &App, key: &str) -> f32 {
+    if encargo_pie(app, key).is_some() { PIE_H } else { 0.0 }
+}
 /// Aire encima y debajo de la terminal del proyecto: poco, como en otras terminales.
-const PAD_TERMINAL: f32 = 24.0;
+const PAD_TERMINAL: f32 = 6.0;
 
 /// Alto de la fila de la pista de «cd» (terminal recién creada), que va encima de la terminal.
 pub const PISTA_H: f32 = 30.0;
@@ -315,7 +321,7 @@ pub fn ancho_columna() -> f32 {
 
 /// Cuadrícula (filas, columnas) de la terminal de un proyecto: el PTY se dimensiona a la columna, no a la pestaña.
 pub fn grid(app: &App, key: &str) -> (u16, u16) {
-    let rect = terminal_area(app.window, alto_cabecera(app, key), PIE_H);
+    let rect = terminal_area(app.window, alto_cabecera(app, key), alto_pie(app, key));
     let ancho = (rect.w - 2.0 * MARGEN_COLUMNA).min(ancho_columna()).max(0.0);
     let filas = ((rect.h - 2.0 * PAD_TERMINAL) / line_h()).floor().max(5.0) as u16;
     let cols = (ancho / cell_w()).floor().max(20.0) as u16;
@@ -325,7 +331,7 @@ pub fn grid(app: &App, key: &str) -> (u16, u16) {
 /// Origen (x, y) del primer carácter de la terminal del proyecto: el mismo rectángulo que `grid`, así el clic cae en la
 /// celda que se ve.
 pub fn origen(app: &App, key: &str) -> (f32, f32) {
-    let rect = terminal_area(app.window, alto_cabecera(app, key), PIE_H);
+    let rect = terminal_area(app.window, alto_cabecera(app, key), alto_pie(app, key));
     (rect.x + MARGEN_COLUMNA, rect.y + PAD_TERMINAL)
 }
 
@@ -354,10 +360,10 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     }
     // Sin margen horizontal: el texto de la terminal empieza en el mismo borde que la fila y el aviso.
     pila = pila.push(container(terminal(app)).padding(iced::Padding { top: PAD_TERMINAL, bottom: PAD_TERMINAL, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));
-    // Pie del encargo en un hueco fijo de PIE_H (vacío si no hay encargo abierto): nunca mueve la terminal.
+    // Pie del encargo en un hueco de PIE_H solo cuando hay encargo o pregunta; sin ellos la terminal llega hasta abajo.
     let pie: Element<'a, Message> = match encargo_pie(app, key) {
         Some(p) => container(p).width(Length::Fill).height(Length::Fixed(PIE_H)).into(),
-        None => Space::with_height(PIE_H).into(),
+        None => Space::with_height(0.0).into(),
     };
     pila = pila.push(pie);
     let columna: Element<'a, Message> = container(pila).max_width(ancho_columna()).height(Length::Fill).into();
