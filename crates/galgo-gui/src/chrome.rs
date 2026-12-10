@@ -557,7 +557,7 @@ pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> El
     const ANCHO: f32 = 240.0;
     let caja = container(lista).padding(4).width(Length::Fixed(ANCHO)).style(theme::overlay);
     let alto = items.len() as f32 * 28.0 + items.iter().filter(|e| e.separador).count() as f32 * 9.0 + 8.0;
-    let (px, py) = app.pointer.map_or((0.0, 0.0), |p| (p.x, p.y));
+    let (px, py) = app.menu_en.or(app.pointer.map(|p| (p.x, p.y))).unwrap_or((0.0, 0.0));
     let (ventana_w, ventana_h) = app.window;
     let x = px.min(ventana_w - ANCHO - 8.0).max(8.0);
     let y = py.min(ventana_h - alto - 8.0).max(8.0);

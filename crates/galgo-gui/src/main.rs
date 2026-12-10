@@ -504,6 +504,8 @@ struct App {
     preguntas: Vec<serde_json::Value>,
     /// Menú abierto (y su elección con el teclado).
     menu: Option<(Menu, usize)>,
+    /// Dónde se abrió el menú (el puntero en ese momento): el menú se queda ahí aunque el ratón se mueva.
+    menu_en: Option<(f32, f32)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
     papel_en_edicion: Option<(u32, String)>,
     /// Redimensionados vistos pero aún no enviados: panel → (tamaño, desde cuándo se pidió). Solo se envían estables.
@@ -4542,6 +4544,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 return Task::none();
             }
             app.menu = Some((m, 0));
+            app.menu_en = app.pointer.map(|p| (p.x, p.y));
             if app.programas.is_empty() {
                 return send_request(Request::Programas, Message::ProgramasLeidos);
             }
@@ -4947,6 +4950,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::AbrirMenuTerminal(id) => {
             let t = select(app, id);
             app.menu = Some((Menu::Terminal(id), 0));
+            app.menu_en = app.pointer.map(|p| (p.x, p.y));
             t
         }
         Message::CopiarTexto(texto) => {
@@ -9603,6 +9607,16 @@ mod menu_escape_tests {
         app.menu = Some((Menu::Contexto(1), 0));
         let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
         assert!(app.menu.is_none(), "Esc debe cerrar el menú de agentes");
+    }
+
+    /// El menú se queda donde se abrió: mover el ratón después no lo arrastra.
+    #[test]
+    fn el_menu_no_sigue_al_raton() {
+        let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
+        app.pointer = Some(Point::new(100.0, 200.0));
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Contexto(1)));
+        app.pointer = Some(Point::new(500.0, 400.0));
+        assert_eq!(app.menu_en, Some((100.0, 200.0)), "la posición del menú es la del clic, no la del puntero actual");
     }
 
     /// Abierto como lo abre el usuario, Esc lo cierra y las teclas siguientes llegan al panel.
