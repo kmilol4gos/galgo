@@ -8,6 +8,7 @@ mod persist;
 mod plazos;
 mod terminales;
 mod propuestas;
+mod reanudar;
 mod retomar;
 mod usage;
 
@@ -2975,7 +2976,11 @@ impl Daemon {
                     p.orquestador = orquestador;
                     // Un panel lanzado por un agente creado por otro hereda su marca: no escala lanzando otro panel.
                     p.creado_por_propuesta = propuesta.is_some() || lanzador_creado;
-                    p.claude_argv = claude_argv;
+                    // Lo que trae el panel absorbido (un fantasma con sesión) se conserva si la petición no trae nada: sin esto,
+                    // revivir el fantasma perdía la sesión para el siguiente reinicio.
+                    if claude_argv.is_some() {
+                        p.claude_argv = claude_argv;
+                    }
                     if let Some((sid, agente)) = sesion_fijada {
                         p.session_id = Some(sid);
                         p.session_agente = Some(agente.into());
@@ -4673,6 +4678,10 @@ static SENAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 
 extern "C" fn manejar_senal(sig: libc::c_int, info: *mut libc::siginfo_t, _ctx: *mut libc::c_void) {
     use std::sync::atomic::Ordering::SeqCst;
+    // En Linux, `si_pid` es un método de libc; en macOS, un campo.
+    #[cfg(target_os = "linux")]
+    let pid = if info.is_null() { 0 } else { unsafe { (*info).si_pid() } };
+    #[cfg(not(target_os = "linux"))]
     let pid = if info.is_null() { 0 } else { unsafe { (*info).si_pid } };
     SENAL_PID.store(pid, SeqCst);
     SENAL_NUM.store(sig, SeqCst);
@@ -4803,6 +4812,17 @@ async fn main() -> Result<()> {
             d.tick();
         }
     });
+
+    // Tras un reinicio, los agentes con sesión vuelven solos (ver reanudar.rs). Lo que no tiene id se avisa.
+    {
+        let (listos, sin_id) = reanudar::pendientes(&daemon.state.lock().unwrap());
+        for nombre in sin_id {
+            eprintln!("galgod: {nombre} tenía un agente sin id de sesión: no se reanuda solo; retómalo a mano");
+        }
+        if !listos.is_empty() {
+            tokio::spawn(reanudar::reanudar_tras_reinicio(Arc::clone(&daemon), listos));
+        }
+    }
 
     loop {
         let (stream, _) = listener.accept().await?;
