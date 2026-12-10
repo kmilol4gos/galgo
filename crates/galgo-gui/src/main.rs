@@ -104,6 +104,19 @@ fn metrics_for(zoom: i32) -> (f32, f32, f32) {
     (size, (size * line_em * altura / 1.3).round(), size * cell_em)
 }
 
+/// Tamaño de la ventana al abrir: 1100×700. En la build de pruebas, `GALGO_GUI_TAMANO=1200x720` lo fija desde el arranque
+/// (una `ventana` del guion llega tarde: el lienzo se queda en el tamaño inicial y la captura sale estirada).
+fn tamano_inicial() -> iced::Size {
+    #[cfg(feature = "pruebas")]
+    if let Some((w, h)) = std::env::var("GALGO_GUI_TAMANO").ok().and_then(|v| {
+        let (w, h) = v.split_once('x')?;
+        Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+    }) {
+        return iced::Size::new(w, h);
+    }
+    iced::Size::new(1100.0, 700.0)
+}
+
 fn zoom() -> i32 {
     ZOOM.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -120,20 +133,20 @@ fn cell_w() -> f32 {
 const WHEEL_LINES: i32 = 3;
 /// Altura de la barra de pestañas (arriba del área de terminales, con su divisor de 1 px).
 const TABS_H: f32 = 44.0;
-/// Altura de la barra de estado (abajo, con su divisor de 1 px).
-const STATUS_H: f32 = 26.0;
+/// Altura del pie (abajo, 28 px, con su divisor de 1 px arriba).
+const STATUS_H: f32 = 28.0;
 /// Margen interior de cada panel de terminal.
 /// Aire entre el panel y el borde de su hueco: margen exterior (`PANEL_GUTTER`) más el padding interior del texto.
 /// Todo lo que mide la posición del texto (rejilla, clics, origen) usa este total.
-const PANEL_GUTTER: f32 = 6.0;
-const PANEL_PAD: f32 = 16.0;
-const LEAF_PAD: f32 = PANEL_GUTTER + PANEL_PAD;
+/// Calma: la terminal llega al borde de su columna, con 32 px a los lados y 24 arriba y abajo (la maqueta).
+const LEAF_PAD_X: f32 = 32.0;
+const LEAF_PAD_Y: f32 = 24.0;
 /// Cabecera de cada panel (icono, proceso, cwd y acciones). Va dentro del padding superior: el texto empieza debajo.
 const HEADER_H: f32 = 26.0;
 /// Desde el borde del hueco hasta el primer renglón del terminal.
 /// Margen superior de un panel: la cabecera solo ocupa su fila cuando hay splits o el panel está maximizado.
 fn leaf_top() -> f32 {
-    LEAF_PAD + if marco().cabecera { HEADER_H } else { 0.0 }
+    LEAF_PAD_Y + if marco().cabecera { HEADER_H } else { 0.0 }
 }
 /// Origen de la cuadrícula de un panel único (referencia de las pruebas); un split usa el de su rectángulo.
 /// Geometría del marco según lo visible. La fija `sync_chrome` tras cada actualización; el resto la lee con estas
@@ -166,10 +179,10 @@ fn sidebar_w() -> f32 {
     }
 }
 
-/// Margen exterior del marco: las tarjetas (barra y terminal) no tocan el borde de la ventana.
-const OUTER_PAD: f32 = 10.0;
-/// Hueco entre las dos tarjetas.
-const CARD_GAP: f32 = 10.0;
+/// Calma no tiene tarjetas ni margen exterior: la barra, la columna y el pie llegan a los bordes de la ventana.
+const OUTER_PAD: f32 = 0.0;
+/// Hueco entre la barra lateral y la columna: ninguno (el borde de la barra es la separación).
+const CARD_GAP: f32 = 0.0;
 
 /// Origen horizontal del área de paneles (dentro de la tarjeta del terminal).
 fn area_x() -> f32 {
@@ -178,7 +191,7 @@ fn area_x() -> f32 {
 
 /// Origen vertical del área de paneles: bajo la fila de pestañas y el margen del marco.
 fn area_y() -> f32 {
-    top_h() + OUTER_PAD + chrome::PILL_ROW_H
+    top_h()
 }
 fn status_h() -> f32 {
     if marco().status { STATUS_H } else { 0.0 }
@@ -193,7 +206,7 @@ const LINE_H: f32 = 18.0;
 const CELL_W: f32 = 8.43; // Menlo: 0,602 em
 
 fn term_origin() -> (f32, f32) {
-    (area_x() + LEAF_PAD, area_y() + leaf_top())
+    (area_x() + LEAF_PAD_X, area_y() + leaf_top())
 }
 
 /// Geometría del marco que corresponde al estado de la app (función pura, para probarla).
@@ -2182,8 +2195,8 @@ fn terminal_area(window: (f32, f32), extra_top: f32, extra_bottom: f32) -> layou
 const COLS_MARGIN: u16 = 2;
 
 fn grid_in(rect: layout::Rect) -> (u16, u16) {
-    let cols = ((rect.w - 2.0 * LEAF_PAD) / cell_w()).floor().max(20.0) as u16;
-    (((rect.h - leaf_top() - LEAF_PAD) / line_h()).floor().max(5.0) as u16, cols.saturating_sub(COLS_MARGIN).max(20))
+    let cols = ((rect.w - 2.0 * LEAF_PAD_X) / cell_w()).floor().max(20.0) as u16;
+    (((rect.h - leaf_top() - LEAF_PAD_Y) / line_h()).floor().max(5.0) as u16, cols.saturating_sub(COLS_MARGIN).max(20))
 }
 
 /// Cuadrícula de la ventana entera (un panel nuevo sin split).
@@ -2222,7 +2235,7 @@ fn pane_rect(app: &App, id: u32) -> Option<layout::Rect> {
 
 /// Origen de la cuadrícula de un rectángulo de panel (su margen de 10 px).
 fn origin_in(rect: layout::Rect) -> (f32, f32) {
-    (rect.x + LEAF_PAD, rect.y + leaf_top())
+    (rect.x + LEAF_PAD_X, rect.y + leaf_top())
 }
 
 /// Origen de la cuadrícula del panel enfocado; sin rectángulo conocido, el de referencia.
@@ -5871,40 +5884,24 @@ fn view_medida(app: &App) -> Element<'_, Message> {
             Some(key) => proyecto::vista(app, &key),
             None => chrome::layout_view(app),
         };
-        let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::superficie()))];
+        let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::fondo()))];
         if marco().status {
             col = col.push(chrome::status_bar(app));
         }
-        col.into()
+        col.width(Length::Fill).height(Length::Fill).into()
     };
-    // Una sola fila arriba (pestañas), sobre la barra lateral y el cuerpo.
-    // Los avisos van SUPERPUESTOS bajo las pestañas, no apilados: así el cuerpo (y el terminal, cuyo tamaño de PTY sale de
-    // `terminal_area`) no cambia de alto cuando aparece o desaparece un aviso. Antes, cada aviso encogía el terminal sin que
-    // el PTY lo supiera: el corte de filas y los SIGWINCH espurios (informe del revisor, causas 1, 3 y 4).
-    // Dos tarjetas flotantes sobre el marco: barra lateral y terminal (con sus chips al pie). Las pestañas van arriba.
-    let tarjeta_principal: Element<'_, Message> = container(column![chrome::pestanas_fila(app), main])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .clip(true)
-        .style(theme::card(theme::superficie()))
-        .into();
-    let cuerpo_tarjetas: Element<'_, Message> = if marco().sidebar {
-        let barra = container(chrome::sidebar_view(app))
-            .width(Length::Fixed(if marco().rail { RAIL_W } else { barra_ancho() }))
-            .height(Length::Fill)
-            .clip(true)
-            .style(theme::card(theme::lateral()));
-        row![barra, tarjeta_principal].spacing(CARD_GAP).into()
+    // Calma (maqueta): una barra superior de 44 px; debajo, la barra lateral (232 px, con su borde derecho) y la columna
+    // con la terminal al borde y el pie de 28 px. Sin tarjetas ni márgenes: todo llega a los bordes de la ventana.
+    let lateral: Element<'_, Message> = if marco().sidebar {
+        let ancho = if marco().rail { RAIL_W } else { barra_ancho() };
+        let barra = container(chrome::sidebar_view(app)).width(Length::Fixed(ancho - 1.0)).max_width(ancho - 1.0).height(Length::Fill).clip(true);
+        let linea = container(iced::widget::Space::with_width(1.0)).width(Length::Fixed(1.0)).height(Length::Fill).style(theme::surface(theme::borde()));
+        row![barra, linea].into()
     } else {
-        tarjeta_principal
+        iced::widget::Space::with_width(0.0).into()
     };
-    let cuerpo = column![
-        chrome::tabs_bar(app),
-        container(cuerpo_tarjetas)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(OUTER_PAD),
-    ];
+    let cuerpo_tarjetas: Element<'_, Message> = row![lateral, main].height(Length::Fill).into();
+    let cuerpo = column![chrome::top_bar(app), cuerpo_tarjetas];
     let mut avisos_col = column![aviso_version(app), aviso_equipo(app)];
     if let Some(ciclo) = aviso_ciclo(app) {
         avisos_col = avisos_col.push(ciclo);
@@ -5912,7 +5909,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     // Los avisos viven dentro del área de la terminal: ni bajo el riel ni en el margen de la ventana.
     let avisos = container(avisos_col)
         .width(Length::Fill)
-        .padding(iced::Padding { top: area_y(), right: OUTER_PAD, bottom: 0.0, left: area_x() })
+        .padding(iced::Padding { top: area_y(), right: 16.0, bottom: 0.0, left: area_x() })
         .align_y(iced::alignment::Vertical::Top);
     let base: Element<'_, Message> = stack(vec![
         container(cuerpo).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::marco())).into(),
@@ -6117,7 +6114,7 @@ fn main() -> iced::Result {
         ]))
         // Barra de título integrada: transparente y sin título, con el contenido bajo ella (Rex).
         .window(iced::window::Settings {
-            size: iced::Size::new(1100.0, 700.0),
+            size: tamano_inicial(),
             platform_specific: iced::window::settings::PlatformSpecific {
                 title_hidden: true,
                 titlebar_transparent: true,
@@ -6712,8 +6709,8 @@ mod tests {
                 let rect = terminal_area(window, 0.0, 0.0);
                 let filas = grid_in(rect).0 as f32;
                 let primera = leaf_top();
-                assert!(primera + filas * line_h() + LEAF_PAD <= rect.h + 0.5, "{window:?} status={status}: sobran filas en el PTY");
-                assert!(primera + (filas + 1.0) * line_h() + LEAF_PAD > rect.h, "{window:?} status={status}: faltan filas en el PTY");
+                assert!(primera + filas * line_h() + LEAF_PAD_Y <= rect.h + 0.5, "{window:?} status={status}: sobran filas en el PTY");
+                assert!(primera + (filas + 1.0) * line_h() + LEAF_PAD_Y > rect.h, "{window:?} status={status}: faltan filas en el PTY");
             }
         }
     }
@@ -8807,7 +8804,7 @@ mod render {
         for familia in ["Menlo", "MesloLGLDZ Nerd Font Mono"] {
             let nombre: &'static str = fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == familia).unwrap_or("Menlo");
             fonts::set_current(nombre);
-            let mut app = App { window: ((cols + COLS_MARGIN as f32) * cell_w() + 2.0 * LEAF_PAD + barra_ancho(), 240.0), panes: vec![pane_info(1, "shell", Status::Idle)], selected: Some(1), snap: Some(snap.clone()), ..Default::default() };
+            let mut app = App { window: ((cols + COLS_MARGIN as f32) * cell_w() + 2.0 * LEAF_PAD_X + barra_ancho(), 240.0), panes: vec![pane_info(1, "shell", Status::Idle)], selected: Some(1), snap: Some(snap.clone()), ..Default::default() };
             app.layouts.sync_nombrado(&pane_nombres(&app));
             let archivo = format!("snap-{}.png", familia.replace(' ', "_"));
             render(&app, (app.window.0 as u32, 240), &dir.join(archivo));
@@ -9156,7 +9153,7 @@ mod margen_tests {
     /// El terminal deja `COLS_MARGIN` columnas libres a la derecha: el shell no dibuja su prompt hasta el borde.
     #[test]
     fn el_terminal_deja_margen_a_la_derecha() {
-        let rect = layout::Rect { x: 0.0, y: 0.0, w: 2.0 * LEAF_PAD + 100.0 * cell_w(), h: 200.0 };
+        let rect = layout::Rect { x: 0.0, y: 0.0, w: 2.0 * LEAF_PAD_X + 100.0 * cell_w(), h: 200.0 };
         let (_, cols) = grid_in(rect);
         assert_eq!(cols, 100 - COLS_MARGIN);
     }

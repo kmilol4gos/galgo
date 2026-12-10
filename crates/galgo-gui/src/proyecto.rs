@@ -17,7 +17,8 @@ use iced::{Alignment, Length};
 /// Tope de columnas de la terminal de un proyecto: alto a propósito, la terminal ocupa todo el ancho como en otras terminales.
 pub const COLUMNAS_MAX: f32 = 400.0;
 /// Margen mínimo a cada lado de la columna.
-pub const MARGEN_COLUMNA: f32 = 10.0;
+/// Calma: 32 px a los lados de la terminal y 24 arriba y abajo (la maqueta).
+pub const MARGEN_COLUMNA: f32 = 32.0;
 /// Entradas de la fila del equipo antes de «+N».
 
 /// Estado de un panel como lo ve la persona. Cada uno tiene forma y palabra; la forma no depende del color.
@@ -227,7 +228,7 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
 /// de encargos ni de avisos: solo de la ventana y de la fila del equipo.
 pub const PIE_H: f32 = 26.0;
 /// Aire encima y debajo de la terminal del proyecto: poco, como en otras terminales.
-const PAD_TERMINAL: f32 = 6.0;
+const PAD_TERMINAL: f32 = 24.0;
 
 /// Alto de la fila de la pista de «cd» (terminal recién creada), que va encima de la terminal.
 pub const PISTA_H: f32 = 30.0;

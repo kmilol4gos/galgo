@@ -277,7 +277,9 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     let foco = app.selected;
     let proyecto_foco = foco.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
     let peso = |w: iced::font::Weight| iced::Font { weight: w, ..theme::UI_FONT };
-    let mut lista = column![text("PROYECTOS").size(11.0).font(peso(iced::font::Weight::Semibold)).color(theme::apagado())].spacing(1);
+    // El título va con su sangría de la maqueta (4 px arriba, 12 a los lados, 8 abajo).
+    let titulo = container(text("PROYECTOS").size(11.0).font(peso(iced::font::Weight::Semibold)).color(theme::apagado())).padding(iced::Padding { top: 4.0, right: 12.0, bottom: 8.0, left: 12.0 });
+    let mut lista = column![titulo].spacing(1);
     lista = lista.push(Space::with_height(4.0));
     for project in sidebar::tree(&app.panes) {
         let agentes: Vec<&PaneInfo> = project.workspaces.iter().flat_map(|w| w.panes.iter().copied()).collect();
@@ -287,7 +289,8 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
         let activo = proyecto_foco.as_deref() == Some(project.name.as_str());
         let primero = agentes.first().map(|p| p.id);
         let punto = if necesitan > 0 { theme::bloqueado() } else if trabajando { theme::trabajando() } else { theme::apagado() };
-        let flecha = mouse_area(text(if plegado { "▸" } else { "▾" }).size(12.0).color(theme::apagado()))
+        // La flecha ocupa 12 px fijos (como la maqueta): el punto y el nombre quedan en su sitio aunque cambie el glifo.
+        let flecha = mouse_area(container(text(if plegado { "▸" } else { "▾" }).size(12.0).color(theme::apagado())).width(Length::Fixed(12.0)))
             .on_press(Message::BarraPlegar(project.name.clone()));
         let mut fila = row![
             flecha,
@@ -363,9 +366,9 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     let pie = row![text("Cuota").size(12.0).color(theme::apagado()), Space::with_width(Length::Fill), text(valor).size(12.0).color(theme::apagado())].padding([8, 12]);
     let cuerpo = column![scrollable(lista).height(Length::Fill), pie].padding([12, 8]).spacing(2).height(Length::Fill);
     let panel = container(cuerpo)
-        .width(Length::Fixed(barra_ancho()))
+        .width(Length::Fixed(barra_ancho() - 1.0))
         .height(Length::Fill)
-        .style(|_| container::Style { background: Some(Background::Color(theme::lateral())), border: Border { color: theme::borde(), width: 1.0, radius: 0.0.into() }, ..Default::default() });
+        .style(|_| container::Style { background: Some(Background::Color(theme::lateral())), ..Default::default() });
     // El borde derecho: una franja de 6 px que arrastra el ancho (con su marca de 36 px, como la maqueta).
     let asa = container(
         mouse_area(Space::new(Length::Fixed(6.0), Length::Fill)).on_press(Message::BarraArrastre(true)),
@@ -373,7 +376,7 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     .width(Length::Fixed(6.0))
     .height(Length::Fill)
     .align_x(iced::alignment::Horizontal::Right);
-    stack(vec![panel.into(), asa.into()]).width(Length::Fixed(barra_ancho())).height(Length::Fill).into()
+    stack(vec![panel.into(), asa.into()]).width(Length::Fixed(barra_ancho() - 1.0)).height(Length::Fill).into()
 }
 
 pub fn sidebar_view(app: &App) -> Element<'_, Message> {
@@ -712,6 +715,11 @@ pub fn layout_view(app: &App) -> Element<'_, Message> {
     }
 }
 
+/// Padding de un panel: el mismo que la geometría de la terminal (32 a los lados, 24 arriba y abajo).
+fn leaf_padding() -> iced::Padding {
+    iced::Padding { top: LEAF_PAD_Y, right: LEAF_PAD_X, bottom: LEAF_PAD_Y, left: LEAF_PAD_X }
+}
+
 /// Un panel sin pantalla todavía: fondo del terminal, sin texto de espera. Pasa en una vuelta de milisegundos
 /// (la del primer snapshot), y un texto ahí solo parpadea.
 pub fn vacio_terminal<'a>() -> Element<'a, Message> {
@@ -866,20 +874,21 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
         let header = container(row![container(titulo).width(Length::Fill).clip(true), acciones].align_y(Alignment::Center))
             .width(Length::Fill)
             .height(Length::Fixed(HEADER_H));
-        container(column![header, contenido]).width(Length::Fill).height(Length::Fill).padding(PANEL_PAD).clip(true)
+        container(column![header, contenido]).width(Length::Fill).height(Length::Fill).padding(leaf_padding()).clip(true)
     } else {
-        container(contenido).width(Length::Fill).height(Length::Fill).padding(PANEL_PAD).clip(true)
+        container(contenido).width(Length::Fill).height(Length::Fill).padding(leaf_padding()).clip(true)
     };
+    // Calma: un panel solo es la terminal al borde (sin tarjeta); con splits, cada uno lleva su borde.
     let panel = container(body).width(Length::Fill).height(Length::Fill).clip(true).style(move |_| container::Style {
-        background: Some(theme::superficie().into()),
+        background: Some(if split { theme::superficie() } else { theme::fondo() }.into()),
         border: Border {
             color: if split && focused { Color { a: 0.55, ..theme::acento() } } else { theme::borde() },
-            width: 1.0,
-            radius: theme::RADIUS_PANEL.into(),
+            width: if split { 1.0 } else { 0.0 },
+            radius: if split { theme::RADIUS_PANEL } else { 0.0 }.into(),
         },
         ..Default::default()
     });
-    let framed = container(panel).padding(PANEL_GUTTER).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
+    let framed = container(panel).padding(0.0).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
         background: Some(theme::fondo().into()),
         ..Default::default()
     });
@@ -969,6 +978,8 @@ pub fn cerrar_proyecto_panel<'a>(app: &'a App, key: &str) -> Element<'a, Message
 /// Barra inferior: el panel enfocado (estado, carpeta, tamaño), y a la derecha lo pasajero:
 /// error, historial, vista congelada y uso. Tiene altura fija: nada de esto mueve el terminal.
 pub fn status_bar(app: &App) -> Element<'_, Message> {
+    // Calma (maqueta): 28 px, una línea. Izquierda: punto, agente, estado y ruta corta. Derecha: lo que avisa (error,
+    // scroll, uso). La hora y el tamaño de la terminal no van aquí.
     let pane = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id));
     let mut left = row![].spacing(8).align_y(Alignment::Center);
     if let Some(p) = pane {
@@ -977,35 +988,61 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
             .push(text(&p.name).size(theme::SMALL_SIZE).color(theme::texto_suave()))
             .push(text(p.status.as_str()).size(theme::SMALL_SIZE).color(theme::status_color(p.status)));
         if let Some(cwd) = &p.cwd {
-            left = left.push(sep()).push(text(tilde(cwd)).size(theme::SMALL_SIZE).color(theme::apagado()).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None));
-        }
-        if let Some(s) = shown(app) {
-            left = left.push(sep()).push(text(format!("{}×{}", s.cols, s.rows)).size(theme::SMALL_SIZE).color(theme::apagado()));
+            left = left.push(text(tilde(cwd)).size(11.5).color(theme::apagado()).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None));
         }
     }
-    let mut right = row![].spacing(8).align_y(Alignment::Center);
-    {
-        if let Some(e) = &app.error {
-            right = right.push(text(format!("⚠ {e}")).size(theme::SMALL_SIZE).color(theme::fallido()).wrapping(iced::widget::text::Wrapping::None));
-        }
-        if let Some(n) = shown(app).map(|s| s.scrollback).filter(|&n| n > 0) {
-            right = right.push(text(format!("↑ {n} líneas")).size(theme::SMALL_SIZE).color(theme::bloqueado()));
-        }
-        if app.sel_snap.is_some() {
-            right = right.push(text("vista congelada · esc").size(theme::SMALL_SIZE).color(theme::apagado()));
-        }
-        if let Some(u) = pane.and_then(|p| p.usage.as_ref()) {
-            right = right.push(text(usage::detail_line(u)).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
-        }
+    let mut right = row![].spacing(16).align_y(Alignment::Center);
+    if let Some(e) = &app.error {
+        right = right.push(text(format!("⚠ {e}")).size(theme::SMALL_SIZE).color(theme::fallido()).wrapping(iced::widget::text::Wrapping::None));
     }
-    right = right.push(text(clock_hm()).size(theme::SMALL_SIZE + 1.0).color(theme::apagado()));
-    // Chips: cada grupo es una píldora sobre la tarjeta del terminal.
-    let bar = row![chip(left.into()), Space::with_width(Length::Fill), chip(right.into())]
-        .spacing(12)
+    if let Some(n) = shown(app).map(|s| s.scrollback).filter(|&n| n > 0) {
+        right = right.push(text(format!("↑ {n} líneas")).size(theme::SMALL_SIZE).color(theme::bloqueado()));
+    }
+    if app.sel_snap.is_some() {
+        right = right.push(text("vista congelada · esc").size(theme::SMALL_SIZE).color(theme::apagado()));
+    }
+    if let Some(u) = pane.and_then(|p| p.usage.as_ref()) {
+        right = right.push(text(usage::detail_line(u)).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
+    }
+    let bar = row![left, Space::with_width(Length::Fill), right]
         .align_y(Alignment::Center)
-        .padding([0, 12])
+        .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 0.0, left: 32.0 })
         .height(STATUS_H - 1.0);
-    column![container(bar).width(Length::Fill).style(theme::surface(theme::superficie()))].into()
+    column![theme::rule(false), container(bar).width(Length::Fill).height(Length::Fixed(STATUS_H - 1.0)).style(theme::surface(theme::fondo()))].into()
+}
+
+/// Barra superior de Calma (44 px): los semáforos, el proyecto, el agente enfocado y ⌘K a la derecha. Los chips del
+/// equipo no van aquí: solo el proyecto y el agente enfocado.
+pub fn top_bar(app: &App) -> Element<'_, Message> {
+    let proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
+    let pane = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id));
+    let mut bar = row![
+        mouse_area(Space::with_width(52.0)).on_press(Message::DragWindow),
+        text(proyecto).size(theme::BODY_SIZE).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::UI_FONT }).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
+    ]
+    .spacing(16)
+    .align_y(Alignment::Center);
+    if let Some(p) = pane {
+        bar = bar
+            .push(container(Space::new(Length::Fixed(1.0), Length::Fixed(16.0))).style(theme::surface(theme::borde())))
+            .push(dot(theme::status_color(p.status), 7.0))
+            .push(text(sidebar::recortar(&p.name, 24)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None))
+            .push(text(sidebar::provider(p)).size(theme::SMALL_SIZE).color(theme::apagado()));
+    }
+    bar = bar.push(mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow));
+    let buscar = theme::btn(
+        container(row![text("Buscar o ejecutar").size(theme::SMALL_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘K")].spacing(8).align_y(Alignment::Center))
+            .padding(iced::Padding { top: 0.0, right: 8.0, bottom: 0.0, left: 12.0 })
+            .width(Length::Fixed(220.0))
+            .height(Length::Fixed(28.0))
+            .align_y(Alignment::Center)
+            .style(|_| container::Style { background: Some(Background::Color(theme::superficie())), border: Border { radius: 6.0.into(), ..Default::default() }, ..Default::default() }),
+    )
+    .padding(0)
+    .on_press(Message::OpenPalette);
+    bar = bar.push(buscar);
+    let barra = container(bar).width(Length::Fill).height(Length::Fixed(TABS_H - 1.0)).padding(iced::Padding { top: 0.0, right: 16.0, bottom: 0.0, left: 16.0 }).align_y(Alignment::Center).style(theme::surface(theme::marco()));
+    column![barra, theme::rule(false)].into()
 }
 
 /// Una píldora de chip: el grupo de la barra de estado sobre el fondo de la tarjeta.

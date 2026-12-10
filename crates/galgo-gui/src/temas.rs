@@ -234,8 +234,8 @@ const fn h(v: u32) -> Rgb {
     Rgb::hex(v)
 }
 
-/// Cálido ámbar: el tema actual de galgo. Interfaz de `docs/maquetas/barra-lateral-2026-12-v2.html`; estados,
-/// texto y ANSI del terminal de `theme.rs` y `term.rs`.
+/// Cálido ámbar: el tema por defecto de galgo, con la paleta de la maqueta Calma (`docs/maquetas/calma-2026-12.html`,
+/// `:root`). Estados y ANSI del terminal de `theme.rs` y `term.rs`.
 fn calido_ambar() -> Tema {
     Tema {
         id: "calido-ambar".into(),
@@ -243,15 +243,15 @@ fn calido_ambar() -> Tema {
         claro: false,
         colores: Colores {
             fondo: h(0x191714),
-            marco: h(0x24211d),
-            lateral: h(0x2d2924),
-            superficie: h(0x322e28),
-            elevada: h(0x39332b),
-            seleccion: h(0x453a2b),
-            borde: h(0x575047),
+            marco: h(0x201d19),
+            lateral: h(0x201d19),
+            superficie: h(0x26221d),
+            elevada: h(0x2e2923),
+            seleccion: h(0x2e2923),
+            borde: h(0x3a342c),
             control: h(0x998b79),
             texto: h(0xf4ecdf),
-            apagado: h(0xc9beae),
+            apagado: h(0x9a9080),
             acento: h(0xf0c77e),
             sobre_acento: h(0x2a2116),
             trabajando: h(0xb5d5cf),
@@ -261,8 +261,8 @@ fn calido_ambar() -> Tema {
             libre: h(0xc4c7b5),
         },
         terminal: ColoresTerminal {
-            fondo: h(0x322e28),
-            texto: h(0xece3d2),
+            fondo: h(0x191714),
+            texto: h(0xe6dccb),
             cursor: h(0xf0c77e),
             ansi: [
                 h(0x2b2620), h(0xc4786a), h(0x9aaa6a), h(0xc9a56f), h(0x7f9bb0), h(0xb08aa6), h(0x86aaa0), h(0xd8cfbd),
@@ -614,11 +614,11 @@ mod tests {
     }
 
     #[test]
-    fn por_defecto_es_el_calido_de_la_maqueta() {
+    fn por_defecto_es_la_paleta_calma_de_la_maqueta() {
         let t = por_defecto();
         assert_eq!(t.id, POR_DEFECTO);
-        assert_eq!(t.colores.marco, Rgb::hex(0x24211d));
-        assert_eq!(t.colores.superficie, Rgb::hex(0x322e28));
+        assert_eq!(t.colores.marco, Rgb::hex(0x201d19));
+        assert_eq!(t.colores.superficie, Rgb::hex(0x26221d));
         assert_eq!(t.colores.acento, Rgb::hex(0xf0c77e));
         // El acento miel en un tema oscuro es exactamente el de la maqueta.
         assert_eq!(t.con_acento("miel").unwrap().colores.acento, t.colores.acento);
