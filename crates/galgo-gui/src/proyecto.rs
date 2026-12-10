@@ -1,12 +1,13 @@
 //! Vista de proyecto (docs/diseno-proyectos.md, paso 1). Un proyecto es un workspace con nombre (`App::explicit`). Cuando
 //! el panel enfocado pertenece a uno, el cuerpo muestra:
 //!
-//! 1. la fila del equipo (una entrada por panel, «papel · agente»; «+N» despliega las demás; se oculta con un panel);
-//! 2. una línea de aviso, solo si quien te espera no es el panel que se ve;
-//! 3. la terminal del panel enfocado en una columna centrada de como mucho 96 columnas, sin borde ni cabecera.
+//! 1. una línea de aviso, solo si quien te espera no es el panel que se ve;
+//! 2. la pista de «cd» de una terminal recién creada, si la hay;
+//! 3. la terminal del panel enfocado en una columna centrada, sin borde ni cabecera.
 //!
-//! Decisión de los splits: en esta vista se ve un panel cada vez. Los paneles de un proyecto se eligen en la fila del
-//! equipo; los splits de su pestaña se conservan y vuelven cuando el panel enfocado no pertenece a un proyecto.
+//! Los agentes de un proyecto están en la barra lateral (anidados bajo su proyecto), no encima de la terminal.
+//! Decisión de los splits: en esta vista se ve un panel cada vez; los splits de su pestaña se conservan y vuelven cuando
+//! el panel enfocado no pertenece a un proyecto.
 
 use super::*;
 use iced::keyboard::{key::Named, Key};
@@ -19,7 +20,7 @@ pub const COLUMNAS_MAX: f32 = 400.0;
 /// Margen mínimo a cada lado de la columna.
 /// Calma: 32 px a los lados de la terminal y 24 arriba y abajo (la maqueta).
 pub const MARGEN_COLUMNA: f32 = 32.0;
-/// Entradas de la fila del equipo antes de «+N».
+/// Entradas de la antigua fila de equipo antes de «+N» (ya sin uso en la vista).
 
 /// Estado de un panel como lo ve la persona. Cada uno tiene forma y palabra; la forma no depende del color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -222,10 +223,9 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
     Some(mouse_area(container(linea).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
 }
 
-/// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
-/// Altura fija de la fila del equipo (lo que ocupa la primera línea de la vista de proyecto).
+/// Alto de la cabecera de la vista (aviso y pista), para dimensionar la terminal.
 /// Hueco fijo bajo la terminal para el pie del encargo (vacío si no hay encargo). Así el tamaño de la terminal no depende
-/// de encargos ni de avisos: solo de la ventana y de la fila del equipo.
+/// de encargos ni de avisos: solo de la ventana.
 pub const PIE_H: f32 = 26.0;
 /// Aire encima y debajo de la terminal del proyecto: poco, como en otras terminales.
 const PAD_TERMINAL: f32 = 24.0;
@@ -234,7 +234,7 @@ const PAD_TERMINAL: f32 = 24.0;
 pub const PISTA_H: f32 = 30.0;
 
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
-    // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
+    // Solo la pista de «cd» ocupa una línea; los avisos van superpuestos y no empujan la terminal.
     let pista = if chrome::pista_en_proyecto(app, key) { PISTA_H } else { 0.0 };
     // Solo el «+ Agregar» ocupa filas; el contextual flota sobre la barra y no mueve nada.
     // Los avisos van superpuestos y el pie del encargo en su hueco fijo (PIE_H): ninguno mueve el tamaño de la terminal.
@@ -271,7 +271,7 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
             if letra == "w" && mods.shift() && !mods.alt() {
                 return activa(app).map(Message::CloseWorkspace);
             }
-            // «+ Agregar» (⌘⇧A): abre su menú en el proyecto activo, donde está la fila del equipo.
+            // «+ Agregar» (⌘⇧A): abre su menú en el proyecto activo, bajo su nombre en la barra lateral.
             if letra == "a" && mods.shift() && !mods.alt() && activa(app).is_some() {
                 return Some(Message::AbrirMenu(Menu::Agregar));
             }
@@ -344,7 +344,7 @@ fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
     }
 }
 
-/// Cuerpo de la vista de proyecto: fila del equipo, aviso y terminal en la columna centrada.
+/// Cuerpo de la vista de proyecto: aviso, pista y terminal en la columna centrada.
 pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let mut pila = column![].spacing(0).height(Length::Fill);
     // La pista de «cd» de una terminal recién creada va encima de la terminal, que empieza debajo.
@@ -360,7 +360,7 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     };
     pila = pila.push(pie);
     let columna: Element<'a, Message> = container(pila).max_width(ancho_columna()).height(Length::Fill).into();
-    // Los avisos se superponen bajo la fila del equipo: no empujan nada.
+    // Los avisos se superponen sobre la terminal: no empujan nada.
     let columna: Element<'a, Message> = match aviso(app, key) {
         Some(a) => iced::widget::stack(vec![
             columna,
@@ -434,8 +434,7 @@ mod tests {
         assert_eq!(palabra(Marca::SinDatos), "sin datos");
     }
 
-    /// La fila del equipo no aparece con un solo panel.
-    /// La fila del equipo está siempre dentro de un proyecto, también con un solo panel: ahí vive «+ Agregar».
+    /// Un proyecto con un solo panel no reserva ninguna línea encima de la terminal (los agentes van en la barra lateral).
     #[test]
     fn el_proyecto_no_tiene_fila_de_equipo_encima_de_la_terminal() {
         let mut app = App::default();

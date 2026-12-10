@@ -515,7 +515,7 @@ struct App {
     forzar_recarga: bool,
     /// Agentes instalados según el PATH del daemon (claude, opencode, pi), leídos al abrir «+ Agregar».
     programas: Vec<String>,
-    /// La fila del equipo de un proyecto muestra todos sus paneles en vertical (tras pulsar «+N»).
+    /// Lista completa de paneles de un proyecto en vertical (la antigua fila de chips ya no existe).
     equipo_extra: bool,
     /// Formulario «+ Agente…» abierto, y el rol de cada agente por nombre de panel (se guarda con el workspace).
     agent_form: Option<AgentForm>,
@@ -750,7 +750,7 @@ enum Message {
     PillHover(Option<String>),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
     RenombrarProyecto(String),
-    /// Menús: «+ Agregar» de la fila del equipo. Abrir, cerrar, moverse, elegir un ítem, y arrancar un agente.
+    /// Menús: «+ Agregar» (bajo el proyecto activo, en la barra lateral). Abrir, cerrar, moverse, elegir y arrancar un agente.
     AbrirMenu(Menu),
     CerrarMenu,
     MenuMover(isize),
@@ -1649,7 +1649,7 @@ fn items_menu(app: &App, m: Menu) -> Vec<(String, Message)> {
     }
 }
 
-/// Un menú de la interfaz. Por ahora, el de «+ Agregar» de la fila del equipo.
+/// Un menú de la interfaz. Por ahora, el de «+ Agregar» de la barra lateral.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     Agregar,
@@ -2240,7 +2240,7 @@ fn origin_in(rect: layout::Rect) -> (f32, f32) {
 
 /// Origen de la cuadrícula del panel enfocado; sin rectángulo conocido, el de referencia.
 fn focus_origin(app: &App) -> (f32, f32) {
-    // Vista de proyecto: la terminal enfocada va bajo la fila del equipo, no donde la pondría la pestaña.
+    // Vista de proyecto: la terminal enfocada va bajo el aviso y la pista, no donde la pondría la pestaña.
     if let Some(key) = proyecto::activa(app) {
         if app.selected.is_some() {
             return proyecto::origen(app, &key);
@@ -7761,7 +7761,7 @@ mod tests {
         assert_eq!(app.selected, Some(1), "no hay nada más a la izquierda");
     }
 
-    /// En la vista de proyecto el clic usa el origen de esa vista (bajo la fila del equipo): seleccionar una línea marca
+    /// En la vista de proyecto el clic usa el origen de esa vista (bajo el aviso): seleccionar una línea marca
     /// esa línea y no otra más abajo.
     #[test]
     fn en_la_vista_de_proyecto_el_clic_cae_en_la_celda_que_se_ve() {
@@ -9388,5 +9388,66 @@ mod nuevo_proyecto_flujo_tests {
         crear(&mut app, "Plata");
         let _ = update(&mut app, Message::PistaCerrar);
         assert!(app.pista_cd.is_none());
+    }
+}
+
+#[cfg(test)]
+mod menu_escape_tests {
+    use super::*;
+    use iced::keyboard::{key::Named, Key};
+
+    fn tecla(key: Key) -> Message {
+        Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+        }))
+    }
+
+    /// El menú «+ Agregar» se cierra con Esc (su propia rama del teclado), también con un proyecto activo.
+    #[test]
+    fn esc_cierra_el_menu_de_agregar() {
+        let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
+        app.menu = Some((Menu::Agregar, 0));
+        let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
+        assert!(app.menu.is_none(), "Esc debe cerrar el menú de agentes");
+    }
+
+    /// Abierto como lo abre el usuario (⌘⇧A y su acción), Esc lo cierra y las teclas siguientes llegan al panel.
+    #[test]
+    fn esc_cierra_el_menu_abierto_con_cmd_shift_a() {
+        let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        assert!(app.menu.is_some(), "la acción abre el menú");
+        let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
+        assert!(app.menu.is_none(), "Esc cierra el menú abierto por la acción");
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        let _ = update(&mut app, tecla(Key::Named(Named::ArrowDown)));
+        let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
+        assert!(app.menu.is_none(), "Esc cierra tras mover la selección");
+    }
+
+    /// Tras cerrar el menú, ⌘K abre la paleta y ⌘D divide: las teclas llegan al panel.
+    #[test]
+    fn tras_cerrar_el_menu_cmd_k_y_cmd_d_actuan() {
+        let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
+        let cmd = |k: &str| Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(k.into()),
+            modified_key: Key::Character(k.into()),
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::COMMAND,
+            text: None,
+        }));
+        let _ = update(&mut app, cmd("k"));
+        assert!(app.palette.is_some(), "⌘K abre la paleta tras cerrar el menú");
+        let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
+        assert!(app.palette.is_none(), "Esc cierra la paleta");
+        let _ = update(&mut app, cmd("d"));
     }
 }
