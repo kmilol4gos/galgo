@@ -144,7 +144,8 @@ pub const SCRIM: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 };
 
 /// Fuente de la interfaz: proporcional, como el chrome de Rex. El monoespacio queda para el terminal y los datos
 /// técnicos (ramas, rutas), con `MONO`.
-pub const UI_FONT: iced::Font = iced::Font::DEFAULT;
+/// Fuente de interfaz del sistema (SF Pro en macOS); cae a la genérica si no está instalada.
+pub const UI_FONT: iced::Font = iced::Font::with_name("SF Pro Text");
 pub const MONO: iced::Font = iced::Font::MONOSPACE;
 
 /// Esquina de botones, filas y paneles.

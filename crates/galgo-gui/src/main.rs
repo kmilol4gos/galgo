@@ -22,6 +22,7 @@ mod layout;
 mod palette;
 mod proyecto;
 mod proyecto_nuevo;
+mod medidas;
 mod nuevo_proyecto_ui;
 mod encargo;
 mod retomar_ui;
