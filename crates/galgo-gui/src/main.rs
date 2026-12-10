@@ -913,6 +913,7 @@ enum Message {
     AjustesReducir(bool),
     /// Ajustes > Selección: copiar al seleccionar, sí o no.
     AjustesCopiarSeleccion(bool),
+    AjustesSonidos(bool),
     /// Ajustes > Interfaz: elige el tema (id de temas::incluidos) y lo guarda en ajustes.toml.
     AjustesTema(String),
     /// ⌘⇧M: abre o cierra el mapa del equipo.
@@ -3161,8 +3162,18 @@ fn workspace_focus(app: &App, key: &str) -> Option<u32> {
 
 /// Espera tras una tecla antes de pedir su eco.
 
-/// Avisa de las alertas nuevas con una notificación de macOS, si la ventana no tiene el foco.
-fn notify(alerts: &[Alert], focused: bool) {
+/// Avisa de las alertas nuevas: un sonido (aunque la ventana tenga el foco: el panel no es el que miras) y, si la ventana
+/// no tiene el foco, una notificación de macOS. Nada en los tests ni con el guion de pruebas.
+fn notify(alerts: &[Alert], focused: bool, sonidos: bool) {
+    if cfg!(test) || pruebas_guion_activo() {
+        return;
+    }
+    if let Some(nombre) = attention::sonido(alerts).filter(|_| sonidos) {
+        let ruta = format!("/System/Library/Sounds/{nombre}.aiff");
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("afplay").arg(ruta).status();
+        });
+    }
     if focused {
         return;
     }
@@ -4125,6 +4136,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             guardar_ajustes(app);
             Task::none()
         }
+        Message::AjustesSonidos(b) => {
+            app.ajustes.interfaz.sonidos = b;
+            guardar_ajustes(app);
+            Task::none()
+        }
         Message::AjustesCopiarSeleccion(b) => {
             app.ajustes.interfaz.copiar_al_seleccionar = b;
             guardar_ajustes(app);
@@ -4865,7 +4881,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         }
                     }
                     let alerts = app.attention.observe(&app.panes, app.selected);
-                    notify(&alerts, app.focused);
+                    notify(&alerts, app.focused, app.ajustes.interfaz.sonidos);
                 }
                 Err(e) => {
                     app.error = Some(e);

@@ -154,11 +154,13 @@ pub struct Interfaz {
     pub reducir_movimiento: bool,
     /// Copiar al portapapeles lo que se selecciona con el ratón, al soltar el botón (sin ⌘C).
     pub copiar_al_seleccionar: bool,
+    /// Sonido cuando un agente termina, te necesita o falla (si no es el panel que estás mirando).
+    pub sonidos: bool,
 }
 
 impl Default for Interfaz {
     fn default() -> Self {
-        Interfaz { densidad: Densidad::Comoda, barra_abierta: true, barra_modo: BarraModo::Completa, reducir_movimiento: false, copiar_al_seleccionar: true }
+        Interfaz { densidad: Densidad::Comoda, barra_abierta: true, barra_modo: BarraModo::Completa, reducir_movimiento: false, copiar_al_seleccionar: true, sonidos: true }
     }
 }
 
@@ -307,6 +309,9 @@ pub fn desde_texto(texto: &str, ruta: Option<&Path>) -> (Ajustes, Vec<Aviso>) {
         if let Some(v) = l.booleano(t, "interfaz.copiar_al_seleccionar") {
             a.interfaz.copiar_al_seleccionar = v;
         }
+        if let Some(v) = l.booleano(t, "interfaz.sonidos") {
+            a.interfaz.sonidos = v;
+        }
     }
     (a, l.avisos)
 }
@@ -331,6 +336,7 @@ pub fn a_texto(a: &Ajustes) -> String {
     interfaz.insert("barra_modo".into(), a.interfaz.barra_modo.clave().into());
     interfaz.insert("reducir_movimiento".into(), a.interfaz.reducir_movimiento.into());
     interfaz.insert("copiar_al_seleccionar".into(), a.interfaz.copiar_al_seleccionar.into());
+    interfaz.insert("sonidos".into(), a.interfaz.sonidos.into());
     let mut raiz = toml::Table::new();
     raiz.insert("terminal".into(), terminal.into());
     raiz.insert("tema".into(), tema.into());
@@ -524,7 +530,7 @@ fuente = \"x\"").unwrap();
                 cursor_parpadeo: false,
             },
             tema: TemaElegido { nombre: "grafito".into(), acento: Some("salvia".into()) },
-            interfaz: Interfaz { densidad: Densidad::Compacta, barra_abierta: false, barra_modo: BarraModo::Riel, reducir_movimiento: true, copiar_al_seleccionar: true },
+            interfaz: Interfaz { densidad: Densidad::Compacta, barra_abierta: false, barra_modo: BarraModo::Riel, reducir_movimiento: true, copiar_al_seleccionar: true, sonidos: false },
         };
         guardar(&r, &a).unwrap();
         let (b, avisos) = cargar(&r);

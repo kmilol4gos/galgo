@@ -213,7 +213,13 @@ pub fn interfaz(app: &crate::App) -> El<'_> {
         i.copiar_al_seleccionar,
         Message::AjustesCopiarSeleccion(!i.copiar_al_seleccionar),
     );
+    let sonidos = opcion(
+        if i.sonidos { "Sí".into() } else { "No".into() },
+        i.sonidos,
+        Message::AjustesSonidos(!i.sonidos),
+    );
     column![
+        tarjeta(column![titulo("Sonidos"), fila("Avisar con sonido", sonidos), nota("Un agente que no estás mirando: terminó (cristal), te necesita (funk) o falló (grave).")].spacing(10)),
         tarjeta(column![titulo("Densidad"), fila("Espaciado", densidad.into()), nota("Se guarda; la densidad aún no cambia el espaciado de las filas.")].spacing(10)),
         tarjeta(column![titulo("Selección"), fila("Copiar al seleccionar", copiar), nota("Al soltar el botón tras seleccionar, el texto va al portapapeles (sin ⌘C). Un clic sin arrastre no copia.")].spacing(10)),
         tarjeta(column![titulo("Barra lateral"), fila("Forma", barra.into()), nota("Riel: iniciales con su estado; pasa el puntero para ver el nombre y clic derecho para cerrar el proyecto. Completa: la barra de antes. ⌘B alterna la barra y oculto.")].spacing(10)),

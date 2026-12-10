@@ -51,7 +51,7 @@ impl Attention {
         let mut alerts = Vec::new();
         for p in panes {
             if let Some(&prev) = self.last.get(&p.id) {
-                if prev != p.status && matches!(p.status, Status::Done | Status::Blocked) && Some(p.id) != selected {
+                if prev != p.status && matches!(p.status, Status::Done | Status::Blocked | Status::Failed) && Some(p.id) != selected {
                     self.unread.insert(p.id);
                     alerts.push(Alert { pane: p.id, name: p.name.clone(), status: p.status });
                 }
@@ -90,7 +90,23 @@ pub fn window_title(count: usize) -> String {
 pub fn notification_text(name: &str, status: Status) -> String {
     match status {
         Status::Blocked => format!("{name} necesita una decisión"),
+        Status::Failed => format!("{name} falló"),
         _ => format!("{name} terminó su turno"),
+    }
+}
+
+/// Sonido del sistema para un lote de alertas: uno solo, el de la más urgente (falló > te necesita > terminó), para
+/// que varias a la vez no se pisen. Sonidos de macOS distintos para que se reconozcan sin mirar.
+pub fn sonido(alerts: &[Alert]) -> Option<&'static str> {
+    let tiene = |s: Status| alerts.iter().any(|a| a.status == s);
+    if tiene(Status::Failed) {
+        Some("Basso")
+    } else if tiene(Status::Blocked) {
+        Some("Funk")
+    } else if tiene(Status::Done) {
+        Some("Glass")
+    } else {
+        None
     }
 }
 
@@ -202,6 +218,25 @@ mod tests {
     fn titulo_con_contador() {
         assert_eq!(window_title(0), "galgo");
         assert_eq!(window_title(2), "galgo (2)");
+    }
+
+    #[test]
+    fn un_sonido_por_lote_el_mas_urgente() {
+        let a = |s| Alert { pane: 1, name: "w".into(), status: s };
+        assert_eq!(sonido(&[]), None);
+        assert_eq!(sonido(&[a(Status::Done)]), Some("Glass"));
+        assert_eq!(sonido(&[a(Status::Done), a(Status::Blocked)]), Some("Funk"));
+        assert_eq!(sonido(&[a(Status::Blocked), a(Status::Failed), a(Status::Done)]), Some("Basso"));
+        assert_eq!(notification_text("w", Status::Failed), "w falló");
+    }
+
+    #[test]
+    fn falla_tambien_avisa_si_no_esta_seleccionado() {
+        let mut at = Attention::default();
+        at.observe(&[pane(1, "w", Status::Working), pane(2, "v", Status::Working)], Some(2));
+        let alerts = at.observe(&[pane(1, "w", Status::Failed), pane(2, "v", Status::Failed)], Some(2));
+        assert_eq!(alerts.len(), 1, "solo el que no se está mirando");
+        assert_eq!(alerts[0].status, Status::Failed);
     }
 
     #[test]
