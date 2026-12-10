@@ -150,6 +150,17 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             use iced::mouse;
             Task::done(Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(v[0], v[1]) })))
         }
+        "derecho" => {
+            let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            if v.len() != 2 {
+                eprintln!("guion: derecho X Y");
+                return Task::none();
+            }
+            use iced::mouse;
+            let mover = Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(v[0], v[1]) }));
+            let pulsa = Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)));
+            Task::done(mover).chain(Task::done(pulsa))
+        }
         "rueda" | "rueda-px" => {
             let Ok(n) = resto.trim().parse::<f32>() else {
                 eprintln!("guion: {orden} N (positivo, hacia arriba)");

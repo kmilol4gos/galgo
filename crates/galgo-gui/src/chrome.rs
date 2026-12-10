@@ -282,7 +282,7 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     let mut lista = column![titulo].spacing(1);
     lista = lista.push(Space::with_height(4.0));
     let mut indice = 0usize;
-    for project in sidebar::tree(&app.panes) {
+    for (pos, project) in sidebar::tree(&app.panes).into_iter().enumerate() {
         let agentes: Vec<&PaneInfo> = project.workspaces.iter().flat_map(|w| w.panes.iter().copied()).collect();
         let necesitan = agentes.iter().filter(|p| p.status == Status::Blocked).count();
         let trabajando = agentes.iter().any(|p| p.status == Status::Working);
@@ -300,10 +300,15 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
         // La flecha ocupa 12 px fijos (como la maqueta): el punto y el nombre quedan en su sitio aunque cambie el glifo.
         let flecha = mouse_area(container(text(if plegado { "▸" } else { "▾" }).size(12.0).color(theme::apagado())).width(Length::Fixed(12.0)))
             .on_press(Message::BarraPlegar(project.name.clone()));
+        // Renombrando: el nombre se escribe en su sitio, con el cursor (Enter guarda, Esc cancela).
+        let nombre: Element<'_, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == project.name) {
+            Some((_, texto)) => text(format!("{texto}▏")).size(14.0).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
+            None => text(sidebar::recortar(&project.name, 20)).size(14.0).font(peso(if activo { iced::font::Weight::Semibold } else { iced::font::Weight::Medium })).color(if activo { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
+        };
         let mut fila = row![
             flecha,
             dot(punto, 7.0),
-            text(sidebar::recortar(&project.name, 20)).size(14.0).font(peso(if activo { iced::font::Weight::Semibold } else { iced::font::Weight::Medium })).color(if activo { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill),
+            nombre,
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -316,9 +321,9 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
             button::Style { background: if hover { Some(Background::Color(theme::hover())) } else { None }, text_color: theme::texto(), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }
         });
         if let Some(id) = primero {
-            item = item.on_press(Message::Select(id));
+            item = item.on_press(Message::BarraClicProyecto(project.name.clone(), id));
         }
-        lista = lista.push(item);
+        lista = lista.push(mouse_area(item).on_right_press(Message::AbrirMenu(crate::Menu::Proyecto(pos as u32))));
         if plegado {
             continue;
         }
@@ -330,7 +335,12 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
                 _ => theme::apagado(),
             };
             let derecha = Some(texto_de_agente(app, p));
-            let mut agt = row![dot(color_punto, 6.0), text(proyecto::etiqueta_agente(app, p)).size(12.0).color(if enfocado { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill)]
+            // Renombrando el panel: su fila muestra el nombre que se escribe (Enter guarda, Esc cancela).
+            let etiqueta: Element<'_, Message> = match app.papel_en_edicion.as_ref().filter(|(id, _)| *id == p.id) {
+                Some((_, texto)) => text(format!("{texto}▏")).size(12.0).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
+                None => text(proyecto::etiqueta_agente(app, p)).size(12.0).color(if enfocado { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
+            };
+            let mut agt = row![dot(color_punto, 6.0), etiqueta]
                 .spacing(8)
                 .align_y(Alignment::Center);
             if let Some((texto, color)) = derecha {
@@ -341,7 +351,7 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
                 border: Border { radius: 6.0.into(), ..Default::default() },
                 ..Default::default()
             });
-            lista = lista.push(mouse_area(celda).on_press(Message::Select(p.id)));
+            lista = lista.push(mouse_area(celda).on_press(Message::BarraClicAgente(p.id)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(p.id))));
         }
         let agregar = mouse_area(container(text("+ agente").size(12.0).color(theme::apagado())).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 42.0, right: 12.0 }).height(Length::Fixed(24.0)).align_y(Alignment::Center))
             .on_press(Message::BarraAgregar(project.name.clone()));
@@ -518,18 +528,46 @@ pub fn campo_dialogo<'a>(titulo: &str, etiqueta: &str, texto: &str, accion: &str
     panel.into()
 }
 
-/// Menú contextual: flota bajo la barra, centrado, sin velo. Sus ítems y su elección vienen de `items_menu`.
+/// Menú contextual (panel, proyecto o terminal): flota junto al puntero, sin salirse de la ventana. Un clic fuera lo
+/// cierra (velo transparente debajo del menú). Atajos a la derecha, línea antes de cada grupo, lo destructivo al final
+/// y en rojo. «+ Agregar» no va aquí: vive bajo «+ agente», en la barra lateral.
 pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Message> {
-    let Some((Menu::Contexto(id), sel)) = app.menu else { return base };
-    let mut lista = column![].spacing(2);
-    for (i, (etiqueta, _)) in items_menu(app, Menu::Contexto(id)).into_iter().enumerate() {
-        let marcado = i == sel;
-        let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::texto() } else { theme::texto_suave() });
-        let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::acento()), texto].spacing(8);
-        lista = lista.push(mouse_area(container(fila).padding([5, 8])).on_press(Message::MenuElegir(i)));
+    let Some((m, sel)) = app.menu else { return base };
+    if m == Menu::Agregar {
+        return base;
     }
-    let caja = container(lista).padding(6).width(Length::Fixed(260.0)).style(theme::overlay);
-    stack(vec![base, container(caja).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).padding(iced::Padding { top: 56.0, ..Default::default() }).into()]).into()
+    let items = items_menu(app, m);
+    if items.is_empty() {
+        return base;
+    }
+    let mut lista = column![].spacing(0);
+    for (i, e) in items.iter().enumerate() {
+        if e.separador && i > 0 {
+            lista = lista.push(container(Space::with_height(1.0)).width(Length::Fill).style(theme::surface(theme::borde())).padding([4, 6]));
+        }
+        let marcado = i == sel;
+        let color = if e.peligro { theme::fallido() } else if marcado { theme::texto() } else { theme::texto_suave() };
+        let mut fila = row![text(e.etiqueta.clone()).size(theme::BODY_SIZE).color(color).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill)].align_y(Alignment::Center);
+        if let Some(atajo) = e.atajo {
+            fila = fila.push(text(atajo).size(theme::SMALL_SIZE).color(theme::apagado()));
+        }
+        let celda = container(fila).padding([0, 10]).height(Length::Fixed(28.0)).width(Length::Fill).align_y(Alignment::Center).style(move |_| container::Style {
+            background: if marcado { Some(iced::Background::Color(theme::hover())) } else { None },
+            border: iced::Border { radius: 6.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        lista = lista.push(mouse_area(celda).on_press(Message::MenuElegir(i)));
+    }
+    const ANCHO: f32 = 240.0;
+    let caja = container(lista).padding(4).width(Length::Fixed(ANCHO)).style(theme::overlay);
+    let alto = items.len() as f32 * 28.0 + items.iter().filter(|e| e.separador).count() as f32 * 9.0 + 8.0;
+    let (px, py) = app.pointer.map_or((0.0, 0.0), |p| (p.x, p.y));
+    let (ventana_w, ventana_h) = app.window;
+    let x = px.min(ventana_w - ANCHO - 8.0).max(8.0);
+    let y = py.min(ventana_h - alto - 8.0).max(8.0);
+    let colocada = column![Space::with_height(Length::Fixed(y)), row![Space::with_width(Length::Fixed(x)), caja]];
+    let velo = mouse_area(container(Space::new(Length::Fill, Length::Fill))).on_press(Message::CerrarMenu);
+    stack(vec![base, velo.into(), colocada.into()]).into()
 }
 
 /// Anchura estimada de un carácter de la barra (px). Alta a propósito: la estimación nunca deja que algo se pase.

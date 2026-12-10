@@ -868,6 +868,17 @@ enum Message {
     SearchStep(isize),
     /// Clic en el nombre de una píldora; dos en menos de 500 ms abren el renombrado.
     PillPress(String),
+    /// Menús: clic derecho en la terminal (abre el menú del panel, que pasa a ser el enfocado).
+    AbrirMenuTerminal(u32),
+    CopiarTexto(String),
+    CopiarSeleccion,
+    PegarAqui,
+    AbrirTerminalEn(String, String),
+    MostrarEnFinder(String),
+    /// Clic en una fila de proyecto: un clic la enfoca; dos seguidos la renombran en su sitio.
+    BarraClicProyecto(String, u32),
+    /// Clic en una fila de agente: un clic la enfoca; dos seguidos renombran el panel en su sitio.
+    BarraClicAgente(u32),
     /// Cmd+V con una caja abierta (búsqueda o renombrado): el texto del portapapeles va a la caja, no al terminal.
     PasteCaja(Option<String>),
     /// Cmd+⌫ con una caja abierta: vacía la caja.
@@ -976,6 +987,18 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         if actual.as_deref() != Some(k.as_str()) {
             items.push(PaletteItem { label: format!("Mover la pestaña a «{visible}»"), detail: "proyecto".into(), message: Message::MoverPestana(k.clone()) });
         }
+    }
+    for k in app.explicit.keys() {
+        let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
+        if let Some(ruta) = ruta_de_proyecto(app, k) {
+            items.push(PaletteItem { label: format!("Abrir terminal en «{visible}»"), detail: "proyecto".into(), message: Message::AbrirTerminalEn(k.clone(), ruta.clone()) });
+            items.push(PaletteItem { label: format!("Mostrar «{visible}» en el Finder"), detail: "proyecto".into(), message: Message::MostrarEnFinder(ruta) });
+        }
+    }
+    if let Some(id) = app.selected {
+        items.push(PaletteItem { label: "Renombrar panel enfocado".into(), detail: "panel".into(), message: Message::RenombrarPapel(id) });
+        items.push(PaletteItem { label: "Pegar en el panel".into(), detail: "panel".into(), message: Message::PegarAqui });
+        items.push(PaletteItem { label: "Maximizar o restaurar panel".into(), detail: "panel".into(), message: Message::ToggleMaximize });
     }
     if let Some(k) = actual.as_ref().filter(|k| app.explicit.contains_key(k.as_str())) {
         let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
@@ -1624,37 +1647,122 @@ fn pedir_mover(app: &mut App, ids: Vec<u32>, destino: String) -> Task<Message> {
     send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
 }
 
-/// Ítems de un menú, en orden, con el mensaje que ejecuta cada uno. «+ Agregar»: terminal y los agentes instalados.
-fn items_menu(app: &App, m: Menu) -> Vec<(String, Message)> {
+/// Un menú de la interfaz: «+ Agregar» (en la barra lateral), y los contextuales de panel, proyecto y terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Agregar,
+    /// Panel: clic derecho en su fila de la barra lateral, o en su pestaña.
+    Contexto(u32),
+    /// Proyecto: su posición en la barra lateral (clic derecho en su fila).
+    Proyecto(u32),
+    /// Terminal: clic derecho dentro del panel, cuando el programa no usa el ratón (o con Ctrl o Mayús).
+    Terminal(u32),
+}
+
+/// Una fila de un menú: su texto, su atajo (si lo tiene), lo que ejecuta y cómo se pinta. `separador` pone una línea
+/// fina encima; `peligro` la pinta en el color de fallido (va siempre al final).
+#[derive(Clone)]
+pub struct Entrada {
+    pub etiqueta: String,
+    pub atajo: Option<&'static str>,
+    pub msg: Message,
+    pub separador: bool,
+    pub peligro: bool,
+}
+
+fn entrada(etiqueta: impl Into<String>, msg: Message) -> Entrada {
+    Entrada { etiqueta: etiqueta.into(), atajo: None, msg, separador: false, peligro: false }
+}
+
+impl Entrada {
+    fn con_atajo(mut self, atajo: &'static str) -> Self {
+        self.atajo = Some(atajo);
+        self
+    }
+    fn tras_linea(mut self) -> Self {
+        self.separador = true;
+        self
+    }
+    fn peligrosa(mut self) -> Self {
+        self.peligro = true;
+        self
+    }
+}
+
+/// Nombre del proyecto en la posición `pos` de la barra lateral.
+fn nombre_proyecto_en_barra(app: &App, pos: u32) -> Option<String> {
+    sidebar::tree(&app.panes).into_iter().nth(pos as usize).map(|p| p.name)
+}
+
+/// Carpeta de un proyecto: la que se le fijó, o la del primer panel que la tiene.
+fn ruta_de_proyecto(app: &App, nombre: &str) -> Option<String> {
+    if let Some(ruta) = app.explicit.get(nombre) {
+        return Some(ruta.clone());
+    }
+    sidebar::tree(&app.panes).into_iter().find(|p| p.name == nombre)?.workspaces.iter().flat_map(|w| w.panes.iter()).find_map(|p| p.cwd.clone())
+}
+
+/// Texto seleccionado en el panel enfocado («» si no hay selección).
+fn seleccion_texto(app: &App) -> String {
+    match (app.sel, shown(app)) {
+        (Some(sel), Some(snap)) => selection_text(snap, sel),
+        _ => String::new(),
+    }
+}
+
+/// Ítems de un menú, en orden: lo que ejecuta `MenuElegir(i)` es el ítem i. «+ Agregar»: terminal y los agentes instalados.
+fn items_menu(app: &App, m: Menu) -> Vec<Entrada> {
     match m {
         Menu::Agregar => {
-            let mut items = vec![("Terminal  ⌘T".to_string(), Message::NewTab)];
+            let mut items = vec![entrada("Terminal", Message::NewTab).con_atajo("⌘T")];
             for (programa, etiqueta) in [("claude", "Claude"), ("opencode", "OpenCode"), ("pi", "PI")] {
                 if app.programas.iter().any(|p| p == programa) {
-                    items.push((etiqueta.to_string(), Message::AgregarAgente(programa.to_string())));
+                    items.push(entrada(etiqueta, Message::AgregarAgente(programa.to_string())));
                 }
             }
             items
         }
         Menu::Contexto(id) => {
-            let mut items = vec![("Renombrar…".to_string(), Message::RenombrarPapel(id))];
+            let mut items = vec![entrada("Renombrar…", Message::RenombrarPapel(id))];
             let actual = app.layouts.key_of(id);
             for k in app.explicit.keys().filter(|k| actual.as_deref() != Some(k.as_str())) {
                 let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
-                items.push((format!("Mover a «{visible}»"), Message::MoverPanelAProyecto(id, k.clone())));
+                items.push(entrada(format!("Mover a «{visible}»"), Message::MoverPanelAProyecto(id, k.clone())));
             }
-            items.push(("Cerrar panel".to_string(), Message::CerrarPanel(id)));
+            if let Some(cwd) = app.panes.iter().find(|p| p.id == id).and_then(|p| p.cwd.clone()) {
+                items.push(entrada("Copiar ruta", Message::CopiarTexto(cwd)).tras_linea());
+            }
+            items.push(entrada("Cerrar panel", Message::CerrarPanel(id)).tras_linea().peligrosa());
+            items
+        }
+        Menu::Proyecto(pos) => {
+            let Some(nombre) = nombre_proyecto_en_barra(app, pos) else { return Vec::new() };
+            let mut items = vec![entrada("Renombrar…", Message::RenombrarProyecto(nombre.clone())), entrada("Nuevo agente…", Message::BarraAgregar(nombre.clone()))];
+            if let Some(ruta) = ruta_de_proyecto(app, &nombre) {
+                items.push(entrada("Abrir terminal aquí", Message::AbrirTerminalEn(nombre.clone(), ruta.clone())));
+                items.push(entrada("Cambiar carpeta…", Message::FijarCarpetaProyecto(nombre.clone())));
+                items.push(entrada("Copiar ruta", Message::CopiarTexto(ruta.clone())).tras_linea());
+                items.push(entrada("Mostrar en Finder", Message::MostrarEnFinder(ruta)));
+            }
+            items.push(entrada("Cerrar proyecto", Message::CloseWorkspace(nombre)).tras_linea().peligrosa());
+            items
+        }
+        Menu::Terminal(id) => {
+            let mut items = Vec::new();
+            if !seleccion_texto(app).is_empty() {
+                items.push(entrada("Copiar", Message::CopiarSeleccion).con_atajo("⌘C"));
+            }
+            items.push(entrada("Pegar", Message::PegarAqui).con_atajo("⌘V"));
+            items.push(entrada("Buscar…", Message::OpenSearch).con_atajo("⌘F").tras_linea());
+            items.push(entrada("Dividir a la derecha", Message::SplitFocused(true)).con_atajo("⌘D").tras_linea());
+            items.push(entrada("Dividir abajo", Message::SplitFocused(false)).con_atajo("⌘⇧D"));
+            items.push(entrada("Maximizar o restaurar", Message::ToggleMaximize).tras_linea());
+            items.push(entrada("Limpiar", Message::ClearScreen).con_atajo("⌘⇧K").tras_linea());
+            items.push(entrada("Renombrar panel…", Message::RenombrarPapel(id)));
+            items.push(entrada("Cerrar panel", Message::CerrarPanel(id)).con_atajo("⌘W").tras_linea().peligrosa());
             items
         }
     }
-}
-
-/// Un menú de la interfaz. Por ahora, el de «+ Agregar» de la barra lateral.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Menu {
-    Agregar,
-    /// Menú contextual de un panel (clic derecho en su entrada o su pestaña, o Mayús+F10).
-    Contexto(u32),
 }
 
 /// Un shell nuevo en `path`, dentro del proyecto `grupo` si lo hay. Al llegar, su panel toma el foco.
@@ -4429,7 +4537,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::MenuElegir(i) => {
             let Some((m, _)) = app.menu else { return Task::none() };
-            let elegido = items_menu(app, m).into_iter().nth(i).map(|(_, msg)| msg);
+            let elegido = items_menu(app, m).into_iter().nth(i).map(|e| e.msg);
             app.menu = None;
             match elegido {
                 Some(msg) => update(app, msg),
@@ -4812,6 +4920,53 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let texto = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
             app.renombrando = Some((key, texto));
             Task::none()
+        }
+        Message::AbrirMenuTerminal(id) => {
+            let t = select(app, id);
+            app.menu = Some((Menu::Terminal(id), 0));
+            t
+        }
+        Message::CopiarTexto(texto) => {
+            app.menu = None;
+            iced::clipboard::write(texto)
+        }
+        Message::CopiarSeleccion => {
+            app.menu = None;
+            let copiado = seleccion_texto(app);
+            if copiado.is_empty() { Task::none() } else { iced::clipboard::write(copiado) }
+        }
+        Message::PegarAqui => {
+            app.menu = None;
+            app.paste_pending = true;
+            iced::clipboard::read().map(Message::Paste)
+        }
+        Message::AbrirTerminalEn(nombre, ruta) => {
+            app.menu = None;
+            spawn_shell_en(app, ruta, Some(nombre))
+        }
+        Message::MostrarEnFinder(ruta) => {
+            app.menu = None;
+            let _ = std::process::Command::new("open").arg("-R").arg(&ruta).spawn();
+            Task::none()
+        }
+        Message::BarraClicProyecto(nombre, id) => {
+            let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == nombre && t.elapsed() < std::time::Duration::from_millis(500));
+            if doble {
+                app.pill_click = None;
+                return update(app, Message::RenombrarProyecto(nombre));
+            }
+            app.pill_click = Some((nombre, std::time::Instant::now()));
+            select(app, id)
+        }
+        Message::BarraClicAgente(id) => {
+            let clave = format!("panel:{id}");
+            let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == clave && t.elapsed() < std::time::Duration::from_millis(500));
+            if doble {
+                app.pill_click = None;
+                return update(app, Message::RenombrarPapel(id));
+            }
+            app.pill_click = Some((clave, std::time::Instant::now()));
+            select(app, id)
         }
         Message::PillPress(key) => {
             let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == key && t.elapsed() < std::time::Duration::from_millis(500));
@@ -5363,6 +5518,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         // Central o derecho sobre la cuadrícula, si el programa pide ratón.
         Message::Event(Event::Mouse(mouse::Event::ButtonPressed(b))) => {
             let Some(code) = raton_boton(b) else { return Task::none() };
+            if b == mouse::Button::Right {
+                if let Some(id) = app.pointer.and_then(|p| leaf_at(app, p)) {
+                    let con_raton = !app.mods.control() && !app.mods.shift() && secuencia_raton_pulsa(app, raton::Gesto::Pulsa(code)).is_some();
+                    if !con_raton {
+                        return update(app, Message::AbrirMenuTerminal(id));
+                    }
+                }
+            }
             if let Some((seq, cell)) = secuencia_raton_pulsa(app, raton::Gesto::Pulsa(code)) {
                 app.raton_pulsado = Some(code);
                 app.raton_celda = Some(cell);
@@ -5933,7 +6096,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
         let panel = nuevo_proyecto_ui::panel(app, borrador);
         return chrome::floating(base, panel, nuevo_proyecto_ui::ANCHO, Message::CancelarNombreProyecto);
     }
-    if let Some((id, papel)) = app.papel_en_edicion.as_ref() {
+    if let Some((id, papel)) = app.papel_en_edicion.as_ref().filter(|_| !app.sidebar) {
         let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
         let etiqueta = format!("Papel de «{nombre}» (lo que se muestra antes del agente)");
         let panel = chrome::campo_dialogo("Renombrar", &etiqueta, papel, "Enter guarda");

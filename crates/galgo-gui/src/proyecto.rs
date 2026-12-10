@@ -156,7 +156,8 @@ pub fn etiqueta_agente(app: &App, p: &PaneInfo) -> String {
 /// La lista de un menú, debajo de la fila: el ítem elegido con el teclado va marcado.
 pub fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
     let mut lista = column![].spacing(2);
-    for (i, (etiqueta, _)) in crate::items_menu(app, m).into_iter().enumerate() {
+    for (i, e) in crate::items_menu(app, m).into_iter().enumerate() {
+        let etiqueta = e.etiqueta;
         let marcado = i == sel;
         let texto = text(etiqueta).size(theme::BODY_SIZE).color(if marcado { theme::texto() } else { theme::texto_suave() });
         let fila = row![text(if marcado { "›" } else { " " }).size(theme::BODY_SIZE).color(theme::acento()), texto].spacing(8);
@@ -534,8 +535,8 @@ mod tests {
         con_proyecto(&mut app, 1, Status::Idle);
         app.selected = Some(1);
         app.programas = vec!["pi".into()];
-        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Agregar).into_iter().map(|(e, _)| e).collect();
-        assert_eq!(etiquetas, vec!["Terminal  ⌘T".to_string(), "PI".to_string()], "claude y opencode no están instalados");
+        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Agregar).into_iter().map(|e| e.etiqueta).collect();
+        assert_eq!(etiquetas, vec!["Terminal".to_string(), "PI".to_string()], "claude y opencode no están instalados");
         let _ = crate::update(&mut app, Message::AbrirMenu(Menu::Agregar));
         assert_eq!(app.menu, Some((Menu::Agregar, 0)));
         let _ = crate::update(&mut app, Message::MenuMover(1));
@@ -555,7 +556,7 @@ mod tests {
         app.explicit.insert("optica".into(), "/tmp/o".into());
         con_proyecto(&mut app, 1, Status::Idle);
         app.layouts.new_tab("plataforma", 1);
-        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Contexto(1)).into_iter().map(|(e, _)| e).collect();
+        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Contexto(1)).into_iter().map(|e| e.etiqueta).collect();
         assert!(etiquetas.contains(&"Renombrar…".to_string()));
         assert!(etiquetas.contains(&"Mover a «optica»".to_string()));
         assert!(!etiquetas.contains(&"Mover a «plataforma»".to_string()), "no a su propio proyecto");
@@ -567,7 +568,65 @@ mod tests {
         assert_eq!(app.roles.get("agente").map(String::as_str), Some("jefe"));
         assert_eq!(etiqueta_agente(&app, &app.panes[0]), "jefe", "el papel nuevo se muestra, sin «· shell»");
         let suelto = App::default();
-        assert!(crate::items_menu(&suelto, Menu::Contexto(9)).iter().any(|(e, _)| e == "Cerrar panel"));
+        assert!(crate::items_menu(&suelto, Menu::Contexto(9)).iter().any(|e| e.etiqueta == "Cerrar panel"));
+    }
+
+    /// Los tres menús contextuales: lo destructivo va siempre al final y marcado; el atajo de cada acción es el de ⌘K.
+    #[test]
+    fn menus_contextuales_tienen_sus_acciones_y_lo_peligroso_al_final() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        app.selected = Some(1);
+        let proyecto = crate::items_menu(&app, Menu::Proyecto(0));
+        let nombres: Vec<&str> = proyecto.iter().map(|e| e.etiqueta.as_str()).collect();
+        assert_eq!(nombres.first(), Some(&"Renombrar…"));
+        assert!(nombres.contains(&"Nuevo agente…") && nombres.contains(&"Abrir terminal aquí") && nombres.contains(&"Mostrar en Finder"));
+        let ultimo = proyecto.last().expect("el proyecto tiene acciones");
+        assert_eq!(ultimo.etiqueta, "Cerrar proyecto");
+        assert!(ultimo.peligro && ultimo.separador, "cerrar va tras una línea y en rojo");
+        let terminal = crate::items_menu(&app, Menu::Terminal(1));
+        let nombres: Vec<&str> = terminal.iter().map(|e| e.etiqueta.as_str()).collect();
+        for esperada in ["Pegar", "Buscar…", "Dividir a la derecha", "Dividir abajo", "Maximizar o restaurar", "Limpiar", "Renombrar panel…", "Cerrar panel"] {
+            assert!(nombres.contains(&esperada), "falta «{esperada}»");
+        }
+        assert!(!nombres.contains(&"Copiar"), "sin selección no hay Copiar");
+        assert_eq!(terminal.last().map(|e| e.etiqueta.as_str()), Some("Cerrar panel"));
+        assert_eq!(terminal.iter().find(|e| e.etiqueta == "Dividir a la derecha").and_then(|e| e.atajo), Some("⌘D"));
+    }
+
+    /// Esc cierra cualquiera de los menús, y un ítem elegido con Enter ejecuta su acción y cierra el menú.
+    #[test]
+    fn esc_cierra_cada_menu_y_enter_ejecuta_el_elegido() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        app.selected = Some(1);
+        for m in [Menu::Proyecto(0), Menu::Terminal(1), Menu::Contexto(1)] {
+            app.menu = Some((m, 0));
+            let _ = crate::update(&mut app, Message::CerrarMenu);
+            assert!(app.menu.is_none(), "{m:?} se cierra con Esc (CerrarMenu)");
+        }
+        app.menu = Some((Menu::Proyecto(0), 1));
+        // Ítem 1 de un proyecto: «Nuevo agente…», que abre «+ Agregar» para ese proyecto.
+        let _ = crate::update(&mut app, Message::MenuElegir(1));
+        assert_eq!(app.menu, Some((Menu::Agregar, 0)), "elegir ejecuta el ítem: «Nuevo agente…» abre «+ Agregar»");
+    }
+
+    /// Dos clics seguidos sobre el nombre de un proyecto lo renombran en su sitio (como antes en la píldora); el primero
+    /// solo lo enfoca. Igual con un panel: su fila pasa a ser el campo de escribir.
+    #[test]
+    fn doble_clic_renombra_proyecto_y_panel_en_su_fila() {
+        let mut app = App::default();
+        app.explicit.insert("plataforma".into(), "/tmp/p".into());
+        con_proyecto(&mut app, 1, Status::Idle);
+        let _ = crate::update(&mut app, Message::BarraClicProyecto("plataforma".into(), 1));
+        assert!(app.renombrando.is_none(), "un clic solo enfoca");
+        let _ = crate::update(&mut app, Message::BarraClicProyecto("plataforma".into(), 1));
+        assert_eq!(app.renombrando.as_ref().map(|(k, _)| k.as_str()), Some("plataforma"));
+        let _ = crate::update(&mut app, Message::BarraClicAgente(1));
+        let _ = crate::update(&mut app, Message::BarraClicAgente(1));
+        assert_eq!(app.papel_en_edicion.as_ref().map(|(id, _)| *id), Some(1), "el panel entra en edición en su fila");
     }
 
     /// Un panel nuevo de un proyecto nace con el tamaño de su columna (no con el de la ventana), y uno sin proyecto con
