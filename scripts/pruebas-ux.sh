@@ -187,7 +187,7 @@ abrir "esperar 24" "esperar 16"
 foto 27-aviso-retomar 8; "$G" ls --json > "$SALIDA/ls-27.json" 2>&1; cerrar_ventana
 abrir "esperar 24" "esperar 16" "tecla cmd+shift+r" "esperar 60"
 foto 28-retomado 12; cerrar
-echo "9. maqueta «de cero a un equipo»: nuevo proyecto con carpeta; ruta inexistente; quién trabaja; equipo con estados; aviso; encargo"
+echo "9. maqueta «de cero a un equipo»: nuevo proyecto solo con nombre; nombre vacío; la terminal recién creada; agregar Claude; equipo con estados; aviso; encargo"
 # Un «claude» y un «pi» de mentira en el PATH (shells que ejecutan lo que les llega): el selector ofrece los instalados.
 nuevo; mkdir -p "$T/bin" "$T/zdot"
 printf '#!/bin/sh\necho "claude-de-mentira $*"\nwhile IFS= read -r l; do eval "$l"; done\n' > "$T/bin/claude"; chmod +x "$T/bin/claude"
@@ -195,16 +195,16 @@ printf '#!/bin/sh\necho "pi-de-mentira $*"\nwhile IFS= read -r l; do eval "$l"; 
 printf 'export PATH="%s:$PATH"\nPROMPT="❯ "\n' "$T/bin" > "$T/zdot/.zshrc"
 export PATH="$T/bin:$PATH" ZDOTDIR="$T/zdot"
 "$G" spawn sitio9 --cwd "$CARPETA" -- /bin/zsh >/dev/null
-# 9a. El diálogo: nombre escrito; la carpeta se prellena con la de la terminal enfocada (sin crear nada).
+# 9a. La hoja: solo el nombre; la carpeta no se pide (sale de la terminal enfocada, que no es la personal).
 abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "esperar 2"
 foto 29-nuevo-proyecto 26; cerrar_ventana
-# 9b. Una ruta que no existe es un error en su campo; no se crea nada.
-abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "carpeta /no/existe/jamas" "tecla enter" "esperar 2"
-foto 30-ruta-inexistente 30; cerrar_ventana
-# 9c. Una sola sesión: «maqueta9» con su carpeta; el proyecto vacío pregunta; «1» lanza Claude; luego el equipo, el aviso y el encargo.
-# (Una línea del guion = 250 ms: «esperar 240» son 60 s. La tecla 1 llega después de la captura del selector.)
-abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "tecla enter" "esperar 240" "tecla 1" "esperar 120"
-foto 31-quien-trabaja 30
+# 9b. Un nombre vacío es un error bajo el campo; no se crea nada.
+abrir "esperar 24" "tecla cmd+shift+n" "tecla enter" "esperar 2"
+foto 30-nombre-vacio 30; cerrar_ventana
+# 9c. Una sola sesión: «maqueta9» nace con su terminal y la pista; «agregar» + primer agente (Claude); luego el equipo, el aviso y el encargo.
+# (Una línea del guion = 250 ms: «esperar 240» son 60 s.)
+abrir "esperar 24" "tecla cmd+shift+n" "texto maqueta9" "tecla enter" "esperar 240" "agregar" "esperar 4" "elegir 0" "esperar 120"
+foto 31-terminal-recien-creada 30
 foto 32-claude-en-el-proyecto 42
 "$G" ls --json > "$SALIDA/ls-32.json" 2>&1
 NOMBRE_C9=$("$G" ls --json | python3 -c 'import json,sys; print(next((p["name"] for p in json.load(sys.stdin) if p.get("workspace")=="maqueta9" and p["name"].startswith("claude")), ""))')

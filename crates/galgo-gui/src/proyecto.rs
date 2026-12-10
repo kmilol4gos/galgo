@@ -306,9 +306,13 @@ pub const PIE_H: f32 = 26.0;
 /// Aire encima y debajo de la terminal del proyecto: poco, como en otras terminales.
 const PAD_TERMINAL: f32 = 6.0;
 
+/// Alto de la fila de la pista de «cd» (terminal recién creada), que va encima de la terminal.
+pub const PISTA_H: f32 = 30.0;
+
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
     let equipo = TEAM_ROW_H + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
+    let pista = if chrome::pista_en_proyecto(app, key) { PISTA_H } else { 0.0 };
     // Solo el «+ Agregar» ocupa filas; el contextual flota sobre la barra y no mueve nada.
     let menu = match app.menu {
         Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
@@ -317,7 +321,7 @@ pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // Los avisos van superpuestos y el pie del encargo en su hueco fijo (PIE_H): ninguno mueve el tamaño de la terminal.
     let aviso = 0.0;
     // El pie del encargo ya tiene su hueco fijo (PIE_H): no se resta otra vez.
-    equipo + menu + aviso
+    equipo + menu + aviso + pista
 }
 
 /// Mover una elección `delta` posiciones dentro de `n`, dando la vuelta (para menús con el teclado).
@@ -426,6 +430,10 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let mut pila = column![].spacing(0).height(Length::Fill);
     if let Some(f) = fila_equipo(app, key) {
         pila = pila.push(f);
+    }
+    // La pista de «cd» de una terminal recién creada va encima de la terminal, que empieza debajo.
+    if chrome::pista_en_proyecto(app, key) {
+        pila = pila.push(chrome::pista_cd_view());
     }
     // Sin margen horizontal: el texto de la terminal empieza en el mismo borde que la fila y el aviso.
     pila = pila.push(container(terminal(app)).padding(iced::Padding { top: PAD_TERMINAL, bottom: PAD_TERMINAL, left: 0.0, right: 0.0 }).width(Length::Fill).height(Length::Fill));

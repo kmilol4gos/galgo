@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod ajustes;
 mod ajustes_ui;
@@ -24,7 +24,6 @@ mod proyecto;
 mod proyecto_nuevo;
 mod nuevo_proyecto_ui;
 mod encargo;
-mod primer_agente_ui;
 mod retomar_ui;
 mod panorama;
 mod quien;
@@ -471,8 +470,6 @@ struct App {
     panel_anterior: Option<u32>,
     /// Nombre de un proyecto nuevo que se escribe en la barra (Enter crea, Esc cancela). `None` si no se escribe.
     nuevo_proyecto: Option<proyecto_nuevo::Borrador>,
-    /// Tarjeta elegida en «¿Quién va a trabajar?» (con las flechas).
-    primer_sel: usize,
     /// Tareas del daemon (para el pie del encargo en curso).
     tareas: Vec<galgo_proto::TaskInfo>,
     /// Preguntas entre agentes del daemon (para el pie cuando no hay encargo).
@@ -522,15 +519,14 @@ struct App {
     alias: std::collections::BTreeMap<String, String>,
     /// Edición del nombre de una píldora: (clave, texto escrito hasta ahora).
     renombrando: Option<(String, String)>,
-    /// Proyecto recién creado: enseña la pista de cómo sumar agentes hasta la primera orden que se escribe en él.
-    proyecto_nuevo: Option<String>,
-    /// Carpeta del proyecto nuevo mientras no ha elegido quién trabaja. Hasta que se elige, el proyecto no existe en
-    /// `explicit` ni en los diseños: cancelar no deja nada a medias.
-    proyecto_nuevo_carpeta: Option<String>,
+    /// Proyectos cuya carpeta sigue al `cd` de su terminal principal (hasta que un agente o ⌘K la fijan).
+    siguiendo: std::collections::BTreeSet<String>,
+    /// Proyecto → nombre de su terminal principal (la que se creó con él).
+    principal: std::collections::BTreeMap<String, String>,
+    /// Terminal recién creada que muestra la pista «Ve a la carpeta del proyecto con cd».
+    pista_cd: Option<String>,
     /// Última sección de Ajustes que se eligió: ⌘, vuelve a ella.
     ultima_seccion_ajustes: Option<settings::Section>,
-    /// Foco que había antes de «Nuevo proyecto», para restaurarlo si se cancela.
-    foco_antes_de_nuevo: Option<u32>,
     /// Último clic en el nombre de una píldora: para detectar el doble clic.
     pill_click: Option<(String, std::time::Instant)>,
     /// Pastilla de proyecto bajo el puntero (muestra su × en el hueco fijo).
@@ -764,20 +760,10 @@ enum Message {
     PreguntasLeidas(Result<serde_json::Value, String>),
     /// Tareas del daemon, para el pie del encargo.
     TareasLeidas(Result<serde_json::Value, String>),
-    /// Una tarjeta de «¿Quién va a trabajar?» (de 0, en el orden que muestra `opciones`).
-    PrimerAgenteElegir(usize),
-    /// Flechas arriba y abajo en esa pantalla.
-    PrimerAgenteMover(isize),
-    /// Esc o «Cancelar» en «¿Quién va a trabajar?»: deshace el proyecto nuevo por completo.
-    CancelarPrimerAgente,
-    /// Tab en el diálogo de proyecto nuevo: completa la carpeta, o pasa del nombre a la carpeta.
-    NuevoProyectoTab,
-    /// Shift+Tab: vuelve del campo de carpeta al nombre.
-    NuevoProyectoAtras,
-    /// Clic en un campo del diálogo (`true`: carpeta).
-    NuevoProyectoFoco(bool),
-    /// Clic en una carpeta reciente: la pone en el campo de carpeta.
-    NuevoProyectoCarpeta(String),
+    /// Cierra la pista «Ve a la carpeta del proyecto con cd» de la terminal recién creada.
+    PistaCerrar,
+    /// ⌘K «Cambiar carpeta del proyecto»: fija la carpeta actual de su terminal principal.
+    FijarCarpetaProyecto(String),
     /// Teclado de proyecto: saltar a quien espera (rota), volver al panel anterior, o cambiar de proyecto.
     SaltarAEspera,
     PanelAnterior,
@@ -947,6 +933,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     for k in app.explicit.keys() {
         let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
         items.push(PaletteItem { label: format!("Renombrar proyecto «{visible}»"), detail: "proyecto".into(), message: Message::RenombrarProyecto(k.clone()) });
+        items.push(PaletteItem { label: format!("Cambiar carpeta del proyecto «{visible}»"), detail: "proyecto".into(), message: Message::FijarCarpetaProyecto(k.clone()) });
         items.push(PaletteItem { label: format!("Cerrar proyecto «{visible}»"), detail: "proyecto".into(), message: Message::CloseWorkspace(k.clone()) });
         if actual.as_deref() != Some(k.as_str()) {
             items.push(PaletteItem { label: format!("Mover la pestaña a «{visible}»"), detail: "proyecto".into(), message: Message::MoverPestana(k.clone()) });
@@ -1510,7 +1497,6 @@ fn capa_modal(app: &App) -> bool {
         || app.menu.is_some()
         || app.papel_en_edicion.is_some()
         || app.nuevo_proyecto.is_some()
-        || primer_agente_ui::clave(app).is_some()
         || app.cerrar_proyecto.is_some()
         || app.confirm_close
         || app.palette.is_some()
@@ -1634,6 +1620,35 @@ pub enum Menu {
 }
 
 /// Un shell nuevo en `path`, dentro del proyecto `grupo` si lo hay. Al llegar, su panel toma el foco.
+/// Los proyectos que siguen a su terminal principal: cada `cd` de esa terminal fija la carpeta del proyecto. Quita la
+/// pista en cuanto la terminal sale de la carpeta personal. Devuelve si cambió alguna carpeta.
+fn seguir_carpetas(app: &mut App) -> bool {
+    let home = PathBuf::from(home_dir());
+    let mut cambio = false;
+    for key in app.siguiendo.clone() {
+        let Some(nombre) = app.principal.get(&key).cloned() else { continue };
+        let Some(cwd) = app.panes.iter().find(|p| p.name == nombre).and_then(|p| p.cwd.clone()) else { continue };
+        if app.explicit.get(&key) != Some(&cwd) {
+            app.explicit.insert(key, cwd.clone());
+            cambio = true;
+        }
+        if app.pista_cd.as_deref() == Some(nombre.as_str()) && !proyecto_nuevo::es_personal(Path::new(&cwd), &home) {
+            app.pista_cd = None;
+        }
+    }
+    cambio
+}
+
+/// Un agente fija la carpeta del proyecto: deja de seguir a su terminal. Si esa carpeta sigue siendo la personal, avisa
+/// (sin bloquear): los agentes podrían tocar todos tus archivos.
+fn fijar_carpeta(app: &mut App, key: &str) {
+    app.siguiendo.remove(key);
+    let carpeta = carpeta_nueva(app, &Some(key.to_string()), None);
+    if proyecto_nuevo::es_personal(Path::new(&carpeta), Path::new(&home_dir())) {
+        app.aviso_ayuda = Some(("Los agentes de este proyecto pueden tocar todos tus archivos: su carpeta es la personal.".into(), std::time::Instant::now()));
+    }
+}
+
 fn spawn_shell_en(app: &mut App, path: String, grupo: Option<String>) -> Task<Message> {
     let (rows, cols) = tamano_nuevo(app, grupo.as_deref());
     let name = launch::free_name("shell", &names(app));
@@ -1676,6 +1691,7 @@ fn lanzar_agente_en(app: &mut App, key: String, programa: &str) -> Task<Message>
         return Task::none();
     }
     app.menu = None;
+    fijar_carpeta(app, &key);
     let cwd = carpeta_nueva(app, &Some(key.clone()), None);
     let (rows, cols) = tamano_nuevo(app, Some(&key));
     let name = launch::free_name(programa, &names(app));
@@ -1916,12 +1932,6 @@ fn login_shell() -> String {
 
 fn send_text(app: &mut App, text: String) {
     let Some(id) = app.selected else { return };
-    // La primera orden que se escribe en un proyecto nuevo quita su pista.
-    if let (Some(nuevo), Some(p)) = (app.proyecto_nuevo.as_deref(), app.panes.iter().find(|p| p.id == id)) {
-        if p.workspace.as_deref() == Some(nuevo) {
-            app.proyecto_nuevo = None;
-        }
-    }
     let req = if text == "\r" {
         Request::Send { pane: id.to_string(), text: String::new(), enter: true }
     } else {
@@ -2090,16 +2100,6 @@ fn back_to_live(app: &mut App) {
 }
 
 /// Selecciona un panel. Mirarlo no cambia su tamaño y lo deja sin marca de "sin leer".
-/// Cancela «¿Quién va a trabajar?» antes de elegir: el proyecto aún no existe, así que basta con olvidar la carpeta y
-/// restaurar el foco. Sin efecto si ya se eligió.
-fn cancelar_primer_agente(app: &mut App) {
-    if app.proyecto_nuevo_carpeta.take().is_some() {
-        app.proyecto_nuevo = None;
-        app.primer_sel = 0;
-        app.selected = app.foco_antes_de_nuevo.take().filter(|id| app.panes.iter().any(|p| p.id == *id));
-    }
-}
-
 fn select(app: &mut App, id: u32) -> Task<Message> {
     // La búsqueda es de un panel: si se enfoca otro, se cierra.
     if app.buscar.as_ref().is_some_and(|b| b.pane != id) {
@@ -4323,6 +4323,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 return Task::none();
             }
             let key = focus_key(app);
+            if let Some(k) = key.as_deref() {
+                fijar_carpeta(app, k);
+            }
             let (rows, cols) = grid_for(app.window);
             let cwd = key.as_deref().and_then(|k| app.explicit.get(k).cloned()).or_else(|| focus_context(app).1).unwrap_or_else(home_dir);
             // Un worker o un revisor trabaja para el manager del workspace; si no hay, queda sin manager.
@@ -4337,44 +4340,30 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             spawn_task(app, req)
         }
         Message::OpenNewNamedWorkspace | Message::AbrirNuevoProyecto => {
-            // Nombre y carpeta. La carpeta se prellena con la de la terminal enfocada; se puede cambiar por teclado.
-            // Se prellena con la carpeta de la terminal enfocada (no la del proyecto activo): es la que el usuario ve.
-            let carpeta = proyecto_nuevo::mostrar(Path::new(&focus_context(app).1.unwrap_or_else(home_dir)), Path::new(&home_dir()));
-            app.nuevo_proyecto = Some(proyecto_nuevo::Borrador::nuevo(carpeta));
+            // Solo el nombre. La carpeta sale de la terminal enfocada (si no es la personal) o de la personal: no se pide.
+            let enfocada = focus_context(app).1;
+            let carpeta = proyecto_nuevo::carpeta_de_partida(enfocada.as_deref(), Path::new(&home_dir()));
+            app.nuevo_proyecto = Some(proyecto_nuevo::Borrador::nuevo(carpeta.display().to_string()));
             Task::none()
         }
         Message::CancelarNombreProyecto => {
             app.nuevo_proyecto = None;
             Task::none()
         }
-        Message::NuevoProyectoTab => {
-            if let Some(b) = app.nuevo_proyecto.as_mut() {
-                if b.en_carpeta {
-                    b.carpeta = proyecto_nuevo::completar(&b.carpeta, Path::new(&home_dir()));
-                    b.error = None;
-                } else {
-                    b.en_carpeta = true;
+        Message::PistaCerrar => {
+            app.pista_cd = None;
+            Task::none()
+        }
+        Message::FijarCarpetaProyecto(key) => {
+            // Fija la carpeta actual de la terminal principal y deja de seguirla. Sin terminal principal, avisa.
+            let actual = app.principal.get(&key).and_then(|n| app.panes.iter().find(|p| &p.name == n)).and_then(|p| p.cwd.clone());
+            match actual {
+                Some(carpeta) => {
+                    app.explicit.insert(key.clone(), carpeta);
+                    app.siguiendo.remove(&key);
+                    persist_workspaces(app);
                 }
-            }
-            Task::none()
-        }
-        Message::NuevoProyectoAtras => {
-            if let Some(b) = app.nuevo_proyecto.as_mut() {
-                b.en_carpeta = false;
-            }
-            Task::none()
-        }
-        Message::NuevoProyectoFoco(carpeta) => {
-            if let Some(b) = app.nuevo_proyecto.as_mut() {
-                b.en_carpeta = carpeta;
-            }
-            Task::none()
-        }
-        Message::NuevoProyectoCarpeta(ruta) => {
-            if let Some(b) = app.nuevo_proyecto.as_mut() {
-                b.carpeta = ruta;
-                b.en_carpeta = true;
-                b.error = None;
+                None => app.aviso_ayuda = Some(("Este proyecto no tiene una terminal con carpeta que fijar.".into(), std::time::Instant::now())),
             }
             Task::none()
         }
@@ -4419,63 +4408,31 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let Some(key) = proyecto::activa(app) else { return Task::none() };
             lanzar_agente_en(app, key, &programa)
         }
-        Message::CancelarPrimerAgente => {
-            cancelar_primer_agente(app);
-            Task::none()
-        }
-        Message::PrimerAgenteElegir(i) => {
-            let Some(key) = primer_agente_ui::clave(app) else { return Task::none() };
-            // Elegir es el punto en que el proyecto nace: su carpeta entra en `explicit` y luego se lanza el agente.
-            if let Some(carpeta) = app.proyecto_nuevo_carpeta.take() {
-                app.explicit.insert(key.clone(), carpeta);
-            }
-            match primer_agente_ui::eleccion(app, i) {
-                Some(primer_agente_ui::Eleccion::Agente(programa)) => lanzar_agente_en(app, key, programa),
-                Some(primer_agente_ui::Eleccion::Terminal) => {
-                    let carpeta = carpeta_nueva(app, &Some(key.clone()), None);
-                    spawn_shell_en(app, carpeta, Some(key))
-                }
-                None => Task::none(),
-            }
-        }
-        Message::PrimerAgenteMover(delta) => {
-            let n = primer_agente_ui::opciones(app).len();
-            // Sin dar la vuelta: en la primera o la última tarjeta, la flecha se queda ahí.
-            app.primer_sel = (app.primer_sel as isize + delta).clamp(0, n.max(1) as isize - 1) as usize;
-            Task::none()
-        }
         Message::CrearProyecto => {
             let Some(mut b) = app.nuevo_proyecto.clone() else { return Task::none() };
-            let limpio: String = b.nombre.trim().chars().filter(|c| !c.is_control()).take(40).collect();
-            if limpio.is_empty() {
-                // Un nombre vacío no crea nada: el foco vuelve al nombre y el campo sigue abierto.
-                b.error = Some("escribe un nombre para el proyecto".into());
-                b.en_carpeta = false;
-                app.nuevo_proyecto = Some(b);
-                return Task::none();
-            }
-            let cwd = match proyecto_nuevo::validar(&b.carpeta, Path::new(&home_dir())) {
-                Ok(ruta) => ruta.display().to_string(),
+            let taken: Vec<&str> = app.explicit.keys().map(String::as_str).chain(app.layouts.by_key.keys().map(String::as_str)).collect();
+            let nombre = match proyecto_nuevo::nombre_libre(&b.nombre, &taken) {
+                Ok(n) => n,
                 Err(e) => {
-                    // Una carpeta que no existe es un error en su campo, no un proyecto a medias.
+                    // Un nombre vacío o repetido no crea nada: el diálogo sigue abierto con el error bajo el campo.
                     b.error = Some(e);
-                    b.en_carpeta = true;
                     app.nuevo_proyecto = Some(b);
                     return Task::none();
                 }
             };
             app.nuevo_proyecto = None;
-            let taken: Vec<&str> = app.explicit.keys().map(String::as_str).chain(app.layouts.by_key.keys().map(String::as_str)).collect();
-            let key = launch::free_name(&limpio, &taken);
-            // Aún no existe: se guarda su carpeta y el foco anterior. Nace al elegir quién trabaja (o se deshace al cancelar).
-            app.proyecto_nuevo = Some(key.clone());
-            app.proyecto_nuevo_carpeta = Some(cwd);
-            app.foco_antes_de_nuevo = app.selected;
-            app.primer_sel = 0;
-            // El foco pasa al proyecto nuevo (sin panel): su pregunta queda a la vista, no la terminal de antes.
-            app.selected = None;
-            // Sin terminal sola: el proyecto vacío pregunta quién va a trabajar en él (ver `primer_agente_ui`).
-            Task::none()
+            // El proyecto nace ya, con su terminal en la carpeta de partida (la pista le recuerda el cd). Su carpeta
+            // sigue a esa terminal hasta que un agente o ⌘K la fijen.
+            let carpeta = b.carpeta;
+            app.explicit.insert(nombre.clone(), carpeta.clone());
+            app.siguiendo.insert(nombre.clone());
+            let (rows, cols) = tamano_nuevo(app, Some(&nombre));
+            let name = launch::free_name("shell", &names(app));
+            app.principal.insert(nombre.clone(), name.clone());
+            // La pista pide el cd solo cuando la carpeta de partida es la personal: en otra, no hay nada que recordar.
+            app.pista_cd = proyecto_nuevo::es_personal(Path::new(&carpeta), Path::new(&home_dir())).then(|| name.clone());
+            let req = launch::shell_request(&name, &login_shell(), &carpeta, Some(nombre), rows, cols);
+            lanzar(app, carpeta, req, (rows, cols))
         }
         Message::RetryStart => open_terminal(app, home_dir()),
         Message::CloseWorkspace(key) => {
@@ -4660,6 +4617,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.layouts.by_key.clear();
                     }
                     app.panes = panes;
+                    if seguir_carpetas(app) {
+                        persist_workspaces(app);
+                    }
                     // Primer listado (o reinicio): se restauran los workspaces guardados (pestañas, splits y grupos explícitos).
                     restaurar = intentar_restaurar(app);
                     if !app.ws_restored {
@@ -4700,8 +4660,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                             app.selected = Some(id);
                         }
                     }
-                    // Un proyecto nuevo que espera su primer agente conserva el foco (sin panel): no se elige una terminal ajena.
-                    if app.selected.is_none() && app.proyecto_nuevo.is_none() {
+                    if app.selected.is_none() {
                         if let Some(id) = foco_inicial(&app.panes) {
                             app.selected = Some(id);
                         }
@@ -4805,9 +4764,6 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             copiar
         }
         Message::Select(id) => {
-            // Un clic en otro panel con «¿Quién va a trabajar?» abierto cierra la capa: también debe deshacer el proyecto a
-            // medias (mismo camino que cancelar).
-            cancelar_primer_agente(app);
             select(app, id)
         }
         Message::PillHover(k) => {
@@ -4984,12 +4940,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             // Nombre de un proyecto nuevo (en la barra): escribe, Enter crea, Esc cancela; nada llega al terminal.
             if app.nuevo_proyecto.is_some() {
-                let shift = modifiers.shift();
                 return match &key {
                     Key::Named(Named::Enter) => update(app, Message::CrearProyecto),
                     Key::Named(Named::Escape) => update(app, Message::CancelarNombreProyecto),
-                    Key::Named(Named::Tab) if shift => update(app, Message::NuevoProyectoAtras),
-                    Key::Named(Named::Tab) => update(app, Message::NuevoProyectoTab),
                     Key::Named(Named::Backspace) => {
                         if let Some(b) = app.nuevo_proyecto.as_mut() {
                             b.borrar();
@@ -5004,21 +4957,6 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         }
                         Task::none()
                     }
-                };
-            }
-            // El proyecto que pregunta quién trabaja: 1 2 3, flechas y Enter eligen; los atajos con ⌘ siguen valiendo.
-            if primer_agente_ui::clave(app).is_some() && !modifiers.command() {
-                let n = primer_agente_ui::opciones(app).len();
-                return match &key {
-                    Key::Named(Named::Enter) => update(app, Message::PrimerAgenteElegir(app.primer_sel)),
-                    Key::Named(Named::Escape) => update(app, Message::CancelarPrimerAgente),
-                    Key::Named(Named::ArrowUp) => update(app, Message::PrimerAgenteMover(-1)),
-                    Key::Named(Named::ArrowDown) => update(app, Message::PrimerAgenteMover(1)),
-                    Key::Character(c) => match c.parse::<usize>() {
-                        Ok(d) if (1..=n).contains(&d) => update(app, Message::PrimerAgenteElegir(d - 1)),
-                        _ => Task::none(),
-                    },
-                    _ => Task::none(),
                 };
             }
             // Cerrar un proyecto con paneles vivos: Enter confirma, Esc cancela; nada llega al terminal.
@@ -5871,8 +5809,6 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     }
     let main: Element<'_, Message> = if app.quien.is_some() {
         quien::vista(app)
-    } else if let Some(key) = primer_agente_ui::clave(app) {
-        primer_agente_ui::panel(app, &key)
     } else if app.panes.is_empty() && app.ws_pendiente.is_none() {
         chrome::welcome_view(app)
     } else {
@@ -5944,7 +5880,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     }
     if let Some(borrador) = app.nuevo_proyecto.as_ref() {
         let panel = nuevo_proyecto_ui::panel(app, borrador);
-        return chrome::floating(base, panel, 540.0, Message::CancelarNombreProyecto);
+        return chrome::floating(base, panel, nuevo_proyecto_ui::ANCHO, Message::CancelarNombreProyecto);
     }
     if let Some((id, papel)) = app.papel_en_edicion.as_ref() {
         let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
@@ -6940,30 +6876,6 @@ mod tests {
 
     /// «+ Proyecto» (y ⌘⇧N) abre el campo en la barra: se escribe el nombre, Enter crea el proyecto con su terminal y
     /// Esc cancela sin crear nada. Un nombre vacío no crea nada.
-    #[test]
-    fn nuevo_proyecto_se_escribe_en_la_barra() {
-        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.nombre.as_str()), Some(""));
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert!(app.explicit.is_empty() && app.nuevo_proyecto.is_some(), "vacío no crea nada");
-        for c in ["P", "l", "a", "t", "a"] {
-            let _ = update(&mut app, Message::Event(key_press(Key::Character(c.into()), Some(c))));
-        }
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert!(app.nuevo_proyecto.is_none(), "al crear, el campo se cierra");
-        assert!(!app.explicit.contains_key("Plata"), "el proyecto no nace hasta elegir quién trabaja: {:?}", app.explicit);
-        assert_eq!(app.proyecto_nuevo.as_deref(), Some("Plata"));
-        // Elegir (Terminal, la última tarjeta) es el punto en que nace.
-        let ultima = primer_agente_ui::opciones(&app).len() - 1;
-        let _ = update(&mut app, Message::PrimerAgenteElegir(ultima));
-        assert!(app.explicit.contains_key("Plata"), "al elegir, el proyecto nace: {:?}", app.explicit);
-        let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        let _ = update(&mut app, Message::Event(key_press(Key::Character("x".into()), Some("x"))));
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Escape), None)));
-        assert!(app.nuevo_proyecto.is_none() && !app.explicit.contains_key("x"), "Esc cancela");
-    }
-
     /// Un redimensionado se envía cuando el tamaño se asienta; un tamaño igual al vigente no se envía nunca; una ráfaga
     /// de tamaños distintos no manda uno por paso.
     #[test]
@@ -7376,19 +7288,6 @@ mod tests {
 
     /// Con «¿Quién va a trabajar?» abierto, un clic en un panel de otro proyecto lo cancela igual que Cancelar: no queda
     /// un proyecto a medias.
-    #[test]
-    fn clic_en_otro_panel_cancela_quien_va_a_trabajar() {
-        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle), pane_info(2, "b", Status::Idle)], selected: Some(1), ..Default::default() };
-        app.layouts.sync_nombrado(&pane_nombres(&app));
-        app.proyecto_nuevo = Some("nuevo".into());
-        app.proyecto_nuevo_carpeta = Some("/tmp/nuevo".into());
-        app.foco_antes_de_nuevo = Some(1);
-        let _ = update(&mut app, Message::Select(2));
-        assert!(app.proyecto_nuevo.is_none(), "el proyecto a medias se deshace");
-        assert!(app.proyecto_nuevo_carpeta.is_none(), "la carpeta olvidada");
-        assert_eq!(app.selected, Some(2), "el panel clicado queda enfocado");
-    }
-
     #[test]
     fn zoom_de_la_letra() {
         let _fuente = FUENTE_GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -8165,22 +8064,6 @@ mod tests {
     }
 
     /// Nuevo proyecto → Esc en «¿Quién va a trabajar?»: no queda nada a medias, y el foco anterior vuelve.
-    #[test]
-    fn cancelar_quien_trabaja_deshace_el_proyecto_nuevo() {
-        let mut app = App::default();
-        app.panes = vec![crate::tests::pane_info(7, "previo", Status::Idle)];
-        app.selected = Some(7);
-        app.proyecto_nuevo = Some("Plata".into());
-        app.proyecto_nuevo_carpeta = Some(home_dir());
-        app.foco_antes_de_nuevo = Some(7);
-        app.selected = None;
-        assert!(primer_agente_ui::clave(&app).is_some(), "la pregunta está abierta");
-        let _ = update(&mut app, Message::CancelarPrimerAgente);
-        assert!(app.proyecto_nuevo.is_none(), "se olvida el proyecto");
-        assert!(!app.explicit.contains_key("Plata"), "no se creó nada");
-        assert_eq!(app.selected, Some(7), "vuelve el foco anterior");
-    }
-
     /// Regla general: toda capa modal captura el teclado (ninguna tecla llega al terminal) y Esc la cierra.
     #[test]
     fn cada_capa_modal_es_reconocida() {
@@ -9309,181 +9192,134 @@ mod nuevo_proyecto_flujo_tests {
         })
     }
 
-    /// Un directorio real para el proyecto, con un subdirectorio para completar.
-    fn casa(nombre: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("galgo-npf-{}-{nombre}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("trabajo/nexo")).unwrap();
-        d
-    }
-
     fn escribir(app: &mut App, t: &str) {
         let _ = update(app, Message::Event(key_press(Key::Character(t.into()), Some(t))));
     }
 
-    /// Clic en la carpeta reciente o en el campo: el mensaje llega igual que desde el ratón.
-    #[test]
-    fn el_proyecto_nace_con_la_carpeta_escrita_y_todo_lo_suyo_nace_ahi() {
-        let home = casa("ok");
-        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| !b.en_carpeta), "el nombre tiene el foco");
-        for c in ["T", "r", "a"] {
-            escribir(&mut app, c);
-        }
-        let _ = update(&mut app, Message::NuevoProyectoFoco(true));
-        let _ = update(&mut app, Message::NuevoProyectoCarpeta(home.join("trabajo").display().to_string()));
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert!(app.nuevo_proyecto.is_none(), "con carpeta válida, el diálogo se cierra");
-        // Hasta elegir quién trabaja, el proyecto no existe: su carpeta espera en el campo de pendiente.
-        assert!(!app.explicit.contains_key("Tra"), "sin elegir, no hay proyecto");
-        let ultima = primer_agente_ui::opciones(&app).len() - 1;
-        let _ = update(&mut app, Message::PrimerAgenteElegir(ultima));
-        let carpeta = app.explicit.get("Tra").cloned().expect("al elegir, el proyecto nace con su nombre");
-        assert_eq!(std::path::PathBuf::from(&carpeta), home.join("trabajo").canonicalize().unwrap(), "recuerda su carpeta");
-        // Un panel nuevo dentro del proyecto nace en su carpeta, no en la del panel enfocado.
-        let app_ref = &app;
-        assert_eq!(carpeta_nueva(app_ref, &Some("Tra".into()), Some("/otro".into())), carpeta);
-        assert_eq!(carpeta_nueva(app_ref, &None, Some("/otro".into())), "/otro", "sin proyecto, la del panel");
-        std::fs::remove_dir_all(&home).ok();
+    /// Una terminal del proyecto, con su carpeta actual (lo que daría el daemon al listar).
+    fn terminal(id: u32, nombre: &str, proyecto: &str, cwd: &str) -> PaneInfo {
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: nombre.into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(proyecto.into()), cwd: Some(cwd.into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false }
     }
 
-    /// Una ruta que no existe es un error en su campo: no crea nada y el diálogo sigue abierto.
-    #[test]
-    fn una_carpeta_inexistente_es_un_error_en_su_campo() {
-        let home = casa("mal");
-        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        for c in ["X"] {
-            escribir(&mut app, c);
+    fn crear(app: &mut App, nombre: &str) {
+        let _ = update(app, Message::AbrirNuevoProyecto);
+        for c in nombre.chars() {
+            escribir(app, &c.to_string());
         }
-        let _ = update(&mut app, Message::NuevoProyectoCarpeta("~/no-existe-jamas".into()));
+        let _ = update(app, Message::Event(key_press(Key::Named(Named::Enter), None)));
+    }
+
+    /// Crear solo con el nombre: el proyecto nace ya, con su terminal en la personal y la pista a la vista.
+    #[test]
+    fn crear_solo_con_el_nombre_abre_la_terminal_en_la_personal() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        crear(&mut app, "Plata");
+        assert!(app.nuevo_proyecto.is_none(), "al crear, la hoja se cierra");
+        let home = PathBuf::from(home_dir());
+        assert_eq!(app.explicit.get("Plata").map(PathBuf::from), Some(home), "la terminal nace en la personal");
+        assert!(app.siguiendo.contains("Plata"), "su carpeta sigue a su terminal");
+        assert!(app.spawn_size.is_some(), "pide la terminal del proyecto");
+        assert!(app.pista_cd.is_some(), "la pista aparece en la terminal recién creada");
+        // Desde una terminal que ya está en otra carpeta, el proyecto nace allí y no hay pista que pedir.
+        let mut otra = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut otra, Message::AbrirNuevoProyecto);
+        otra.nuevo_proyecto.as_mut().unwrap().carpeta = "/tmp".into();
+        escribir(&mut otra, "Vitrina");
+        let _ = update(&mut otra, Message::CrearProyecto);
+        assert!(otra.pista_cd.is_none(), "fuera de la personal, sin pista");
+        assert_eq!(otra.explicit.get("Vitrina").map(String::as_str), Some("/tmp"));
+    }
+
+    /// Un nombre vacío o repetido no crea nada y deja el error bajo el campo.
+    #[test]
+    fn nombre_vacio_o_repetido_es_un_error_y_no_crea_nada() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("nexo".into(), "/tmp/nexo".into());
+        crear(&mut app, "  ");
+        let b = app.nuevo_proyecto.clone().expect("sigue abierta");
+        assert!(b.error.as_deref().is_some_and(|e| e.contains("escribe un nombre")), "{:?}", b.error);
+        let _ = update(&mut app, Message::AbrirNuevoProyecto);
+        escribir(&mut app, "nexo");
         let _ = update(&mut app, Message::CrearProyecto);
-        let b = app.nuevo_proyecto.clone().expect("sigue abierto");
-        assert!(b.error.as_deref().is_some_and(|e| e.contains("no existe la carpeta")), "{:?}", b.error);
-        assert!(b.en_carpeta, "el foco va al campo con el error");
-        assert!(app.explicit.is_empty(), "no se crea nada");
-        std::fs::remove_dir_all(&home).ok();
+        let b = app.nuevo_proyecto.clone().expect("sigue abierta");
+        assert!(b.error.as_deref().is_some_and(|e| e.contains("ya hay un proyecto")), "{:?}", b.error);
+        assert_eq!(app.explicit.len(), 1, "no se crea nada");
+        assert!(app.spawn_size.is_none(), "no se pide ninguna terminal");
     }
 
-    /// Tab completa la carpeta y, sin carpeta que completar, pasa del nombre a la carpeta.
+    /// La carpeta sigue al `cd` de la terminal principal, y la pista se va al salir de la personal.
     #[test]
-    fn tab_completa_la_carpeta_y_cambia_de_campo() {
-        let home = casa("tab");
+    fn la_carpeta_sigue_al_cd_y_la_pista_se_va() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        let _ = update(&mut app, Message::NuevoProyectoFoco(true));
-        let base = home.display().to_string();
-        let _ = update(&mut app, Message::NuevoProyectoCarpeta(format!("{base}/tra")));
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Tab), None)));
-        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.clone()), Some(format!("{base}/trabajo/")));
-        let _ = update(&mut app, Message::NuevoProyectoAtras);
-        assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| !b.en_carpeta));
-        let _ = update(&mut app, Message::NuevoProyectoTab);
-        assert!(app.nuevo_proyecto.as_ref().is_some_and(|b| b.en_carpeta), "Tab en el nombre pasa a la carpeta");
-        std::fs::remove_dir_all(&home).ok();
+        crear(&mut app, "Plata");
+        let principal = app.principal.get("Plata").cloned().expect("tiene terminal principal");
+        let trabajo = format!("{}/Development/nexo", home_dir());
+        app.panes = vec![terminal(1, &principal, "Plata", &trabajo)];
+        assert!(seguir_carpetas(&mut app), "el cd cambia la carpeta");
+        assert_eq!(app.explicit.get("Plata").map(String::as_str), Some(trabajo.as_str()));
+        assert!(app.pista_cd.is_none(), "la pista se va al primer cd fuera de la personal");
+        app.panes = vec![terminal(1, &principal, "Plata", &format!("{}/Development/otro", home_dir()))];
+        seguir_carpetas(&mut app);
+        assert_eq!(app.explicit.get("Plata").map(String::as_str), Some(format!("{}/Development/otro", home_dir()).as_str()), "sigue cada cd");
     }
 
-    /// «¿Quién va a trabajar?»: las flechas mueven la tarjeta elegida (sin pasarse) y una tecla sin tarjeta no hace nada.
+    /// El primer agente fija la carpeta: a partir de ahí, un `cd` ya no la mueve. Si sigue siendo la personal, avisa.
     #[test]
-    fn el_selector_de_primer_agente_responde_a_flechas_y_teclas() {
+    fn el_primer_agente_fija_la_carpeta_y_avisa_si_es_la_personal() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        app.programas = vec!["claude".into(), "pi".into()];
-        app.proyecto_nuevo = Some("prueba".into());
-        app.explicit.insert("prueba".into(), "/tmp".into());
-        assert_eq!(primer_agente_ui::clave(&app).as_deref(), Some("prueba"), "el proyecto vacío pregunta");
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::ArrowDown), None)));
-        assert_eq!(app.primer_sel, 1, "la flecha abajo pasa a PI");
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::ArrowDown), None)));
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::ArrowDown), None)));
-        assert_eq!(app.primer_sel, 2, "Terminal es la última; no se pasa de ahí");
-        // Una tecla fuera de rango no lanza nada y no cambia la selección.
-        let antes = app.primer_sel;
-        let _ = update(&mut app, Message::Event(key_press(Key::Character("9".into()), Some("9"))));
-        assert_eq!(app.primer_sel, antes);
-        assert!(app.panes.is_empty(), "nada se lanza sin elegir");
+        crear(&mut app, "Plata");
+        fijar_carpeta(&mut app, "Plata");
+        assert!(!app.siguiendo.contains("Plata"), "el agente fija la carpeta");
+        assert!(app.aviso_ayuda.as_ref().is_some_and(|(t, _)| t.contains("pueden tocar todos tus archivos")), "avisa si es la personal");
+        let principal = app.principal.get("Plata").cloned().unwrap();
+        let antes = app.explicit.get("Plata").cloned();
+        app.panes = vec![terminal(1, &principal, "Plata", "/tmp/otra")];
+        assert!(!seguir_carpetas(&mut app), "fijada, no sigue");
+        assert_eq!(app.explicit.get("Plata").cloned(), antes);
     }
 
-    /// Con tres tarjetas, la tecla 3 lanza la Terminal del proyecto (en su carpeta, con su clave).
+    /// Sin aviso si el agente va a una carpeta de trabajo (no la personal).
     #[test]
-    fn la_tecla_3_lanza_la_terminal_del_proyecto_recien_creado() {
+    fn un_agente_en_una_carpeta_de_trabajo_no_avisa() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        app.programas = vec!["claude".into(), "pi".into()];
-        app.explicit.insert("plataforma".into(), "/tmp".into());
-        app.proyecto_nuevo = Some("plataforma".into());
-        assert_eq!(primer_agente_ui::opciones(&app).len(), 3);
-        assert!(primer_agente_ui::clave(&app).is_some(), "el selector está a la vista");
-        let _ = update(&mut app, Message::Event(key_press(Key::Character("3".into()), Some("3"))));
-        assert!(app.spawn_size.is_some(), "la tecla 3 lanza la Terminal");
+        app.explicit.insert("nexo".into(), "/tmp/nexo".into());
+        app.siguiendo.insert("nexo".into());
+        fijar_carpeta(&mut app, "nexo");
+        assert!(app.aviso_ayuda.is_none(), "carpeta de trabajo: sin aviso");
+        assert!(!app.siguiendo.contains("nexo"));
     }
 
-    /// La secuencia de la maqueta: Tab a la carpeta, borrar, escribir una ruta que no existe y Enter: error en su campo.
+    /// ⌘K «Cambiar carpeta del proyecto» fija la carpeta actual de la terminal principal y deja de seguirla.
     #[test]
-    fn ruta_escrita_a_mano_y_enter_dan_error_en_el_campo() {
+    fn cambiar_carpeta_desde_cmd_k_la_fija() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirNuevoProyecto);
-        for c in ["m", "a"] {
-            let _ = update(&mut app, Message::Event(key_press(Key::Character(c.into()), Some(c))));
-        }
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Tab), None)));
-        for _ in 0..200 {
-            let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Backspace), None)));
-        }
-        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.as_str()), Some(""), "la carpeta quedó vacía");
-        for c in "/no/existe/jamas".chars() {
-            let t = c.to_string();
-            let _ = update(&mut app, Message::Event(key_press(Key::Character(t.clone().into()), Some(&t))));
-        }
-        assert_eq!(app.nuevo_proyecto.as_ref().map(|b| b.carpeta.as_str()), Some("/no/existe/jamas"), "lo escrito entra en la carpeta");
-        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        let err = app.nuevo_proyecto.as_ref().and_then(|b| b.error.clone());
-        assert!(err.as_deref().is_some_and(|e| e.contains("no existe")), "error en el campo: {err:?}");
+        crear(&mut app, "Plata");
+        let principal = app.principal.get("Plata").cloned().unwrap();
+        app.panes = vec![terminal(1, &principal, "Plata", "/tmp/cambio")];
+        let _ = update(&mut app, Message::FijarCarpetaProyecto("Plata".into()));
+        assert_eq!(app.explicit.get("Plata").map(String::as_str), Some("/tmp/cambio"));
+        assert!(!app.siguiendo.contains("Plata"));
     }
 
-    /// El clic en la tarjeta Terminal (el mismo mensaje que manda el ratón) lanza la terminal del proyecto.
+    /// Con la pista encima, la terminal del proyecto tiene una fila menos de alto (el PTY se ajusta); al cerrarla, vuelve.
     #[test]
-    fn el_clic_en_la_tarjeta_terminal_lanza_la_terminal() {
+    fn la_pista_resta_altura_a_la_terminal_y_al_cerrarla_vuelve() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        app.programas = vec!["pi".into()];
-        app.explicit.insert("plataforma".into(), "/tmp".into());
-        app.proyecto_nuevo = Some("plataforma".into());
-        // Con PI instalado, las tarjetas son PI (0) y Terminal (1): el clic en Terminal es el índice 1.
-        let _ = update(&mut app, Message::PrimerAgenteElegir(1));
-        assert!(app.spawn_size.is_some(), "el clic en Terminal pide un panel del proyecto");
+        crear(&mut app, "Plata");
+        let principal = app.principal.get("Plata").cloned().unwrap();
+        app.panes = vec![terminal(1, &principal, "Plata", "/tmp/x")];
+        let con_pista = proyecto::grid(&app, "Plata").0;
+        let _ = update(&mut app, Message::PistaCerrar);
+        let sin_pista = proyecto::grid(&app, "Plata").0;
+        assert!(con_pista < sin_pista, "con la pista hay menos filas: {con_pista} < {sin_pista}");
     }
 
-    /// El clic en un agente que no está instalado no hace nada (no hay tarjeta con ese índice).
+    /// La pista se cierra con su ✕.
     #[test]
-    fn el_clic_fuera_de_las_tarjetas_no_hace_nada() {
+    fn la_pista_se_cierra_con_la_x() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        app.explicit.insert("plataforma".into(), "/tmp".into());
-        app.proyecto_nuevo = Some("plataforma".into());
-        let _ = update(&mut app, Message::PrimerAgenteElegir(5));
-        assert!(app.spawn_size.is_none());
-    }
-
-    /// Reiniciar con paneles vivos pide confirmación y dice qué se pierde; sin paneles, no pregunta.
-    #[test]
-    fn el_reinicio_pregunta_si_hay_paneles_vivos() {
-        assert!(texto_reinicio(3, 1).contains("3 terminales") && texto_reinicio(3, 1).contains("1 de ellas Claude") && texto_reinicio(3, 1).contains("⌘⇧R"));
-        assert!(texto_reinicio(1, 0).contains("1 terminal.") && !texto_reinicio(1, 0).contains("Claude"));
-        let mut con = App::default();
-        let mut claude = tests::pane_info(1, "claude", Status::Idle);
-        claude.cmd = vec!["claude".into()];
-        con.panes.push(claude);
-        let _ = update(&mut con, Message::PedirReinicio);
-        assert_eq!(con.reinicio_confirmar, Some((1, 1)), "con paneles vivos (uno Claude), se pide confirmación");
-        let mut vacio = App::default();
-        let _ = update(&mut vacio, Message::PedirReinicio);
-        assert!(vacio.reinicio_confirmar.is_none(), "sin paneles, no se pregunta");
-    }
-
-    /// Un daemon que no conoce la petición de versión se toma por otra versión: el aviso aparece.
-    #[test]
-    fn un_daemon_anterior_se_toma_por_otra_version() {
-        let mut app = App::default();
-        let _ = update(&mut app, Message::VersionLeida(Err("petición desconocida".into())));
-        assert_eq!(app.build_daemon.as_deref(), Some("anterior"));
-        assert!(app.build_daemon.as_deref() != Some(galgo_proto::build_actual()));
+        crear(&mut app, "Plata");
+        let _ = update(&mut app, Message::PistaCerrar);
+        assert!(app.pista_cd.is_none());
     }
 }

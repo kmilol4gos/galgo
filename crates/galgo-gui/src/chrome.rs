@@ -608,8 +608,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     let cruz: Element<'a, Message> = mouse_area(text("×").size(14.0).color(theme::apagado())).on_press(Message::CloseWorkspace(key.clone())).into();
     fila = fila.push(Space::with_width(Length::Fixed(10.0))).push(container(cruz).width(Length::Fixed(12.0)).center_x(Length::Fixed(12.0)));
     // Foco: la pastilla del proyecto del panel enfocado lleva un borde de acento (el foco de teclado sigue al panel).
-    // Mientras su pregunta «¿Quién va a trabajar?» es lo que se ve, la píldora del proyecto vacío también lleva el acento.
-    let enfocado = focus_key(app).as_deref() == Some(key.as_str()) || primer_agente_ui::clave(app).as_deref() == Some(key.as_str());
+    let enfocado = focus_key(app).as_deref() == Some(key.as_str());
     let pastilla = container(fila)
         .padding([0, 10])
         .height(Length::Fixed(TABS_H - 14.0))
@@ -773,9 +772,7 @@ fn items_de_pestanas(app: &App) -> Vec<Item<'_>> {
         agrupados.push(key.as_str());
         let visible = app.alias.get(key).cloned().unwrap_or_else(|| key.clone());
         let ancho = 90.0 + ANCHO_CHAR * visible.chars().count().min(18) as f32;
-        // Activa mientras su pregunta de «¿Quién va a trabajar?» es lo que se ve.
-        let activa = primer_agente_ui::clave(app).as_deref() == Some(key.as_str());
-        items.push(Item { el: group_pill(app, key.clone(), Vec::new()), ancho, activa });
+        items.push(Item { el: group_pill(app, key.clone(), Vec::new()), ancho, activa: false });
     }
     items
 }
@@ -835,12 +832,8 @@ pub fn pestanas_fila(app: &App) -> Element<'_, Message> {
     container(pestanas).width(Length::Fill).height(Length::Fixed(PILL_ROW_H)).align_y(Alignment::Center).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 8.0, right: 8.0 }).into()
 }
 
-/// Lo que dice la barra tras «galgo. │»: con «¿Quién va a trabajar?» abierto, el nombre del proyecto nuevo (no el foco,
-/// que aún es «/»); si no, «proyecto / agente».
+/// Lo que dice la barra tras «galgo. │»: «proyecto / agente».
 pub fn migas_texto(app: &App) -> String {
-    if let Some(key) = primer_agente_ui::clave(app) {
-        return key;
-    }
     let focus_proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
     let agente = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
     format!("{focus_proyecto} / {agente}")
@@ -961,6 +954,35 @@ fn node_view<'a>(app: &'a App, node: &'a layout::Node, split: bool, path: &mut l
     }
 }
 
+/// ¿Muestra este panel la pista de «cd» (terminal recién creada de un proyecto en la personal)?
+pub fn pista_de(app: &App, id: u32) -> bool {
+    app.pista_cd.as_deref().is_some_and(|n| app.panes.iter().any(|p| p.id == id && p.name == n))
+}
+
+/// La pista de una terminal recién creada: una tarjeta discreta arriba, con su ×.
+pub fn pista_cd_view<'a>() -> Element<'a, Message> {
+    let cruz = button(text("×").size(theme::SMALL_SIZE + 1.0).color(theme::apagado())).on_press(Message::PistaCerrar).padding([0, 6]).style(theme::flat);
+    let fila = row![
+        text("Ve a la carpeta del proyecto con cd: galgo la recuerda para ti y para tus agentes.").size(theme::SMALL_SIZE).color(theme::texto_suave()),
+        Space::with_width(Length::Fill),
+        cruz,
+    ]
+    .align_y(iced::Alignment::Center);
+    // Arriba a la izquierda, a la altura del texto de la terminal: no tapa nada (la terminal empieza debajo).
+    container(fila)
+        .padding([0, 10])
+        .width(Length::Fill)
+        .height(Length::Fixed(proyecto::PISTA_H))
+        .align_y(iced::alignment::Vertical::Center)
+        .style(theme::surface(theme::lateral()))
+        .into()
+}
+
+/// ¿La pista de «cd» está en un panel de este proyecto? En la vista de proyecto ocupa su fila encima de la terminal.
+pub fn pista_en_proyecto(app: &App, key: &str) -> bool {
+    app.pista_cd.as_deref().is_some_and(|n| app.panes.iter().any(|p| p.name == n && p.workspace.as_deref() == Some(key)))
+}
+
 /// Un panel: el enfocado con su vista congelada y su cursor; los demás, con la última pantalla que llegó, sin cursor
 /// y atenuados (como Ghostty), para que se vea dónde va el teclado. En un split, el enfocado lleva un borde de acento.
 fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
@@ -999,6 +1021,13 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
             stack(vec![inner, barra.into()]).into()
         }
         _ => inner,
+    };
+    // La terminal recién creada de un proyecto enseña cómo fijar su carpeta (con cd); la pista se va sola al primer cd fuera
+    // de la personal, o con su ×.
+    let inner: Element<'_, Message> = if pista_de(app, id) {
+        stack(vec![inner, pista_cd_view()]).into()
+    } else {
+        inner
     };
     // Cabecera del panel: icono, proceso y cwd tenues; a la derecha, las acciones (solo en el panel enfocado).
     let pane = app.panes.iter().find(|p| p.id == id);
@@ -1704,18 +1733,6 @@ mod carpeta_proyecto_tests {
         let ids_cerrados: Vec<u32> = cerrados.iter().map(|p| p.id).collect();
         assert_eq!(ids_vivos, vec![3, 2], "solo los vivos, por prioridad");
         assert_eq!(ids_cerrados, vec![1], "el cerrado aparte");
-    }
-
-    /// «¿Quién va a trabajar?» abierto: la barra nombra el proyecto que se crea, no el foco de antes («/»).
-    #[test]
-    fn la_barra_nombra_el_proyecto_que_elige_agente() {
-        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        app.programas = vec!["claude".into()];
-        app.proyecto_nuevo = Some("plataforma".into());
-        app.explicit.insert("plataforma".into(), "/tmp".into());
-        assert_eq!(migas_texto(&app), "plataforma", "con el selector abierto");
-        app.proyecto_nuevo = None;
-        assert!(!migas_texto(&app).starts_with("plataforma"), "sin selector ya no nombra el proyecto nuevo");
     }
 
     /// El mapa no dice «aún no hay equipos» cuando la barra sí lista agentes: explica por qué no hay árbol.

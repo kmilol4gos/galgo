@@ -93,8 +93,6 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             pasos.into_iter().fold(Task::none(), |antes, paso| antes.chain(paso))
         }
         "elegir" => Task::done(Message::MenuElegir(resto.trim().parse().unwrap_or(0))),
-        // La carpeta del diálogo de proyecto nuevo, de una vez (borrar letra a letra tarda más que una captura).
-        "carpeta" => Task::done(Message::NuevoProyectoCarpeta(resto.trim().to_string())),
         "paleta" => Task::done(Message::PaletteRun(resto.trim().parse().unwrap_or(0))),
         "buscar" => Task::done(Message::PaletteQuery(resto.to_string())),
         "agregar" => Task::done(Message::AbrirMenu(Menu::Agregar)),
