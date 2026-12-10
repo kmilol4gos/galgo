@@ -2126,7 +2126,19 @@ fn send_text(app: &mut App, text: String) {
     } else {
         Request::Send { pane: id.to_string(), text, enter: false }
     };
+    #[cfg(test)]
+    {
+        ENVIADOS.with(|e| e.borrow_mut().push(req));
+        return;
+    }
+    #[allow(unreachable_code)]
     let _ = outbox().send(req);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// En los tests, lo que `send_text` mandaría al daemon (en orden), sin hablar con ninguno.
+    static ENVIADOS: std::cell::RefCell<Vec<Request>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Quita la selección y su copia congelada.
@@ -3527,7 +3539,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Ordenes(lineas) => {
             #[cfg(feature = "pruebas")]
-            return Task::batch(lineas.iter().map(|l| pruebas::ejecutar(l)));
+            return pruebas::ejecutar_lineas(&lineas);
             #[cfg(not(feature = "pruebas"))]
             {
                 let _ = lineas;
@@ -8713,6 +8725,41 @@ mod tests {
         let mut paleta = App::default();
         paleta.palette = Some(String::new());
         assert!(capa_modal(&paleta));
+    }
+
+    /// Teclear rápido: cada tecla llega a `update` por separado (como las entrega la ventana) y sale hacia el daemon en
+    /// el mismo orden, por la cola única de `outbox` (que solo junta texto seguido y nunca adelanta un Enter).
+    #[test]
+    fn teclear_rapido_llega_al_daemon_en_orden() {
+        ENVIADOS.with(|e| e.borrow_mut().clear());
+        let mut app = App::default();
+        app.selected = Some(3);
+        let tecla = |c: &str| {
+            let (key, text) = if c == "\r" { (Key::Named(Named::Enter), "\r") } else if c == " " { (Key::Named(Named::Space), " ") } else { (Key::Character(c.into()), c) };
+            Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: Some(text.into()),
+            }))
+        };
+        for c in "echo hola\recho otra\r".chars() {
+            let _ = update(&mut app, tecla(&c.to_string()));
+        }
+        let enviados = coalesce(ENVIADOS.with(|e| e.take()));
+        let flujo: String = enviados
+            .iter()
+            .map(|r| match r {
+                Request::Send { pane, text, enter } => {
+                    assert_eq!(pane, "3");
+                    if *enter { format!("{text}⏎") } else { text.clone() }
+                }
+                otra => panic!("petición inesperada: {otra:?}"),
+            })
+            .collect();
+        assert_eq!(flujo, "echo hola⏎echo otra⏎");
     }
 
     /// El mapa se cierra con Esc y no deja pasar la tecla al terminal de detrás (el «^[» que se colaba).

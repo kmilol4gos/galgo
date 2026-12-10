@@ -48,8 +48,8 @@ echo "prueba en $T"
 abrir_gui; sleep 4
 # Una terminal creada desde la app (⌘T) con un trabajo propio.
 orden "tecla cmd+t"; sleep 3
-# El trabajo se le da con `galgo send`: el texto que teclea la GUI de pruebas llega a veces desordenado (fallo aparte).
-"$G" send shell "while :; do date +%s >> $T/shell.log; sleep 1; done" >/dev/null; sleep 3
+orden "enfocar shell"; sleep 1
+orden "texto while :; do date +%s >> $T/shell.log; sleep 1; done"; orden "tecla enter"; sleep 3
 prueba "la app está abierta con sus paneles" kill -0 "$GUIPID"
 D1=$(daemon_pid); L1=$(paneles)
 echo "  paneles: $L1"

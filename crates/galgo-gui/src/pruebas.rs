@@ -64,6 +64,12 @@ pub fn ordenes_nuevas() -> Vec<String> {
 }
 
 /// Ejecuta una orden (del guion o del archivo de órdenes).
+/// Las órdenes leídas de una vez, una tras otra: con `Task::batch` corrían en paralelo y el `tecla enter` que sigue a
+/// un `texto` (una cadena de teclas) se colaba tras su primera letra.
+pub fn ejecutar_lineas(lineas: &[String]) -> Task<Message> {
+    lineas.iter().fold(Task::none(), |antes, l| antes.chain(ejecutar(l)))
+}
+
 pub fn ejecutar(linea: &str) -> Task<Message> {
     let linea = linea.to_string();
     let (orden, resto) = linea.split_once(' ').unwrap_or((linea.as_str(), ""));
@@ -229,4 +235,34 @@ fn pulsar(key: Key, modifiers: Modifiers, text: Option<String>) -> Message {
         modifiers,
         text: text.map(Into::into),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::futures::StreamExt;
+
+    /// Lo que teclean las órdenes, en el orden en que la GUI recibe las teclas.
+    fn tecleado(lineas: &[&str]) -> String {
+        let lineas: Vec<String> = lineas.iter().map(|l| l.to_string()).collect();
+        let Some(flujo) = iced_runtime::task::into_stream(ejecutar_lineas(&lineas)) else { return String::new() };
+        let acciones: Vec<_> = iced::futures::executor::block_on(flujo.collect());
+        acciones
+            .into_iter()
+            .filter_map(|a| match a {
+                iced_runtime::Action::Output(Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { text, .. }))) => {
+                    text.map(|t| t.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn las_ordenes_leidas_juntas_teclean_en_orden() {
+        // Antes: `texto` (una cadena de teclas) y `tecla enter` iban en paralelo; el Enter se colaba tras la primera
+        // letra y la shell recibía «e», Enter, «cho hola».
+        assert_eq!(tecleado(&["texto echo hola", "tecla enter"]), "echo hola\r");
+        assert_eq!(tecleado(&["texto ab", "texto cd", "tecla enter", "texto ef"]), "abcd\ref");
+    }
 }
