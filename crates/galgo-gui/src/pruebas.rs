@@ -150,6 +150,18 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             use iced::mouse;
             Task::done(Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(v[0], v[1]) })))
         }
+        "clic" => {
+            let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            if v.len() != 2 {
+                eprintln!("guion: clic X Y");
+                return Task::none();
+            }
+            use iced::mouse;
+            let mover = Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(v[0], v[1]) }));
+            let pulsa = Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)));
+            let suelta = Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)));
+            Task::done(mover).chain(Task::done(pulsa)).chain(Task::done(suelta))
+        }
         "derecho" => {
             let v: Vec<f32> = resto.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             if v.len() != 2 {
