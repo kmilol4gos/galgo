@@ -16,6 +16,16 @@ pub fn connect() -> Result<UnixStream> {
     if let Ok(s) = UnixStream::connect(&path) {
         return Ok(s);
     }
+    // Con servicio de launchd instalado, el daemon es suyo (no de quien lo pide): así cerrar la app no lo mata.
+    if crate::servicio::instalado() && crate::servicio::arrancar() {
+        for _ in 0..1000 {
+            std::thread::sleep(Duration::from_millis(5));
+            if let Ok(s) = UnixStream::connect(&path) {
+                return Ok(s);
+            }
+        }
+        bail!("el servicio de launchd no respondió en {}; mira ~/.galgo/galgod.log", path.display());
+    }
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     std::fs::create_dir_all(dir)?;
     let log_path = dir.join("galgod.log");
@@ -48,6 +58,11 @@ pub fn connect() -> Result<UnixStream> {
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
     let tail = log.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
     bail!("el daemon no respondió en {}; log {}:\n{}", path.display(), log_path.display(), tail)
+}
+
+/// Hay un daemon que acepta conexiones en el socket de esta galgo.
+pub fn conectable() -> bool {
+    UnixStream::connect(socket_path()).is_ok()
 }
 
 /// El `galgod` que arranca un `galgo` o `galgo-mcp`: el hermano del ejecutable **resuelto**. Si `~/.galgo/bin/galgo` es un

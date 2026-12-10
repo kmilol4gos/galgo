@@ -14,6 +14,7 @@ pub fn build_actual() -> &'static str {
 pub mod opencode;
 pub mod orquestacion;
 pub mod panico;
+pub mod servicio;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

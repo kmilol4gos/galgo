@@ -26,6 +26,16 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ServicioCmd {
+    /// Escribe ~/Library/LaunchAgents/dev.galgo.daemon.plist y lo carga. No detiene un daemon que ya corra.
+    Instalar,
+    /// Descarga el servicio y borra su plist.
+    Desinstalar,
+    /// Si está instalado, cargado y si el daemon responde.
+    Estado,
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Crea un panel que ejecuta un comando: galgo spawn nombre -- claude
     Spawn {
@@ -117,6 +127,11 @@ enum Cmd {
     },
     /// Detiene el daemon.
     Stop,
+    /// El daemon como servicio de launchd (macOS): cerrar la app no lo para. `instalar` escribe el plist y lo carga.
+    Servicio {
+        #[command(subcommand)]
+        accion: ServicioCmd,
+    },
     /// Qué agentes están instalados según el PATH del daemon.
     Programas,
     /// Iteración automática de los proyectos (vuelta N/tope, en pausa, jefe, turno). Con `seguir` o `parar`, la persona
@@ -359,6 +374,45 @@ fn orquestacion_argv(cmd: &[String], name: &str, rol: &str) -> Result<Vec<String
     galgo_proto::orquestacion::argv(cmd, name, rol, &mcp.to_string_lossy(), &sock.to_string_lossy(), &galgo).map_err(|e| anyhow::anyhow!(e))
 }
 
+/// `galgo servicio …`: el daemon fuera de la app (ver galgo_proto::servicio).
+fn servicio(accion: &ServicioCmd) -> Result<()> {
+    use galgo_proto::servicio;
+    match accion {
+        ServicioCmd::Instalar => {
+            let galgod = galgo_proto::client::ruta_galgod(&std::env::current_exe()?);
+            let socket = socket_path();
+            let log = socket.parent().unwrap_or(std::path::Path::new(".")).join("galgod.log");
+            // Lo que el daemon necesita de la shell: sin el PATH de la persona, los agentes no se encuentran.
+            let mut env: Vec<(String, String)> = Vec::new();
+            for k in ["PATH", "HOME", "LANG", "SHELL", "USER", "GALGO_SOCKET", "CLAUDE_CONFIG_DIR", "ZDOTDIR"] {
+                if let Ok(v) = std::env::var(k) {
+                    env.push((k.into(), v));
+                }
+            }
+            let ruta = servicio::instalar(&galgod, &log, &env).map_err(|e| anyhow::anyhow!(e))?;
+            println!("servicio instalado: {}", ruta.display());
+            if UnixStream::connect(&socket).is_ok() && !servicio::cargado() {
+                println!("aviso: ya hay un daemon en marcha, lanzado sin servicio: sigue hasta que se pare. Con `galgo stop`, el servicio lo arranca de nuevo (los agentes con sesión vuelven solos).");
+            } else if !galgo_proto::client::conectable() {
+                println!("el servicio arrancará con el siguiente uso de galgo");
+            }
+            Ok(())
+        }
+        ServicioCmd::Desinstalar => {
+            servicio::desinstalar().map_err(|e| anyhow::anyhow!(e))?;
+            println!("servicio desinstalado (el daemon en marcha sigue hasta que se pare)");
+            Ok(())
+        }
+        ServicioCmd::Estado => {
+            println!("etiqueta:   {}", servicio::etiqueta());
+            println!("plist:      {} ({})", servicio::ruta_plist().display(), if servicio::instalado() { "instalado" } else { "no instalado" });
+            println!("launchd:    {}", if servicio::cargado() { "cargado" } else { "no cargado" });
+            println!("daemon:     {}", if UnixStream::connect(socket_path()).is_ok() { "responde" } else { "no responde" });
+            Ok(())
+        }
+    }
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     match &cli.cmd {
@@ -410,6 +464,7 @@ fn run() -> Result<()> {
         Cmd::Skill { action } => return skill::run(action),
         Cmd::Env { action } => return env::run(action),
         Cmd::Usage(args) => return usage_cmd::run(args, cli.json),
+        Cmd::Servicio { accion } => return servicio(accion),
         _ => {}
     }
     let req = match &cli.cmd {
@@ -501,7 +556,7 @@ fn run() -> Result<()> {
             };
             Request::Worktree { pane: pane.clone(), action, confirm }
         }
-        Cmd::Hook { .. } | Cmd::Envolver { .. } | Cmd::PanelAgente { .. } | Cmd::Statusline { .. } | Cmd::Hooks { .. } | Cmd::Env { .. } | Cmd::Skill { .. } | Cmd::Usage(_) => unreachable!("se atienden antes"),
+        Cmd::Hook { .. } | Cmd::Envolver { .. } | Cmd::PanelAgente { .. } | Cmd::Statusline { .. } | Cmd::Hooks { .. } | Cmd::Env { .. } | Cmd::Skill { .. } | Cmd::Usage(_) | Cmd::Servicio { .. } => unreachable!("se atienden antes"),
     };
 
     // `stop` no necesita arrancar un daemon que no existe.
