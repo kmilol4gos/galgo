@@ -403,6 +403,19 @@ fn outbox() -> &'static mpsc::Sender<Request> {
 /// Texto que se envía al pegar. Se quitan TODOS los ESC (revisión 21): quitar solo `ESC[201~` una vez permitía que
 /// una carga anidada lo volviera a formar y cerrara el pegado antes de tiempo, y el portapapeles puede venir de un
 /// programa (OSC 52). Con bracketed paste activo el texto se envuelve en `ESC[200~ … ESC[201~`.
+/// Ctrl+V: lo que recibe el panel cuando ⌘V no encuentra texto en el portapapeles (los agentes pegan así la imagen).
+const PEGAR_IMAGEN: &str = "\x16";
+
+/// Lo que ⌘V envía al panel: el texto del portapapeles (como pegado) o, sin texto (una captura, una imagen), Ctrl+V,
+/// que es como Claude, OpenCode y PI leen la imagen del portapapeles por su cuenta. Así ⌘V pega imágenes como en otras
+/// terminales.
+fn que_pegar(text: Option<String>, bracketed: bool) -> String {
+    match text.filter(|t| !t.is_empty()) {
+        Some(t) => paste_bytes(&t, bracketed),
+        None => PEGAR_IMAGEN.to_string(),
+    }
+}
+
 fn paste_bytes(text: &str, bracketed: bool) -> String {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     // También el CSI de un byte (U+009B), que algunos programas interpretan como ESC[.
@@ -5580,10 +5593,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Paste(text) => {
             app.paste_pending = false;
             let bracketed = app.snap.as_ref().is_some_and(|s| s.bracketed_paste);
-            if let Some(t) = text.filter(|t| !t.is_empty()) {
+            if app.selected.is_some() {
+                let enviar = que_pegar(text, bracketed);
                 back_to_live(app);
-                resize_if_needed(app);
-                send_text(app, paste_bytes(&t, bracketed));
+                if enviar != PEGAR_IMAGEN {
+                    resize_if_needed(app);
+                }
+                send_text(app, enviar);
             }
             // Las teclas que llegaron durante el pegado van ahora, detrás de él.
             for bytes in std::mem::take(&mut app.key_queue) {
@@ -6637,6 +6653,13 @@ mod tests {
         assert_eq!(selected_cols(sel, 2, 10), Some((0, 9)));
         assert_eq!(selected_cols(sel, 3, 10), Some((0, 2)));
         assert_eq!(selected_cols(sel, 4, 10), None);
+    }
+
+    #[test]
+    fn cmd_v_sin_texto_envia_ctrl_v_para_la_imagen() {
+        assert_eq!(que_pegar(None, true), "\x16");
+        assert_eq!(que_pegar(Some(String::new()), false), "\x16");
+        assert_eq!(que_pegar(Some("hola".into()), false), "hola");
     }
 
     #[test]
