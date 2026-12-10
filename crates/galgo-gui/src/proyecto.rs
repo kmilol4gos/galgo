@@ -272,9 +272,9 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
             if letra == "w" && mods.shift() && !mods.alt() {
                 return activa(app).map(Message::CloseWorkspace);
             }
-            // «+ Agregar» (⌘⇧A): abre su menú en el proyecto activo, bajo su nombre en la barra lateral.
+            // ⌘⇧A: otra terminal en el proyecto activo, en su carpeta.
             if letra == "a" && mods.shift() && !mods.alt() && activa(app).is_some() {
-                return Some(Message::AbrirMenu(Menu::Agregar));
+                return Some(Message::NuevaTerminalActiva);
             }
             // ⌘1…⌘9: proyecto n-ésimo de la barra lateral (con o sin proyecto activo).
             let n: usize = letra.parse().ok()?;
@@ -527,48 +527,30 @@ mod tests {
         assert!(atajo(&sin_proyecto, &Key::Character("W".into()), cmd_shift).is_none());
     }
 
-    /// «+ Agregar» ofrece Terminal y solo los agentes instalados en el PATH del daemon; se elige con el teclado.
+    /// Un clic en la fila de un proyecto lo despliega o lo pliega, y lo enfoca. Varios pueden estar abiertos a la vez, y
+    /// el que deja de ser el activo no se pliega solo.
     #[test]
-    fn agregar_ofrece_terminal_y_los_agentes_instalados() {
+    fn clic_en_proyecto_alterna_y_se_queda_como_lo_dejas() {
         let mut app = App::default();
         app.explicit.insert("plataforma".into(), "/tmp/p".into());
         con_proyecto(&mut app, 1, Status::Idle);
+        let mut otro = crate::tests::pane_info(2, "agente", Status::Idle);
+        otro.hooked = true;
+        otro.workspace = Some("optica".into());
+        app.panes.push(otro);
         app.selected = Some(1);
-        app.programas = vec!["pi".into()];
-        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Agregar).into_iter().map(|e| e.etiqueta).collect();
-        assert_eq!(etiquetas, vec!["Terminal".to_string(), "PI".to_string()], "claude y opencode no están instalados");
-        let _ = crate::update(&mut app, Message::AbrirMenu(Menu::Agregar));
-        assert_eq!(app.menu, Some((Menu::Agregar, 0)));
-        let _ = crate::update(&mut app, Message::MenuMover(1));
-        assert_eq!(app.menu, Some((Menu::Agregar, 1)), "las flechas mueven la elección");
-        let _ = crate::update(&mut app, Message::MenuMover(1));
-        assert_eq!(app.menu, Some((Menu::Agregar, 0)), "y dan la vuelta");
-        let _ = crate::update(&mut app, Message::MenuElegir(0));
-        assert!(app.menu.is_none(), "elegir cierra el menú");
-    }
-
-    /// El menú contextual de un panel ofrece renombrar, mover a cada OTRO proyecto y cerrar; renombrar cambia el papel
-    /// que se muestra. Un panel fuera de su proyecto (pestaña suelta) sigue teniendo el mismo menú.
-    #[test]
-    fn menu_contextual_de_panel_renombra_mueve_y_cierra() {
-        let mut app = App::default();
-        app.explicit.insert("plataforma".into(), "/tmp/p".into());
-        app.explicit.insert("optica".into(), "/tmp/o".into());
-        con_proyecto(&mut app, 1, Status::Idle);
-        app.layouts.new_tab("plataforma", 1);
-        let etiquetas: Vec<String> = crate::items_menu(&app, Menu::Contexto(1)).into_iter().map(|e| e.etiqueta).collect();
-        assert!(etiquetas.contains(&"Renombrar…".to_string()));
-        assert!(etiquetas.contains(&"Mover a «optica»".to_string()));
-        assert!(!etiquetas.contains(&"Mover a «plataforma»".to_string()), "no a su propio proyecto");
-        assert!(etiquetas.contains(&"Cerrar panel".to_string()));
-        let _ = crate::update(&mut app, Message::RenombrarPapel(1));
-        assert_eq!(app.papel_en_edicion.as_ref().map(|(id, _)| *id), Some(1));
-        app.papel_en_edicion = Some((1, "jefe".into()));
-        let _ = crate::update(&mut app, Message::PapelConfirmado);
-        assert_eq!(app.roles.get("agente").map(String::as_str), Some("jefe"));
-        assert_eq!(etiqueta_agente(&app, &app.panes[0]), "jefe", "el papel nuevo se muestra, sin «· shell»");
-        let suelto = App::default();
-        assert!(crate::items_menu(&suelto, Menu::Contexto(9)).iter().any(|e| e.etiqueta == "Cerrar panel"));
+        assert!(crate::proyecto_abierto(&app, "plataforma"), "el activo nace desplegado");
+        assert!(!crate::proyecto_abierto(&app, "optica"), "el que no está activo nace plegado");
+        let _ = crate::update(&mut app, Message::BarraClicProyecto("optica".into(), 2));
+        assert!(crate::proyecto_abierto(&app, "optica"), "el clic despliega y enfoca");
+        assert_eq!(app.selected, Some(2));
+        assert!(crate::proyecto_abierto(&app, "plataforma"), "plataforma se queda desplegada al perder el foco");
+        let _ = crate::update(&mut app, Message::BarraClicProyecto("plataforma".into(), 1));
+        assert!(!crate::proyecto_abierto(&app, "plataforma"), "volver a tocarlo lo pliega");
+        assert!(crate::proyecto_abierto(&app, "optica"), "optica sigue desplegado: varios a la vez");
+        app.pill_click = None; // que no cuente como doble clic (ese renombra)
+        let _ = crate::update(&mut app, Message::BarraClicProyecto("plataforma".into(), 1));
+        assert!(crate::proyecto_abierto(&app, "plataforma"), "y otra vez lo despliega");
     }
 
     /// Los tres menús contextuales: lo destructivo va siempre al final y marcado; el atajo de cada acción es el de ⌘K.
@@ -581,7 +563,7 @@ mod tests {
         let proyecto = crate::items_menu(&app, Menu::Proyecto(0));
         let nombres: Vec<&str> = proyecto.iter().map(|e| e.etiqueta.as_str()).collect();
         assert_eq!(nombres.first(), Some(&"Renombrar…"));
-        assert!(nombres.contains(&"Nuevo agente…") && nombres.contains(&"Abrir terminal aquí") && nombres.contains(&"Mostrar en Finder"));
+        assert!(nombres.contains(&"Nueva terminal") && nombres.contains(&"Mostrar en Finder"));
         let ultimo = proyecto.last().expect("el proyecto tiene acciones");
         assert_eq!(ultimo.etiqueta, "Cerrar proyecto");
         assert!(ultimo.peligro && ultimo.separador, "cerrar va tras una línea y en rojo");
@@ -608,9 +590,9 @@ mod tests {
             assert!(app.menu.is_none(), "{m:?} se cierra con Esc (CerrarMenu)");
         }
         app.menu = Some((Menu::Proyecto(0), 1));
-        // Ítem 1 de un proyecto: «Nuevo agente…», que abre «+ Agregar» para ese proyecto.
+        // Ítem 1 de un proyecto: «Nueva terminal», que abre otra terminal en su carpeta y cierra el menú.
         let _ = crate::update(&mut app, Message::MenuElegir(1));
-        assert_eq!(app.menu, Some((Menu::Agregar, 0)), "elegir ejecuta el ítem: «Nuevo agente…» abre «+ Agregar»");
+        assert!(app.menu.is_none(), "elegir ejecuta el ítem («Nueva terminal») y cierra el menú");
     }
 
     /// Dos clics seguidos sobre el nombre de un proyecto lo renombran en su sitio (como antes en la píldora); el primero

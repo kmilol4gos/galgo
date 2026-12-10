@@ -287,9 +287,8 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
         let necesitan = agentes.iter().filter(|p| p.status == Status::Blocked).count();
         let trabajando = agentes.iter().any(|p| p.status == Status::Working);
         let activo = proyecto_foco.as_deref() == Some(project.name.as_str());
-        // Por defecto se despliegan el activo y los que te necesitan; `plegados` guarda los que el usuario ha cambiado.
-        let abierto_por_defecto = activo || necesitan > 0;
-        let plegado = abierto_por_defecto == app.plegados.contains(&project.name);
+        // Desplegado o plegado: lo que el usuario dijo con un clic en la fila, o por defecto el activo y los que te necesitan.
+        let plegado = !crate::proyecto_abierto(app, &project.name);
         if indice > 0 {
             // Aire entre grupos de proyectos: 8 px extra, como la maqueta.
             lista = lista.push(Space::with_height(8.0));
@@ -298,8 +297,8 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
         let primero = agentes.first().map(|p| p.id);
         let punto = if necesitan > 0 { theme::bloqueado() } else if trabajando { theme::trabajando() } else { theme::apagado() };
         // La flecha ocupa 12 px fijos (como la maqueta): el punto y el nombre quedan en su sitio aunque cambie el glifo.
-        let flecha = mouse_area(container(text(if plegado { "▸" } else { "▾" }).size(12.0).color(theme::apagado())).width(Length::Fixed(12.0)))
-            .on_press(Message::BarraPlegar(project.name.clone()));
+        // Solo indica el estado: el clic es de toda la fila (ver `BarraClicProyecto`).
+        let flecha = container(text(if plegado { "▸" } else { "▾" }).size(12.0).color(theme::apagado())).width(Length::Fixed(12.0));
         // Renombrando: el nombre se escribe en su sitio, con el cursor (Enter guarda, Esc cancela).
         let nombre: Element<'_, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == project.name) {
             Some((_, texto)) => text(format!("{texto}▏")).size(14.0).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
@@ -353,13 +352,12 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
             });
             lista = lista.push(mouse_area(celda).on_press(Message::BarraClicAgente(p.id)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(p.id))));
         }
-        let agregar = mouse_area(container(text("+ agente").size(12.0).color(theme::apagado())).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 42.0, right: 12.0 }).height(Length::Fixed(24.0)).align_y(Alignment::Center))
-            .on_press(Message::BarraAgregar(project.name.clone()));
+        // «+ terminal»: otra terminal en este proyecto, en su carpeta, sin preguntar. Solo bajo el proyecto activo.
+        let ruta = crate::ruta_o_casa(app, &project.name);
         if activo {
+            let agregar = mouse_area(container(text("+ terminal").size(12.0).color(theme::apagado())).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 42.0, right: 12.0 }).height(Length::Fixed(24.0)).align_y(Alignment::Center))
+                .on_press(Message::AbrirTerminalEn(project.name.clone(), ruta));
             lista = lista.push(agregar);
-            if let Some((Menu::Agregar, sel)) = app.menu.filter(|(m, _)| *m == Menu::Agregar) {
-                lista = lista.push(proyecto::menu_lista(app, Menu::Agregar, sel));
-            }
         }
     }
     let nuevo = theme::btn(
@@ -533,9 +531,6 @@ pub fn campo_dialogo<'a>(titulo: &str, etiqueta: &str, texto: &str, accion: &str
 /// y en rojo. «+ Agregar» no va aquí: vive bajo «+ agente», en la barra lateral.
 pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Message> {
     let Some((m, sel)) = app.menu else { return base };
-    if m == Menu::Agregar {
-        return base;
-    }
     let items = items_menu(app, m);
     if items.is_empty() {
         return base;

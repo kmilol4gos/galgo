@@ -659,8 +659,9 @@ struct App {
     drag_divider: Option<layout::Divider>,
     /// Arrastre del borde de la barra lateral (cambia su ancho).
     barra_arrastre: bool,
-    /// Proyectos plegados en la barra lateral (no muestran sus agentes).
-    plegados: std::collections::BTreeSet<String>,
+    /// Proyectos que el usuario ha desplegado (true) o plegado (false) con un clic en su fila. Sin entrada, por defecto
+    /// se despliegan el activo y los que te necesitan. Se guarda en gui-prefs.json («proyectos_abiertos»).
+    abiertos: BTreeMap<String, bool>,
     hover_divider: Option<(layout::Path, bool)>,
 }
 
@@ -744,9 +745,8 @@ enum Message {
     /// Borde de la barra lateral: empieza (`true`) o termina (`false`) el arrastre que cambia su ancho.
     BarraArrastre(bool),
     /// ▸/▾ de un proyecto: pliega o despliega sus agentes.
-    BarraPlegar(String),
-    /// «+ agente» de un proyecto: enfoca su terminal principal y abre el menú de agentes.
-    BarraAgregar(String),
+    /// «+ terminal» (⌘⇧A): otra terminal en el proyecto activo, en su carpeta.
+    NuevaTerminalActiva,
     PillHover(Option<String>),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
     RenombrarProyecto(String),
@@ -1073,7 +1073,7 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         ("k", true) => Some(Message::ClearScreen),
         (",", false) => Some(Message::OpenSettings),
         ("n", true) => Some(Message::OpenNewNamedWorkspace),
-        ("a", true) => Some(Message::AbrirMenu(Menu::Agregar)),
+        ("a", true) => Some(Message::NuevaTerminalActiva),
         ("t", false) => Some(Message::NewTab),
         ("w", false) => Some(Message::CloseFocused),
         ("w", true) => Some(Message::CerrarProyectoEnfocado),
@@ -1647,10 +1647,9 @@ fn pedir_mover(app: &mut App, ids: Vec<u32>, destino: String) -> Task<Message> {
     send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
 }
 
-/// Un menú de la interfaz: «+ Agregar» (en la barra lateral), y los contextuales de panel, proyecto y terminal.
+/// Un menú contextual: de panel, de proyecto o de terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
-    Agregar,
     /// Panel: clic derecho en su fila de la barra lateral, o en su pestaña.
     Contexto(u32),
     /// Proyecto: su posición en la barra lateral (clic derecho en su fila).
@@ -1702,6 +1701,32 @@ fn ruta_de_proyecto(app: &App, nombre: &str) -> Option<String> {
     sidebar::tree(&app.panes).into_iter().find(|p| p.name == nombre)?.workspaces.iter().flat_map(|w| w.panes.iter()).find_map(|p| p.cwd.clone())
 }
 
+/// Carpeta de un proyecto, o la de casa si no tiene ninguna (para abrir una terminal igualmente).
+fn ruta_o_casa(app: &App, nombre: &str) -> String {
+    ruta_de_proyecto(app, nombre).unwrap_or_else(home_dir)
+}
+
+/// Si un proyecto de la barra lateral está desplegado: lo que el usuario dijo con un clic manda; si no, por defecto se
+/// despliegan el activo y los que te necesitan.
+pub fn proyecto_abierto(app: &App, nombre: &str) -> bool {
+    if let Some(abierto) = app.abiertos.get(nombre) {
+        return *abierto;
+    }
+    let activo = proyecto_de_foco(app).as_deref() == Some(nombre);
+    let necesitan = sidebar::tree(&app.panes).into_iter().find(|p| p.name == nombre).map_or(0, |p| p.workspaces.iter().flat_map(|w| w.panes.iter()).filter(|p| p.status == Status::Blocked).count());
+    activo || necesitan > 0
+}
+
+/// Proyecto del panel enfocado, tal como lo marca la barra lateral (la primera parte de su workspace).
+pub fn proyecto_de_foco(app: &App) -> Option<String> {
+    app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string)
+}
+
+/// Guarda los proyectos desplegados o plegados por el usuario (gui-prefs.json).
+fn guardar_abiertos(app: &App) {
+    save_pref(app, "proyectos_abiertos", serde_json::json!(app.abiertos));
+}
+
 /// Texto seleccionado en el panel enfocado («» si no hay selección).
 fn seleccion_texto(app: &App) -> String {
     match (app.sel, shown(app)) {
@@ -1713,15 +1738,6 @@ fn seleccion_texto(app: &App) -> String {
 /// Ítems de un menú, en orden: lo que ejecuta `MenuElegir(i)` es el ítem i. «+ Agregar»: terminal y los agentes instalados.
 fn items_menu(app: &App, m: Menu) -> Vec<Entrada> {
     match m {
-        Menu::Agregar => {
-            let mut items = vec![entrada("Terminal", Message::NewTab).con_atajo("⌘T")];
-            for (programa, etiqueta) in [("claude", "Claude"), ("opencode", "OpenCode"), ("pi", "PI")] {
-                if app.programas.iter().any(|p| p == programa) {
-                    items.push(entrada(etiqueta, Message::AgregarAgente(programa.to_string())));
-                }
-            }
-            items
-        }
         Menu::Contexto(id) => {
             let mut items = vec![entrada("Renombrar…", Message::RenombrarPapel(id))];
             let actual = app.layouts.key_of(id);
@@ -1737,9 +1753,9 @@ fn items_menu(app: &App, m: Menu) -> Vec<Entrada> {
         }
         Menu::Proyecto(pos) => {
             let Some(nombre) = nombre_proyecto_en_barra(app, pos) else { return Vec::new() };
-            let mut items = vec![entrada("Renombrar…", Message::RenombrarProyecto(nombre.clone())), entrada("Nuevo agente…", Message::BarraAgregar(nombre.clone()))];
-            if let Some(ruta) = ruta_de_proyecto(app, &nombre) {
-                items.push(entrada("Abrir terminal aquí", Message::AbrirTerminalEn(nombre.clone(), ruta.clone())));
+            let ruta = ruta_o_casa(app, &nombre);
+            let mut items = vec![entrada("Renombrar…", Message::RenombrarProyecto(nombre.clone())), entrada("Nueva terminal", Message::AbrirTerminalEn(nombre.clone(), ruta.clone()))];
+            if ruta_de_proyecto(app, &nombre).is_some() {
                 items.push(entrada("Cambiar carpeta…", Message::FijarCarpetaProyecto(nombre.clone())));
                 items.push(entrada("Copiar ruta", Message::CopiarTexto(ruta.clone())).tras_linea());
                 items.push(entrada("Mostrar en Finder", Message::MostrarEnFinder(ruta)));
@@ -2247,6 +2263,13 @@ fn back_to_live(app: &mut App) {
 
 /// Selecciona un panel. Mirarlo no cambia su tamaño y lo deja sin marca de "sin leer".
 fn select(app: &mut App, id: u32) -> Task<Message> {
+    // El proyecto que pierde el foco se queda como estaba (desplegado si lo estaba): que no se pliegue solo.
+    if let Some(antes) = proyecto_de_foco(app) {
+        if !app.abiertos.contains_key(&antes) {
+            app.abiertos.insert(antes, true);
+            guardar_abiertos(app);
+        }
+    }
     // La búsqueda es de un panel: si se enfoca otro, se cierra.
     if app.buscar.as_ref().is_some_and(|b| b.pane != id) {
         app.buscar = None;
@@ -4952,10 +4975,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::BarraClicProyecto(nombre, id) => {
             let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == nombre && t.elapsed() < std::time::Duration::from_millis(500));
             if doble {
+                // El segundo clic de un doble clic renombra; el primero ya desplegó o plegó.
                 app.pill_click = None;
                 return update(app, Message::RenombrarProyecto(nombre));
             }
-            app.pill_click = Some((nombre, std::time::Instant::now()));
+            app.pill_click = Some((nombre.clone(), std::time::Instant::now()));
+            // Un clic alterna: pliega lo desplegado y despliega lo plegado; además lo enfoca.
+            let abierto = proyecto_abierto(app, &nombre);
+            app.abiertos.insert(nombre.clone(), !abierto);
+            guardar_abiertos(app);
             select(app, id)
         }
         Message::BarraClicAgente(id) => {
@@ -5479,21 +5507,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.barra_arrastre = on;
             Task::none()
         }
-        Message::BarraPlegar(key) => {
-            if !app.plegados.remove(&key) {
-                app.plegados.insert(key);
+        Message::NuevaTerminalActiva => match proyecto::activa(app) {
+            Some(nombre) => {
+                let ruta = ruta_o_casa(app, &nombre);
+                update(app, Message::AbrirTerminalEn(nombre, ruta))
             }
-            Task::none()
-        }
-        Message::BarraAgregar(key) => {
-            let primero = sidebar::tree(&app.panes).into_iter().find(|p| p.name == key).and_then(|p| p.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id));
-            let t = match primero {
-                Some(id) => select(app, id),
-                None => Task::none(),
-            };
-            app.menu = Some((Menu::Agregar, 0));
-            t
-        }
+            None => update(app, Message::NewTab),
+        },
         Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))) if app.drag_divider.is_some() => {
             // Al soltar el divisor, los paneles toman su tamaño nuevo.
             app.drag_divider = None;
@@ -6340,7 +6360,7 @@ fn main() -> iced::Result {
             let confianza = prefs::get(&prefs, "team_trust").unwrap_or_else(|| serde_json::json!({}));
             let zoom_guardado = prefs::get(&prefs, "zoom").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             ZOOM.store(zoom_guardado.clamp(ZOOM_MIN, ZOOM_MAX), std::sync::atomic::Ordering::Relaxed);
-            let app = App {
+            let mut app = App {
                 ajustes: ajustes_cargados,
                 error: aviso_roto.or_else(|| avisos_temas.first().map(|a| a.mensaje.clone())),
                 temas: temas_disponibles,
@@ -6355,6 +6375,9 @@ fn main() -> iced::Result {
                 ..Default::default()
             };
             traza("app creada (fuentes detectadas)");
+            if let Some(obj) = app.prefs_path.as_ref().and_then(|p| prefs::get(p, "proyectos_abiertos")).and_then(|v| v.as_object().cloned()) {
+                app.abiertos = obj.into_iter().filter_map(|(k, v)| v.as_bool().map(|b| (k, b))).collect();
+            }
             if let Some(w) = app.prefs_path.as_ref().and_then(|p| prefs::get(p, "barra_ancho")).and_then(|v| v.as_f64()) {
                 barra_ancho_set(w as f32);
             }
@@ -9570,24 +9593,24 @@ mod menu_escape_tests {
         }))
     }
 
-    /// El menú «+ Agregar» se cierra con Esc (su propia rama del teclado), también con un proyecto activo.
+    /// Un menú contextual se cierra con Esc (su propia rama del teclado), también con un proyecto activo.
     #[test]
     fn esc_cierra_el_menu_de_agregar() {
         let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
-        app.menu = Some((Menu::Agregar, 0));
+        app.menu = Some((Menu::Contexto(1), 0));
         let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
         assert!(app.menu.is_none(), "Esc debe cerrar el menú de agentes");
     }
 
-    /// Abierto como lo abre el usuario (⌘⇧A y su acción), Esc lo cierra y las teclas siguientes llegan al panel.
+    /// Abierto como lo abre el usuario, Esc lo cierra y las teclas siguientes llegan al panel.
     #[test]
     fn esc_cierra_el_menu_abierto_con_cmd_shift_a() {
         let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Contexto(1)));
         assert!(app.menu.is_some(), "la acción abre el menú");
         let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
         assert!(app.menu.is_none(), "Esc cierra el menú abierto por la acción");
-        let _ = update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Contexto(1)));
         let _ = update(&mut app, tecla(Key::Named(Named::ArrowDown)));
         let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
         assert!(app.menu.is_none(), "Esc cierra tras mover la selección");
@@ -9597,7 +9620,7 @@ mod menu_escape_tests {
     #[test]
     fn tras_cerrar_el_menu_cmd_k_y_cmd_d_actuan() {
         let mut app = App { window: (1200.0, 720.0), panes: vec![crate::tests::pane_info(1, "shell", Status::Idle)], selected: Some(1), ..Default::default() };
-        let _ = update(&mut app, Message::AbrirMenu(Menu::Agregar));
+        let _ = update(&mut app, Message::AbrirMenu(Menu::Contexto(1)));
         let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
         let cmd = |k: &str| Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Character(k.into()),
