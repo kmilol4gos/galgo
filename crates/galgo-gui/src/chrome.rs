@@ -538,7 +538,8 @@ pub fn menu_contexto_overlay<'a>(app: &'a App, base: Element<'a, Message>) -> El
     let mut lista = column![].spacing(0);
     for (i, e) in items.iter().enumerate() {
         if e.separador && i > 0 {
-            lista = lista.push(container(container(Space::with_height(1.0)).width(Length::Fill).style(theme::surface(theme::borde()))).padding([4, 6]));
+            let linea = container(Space::new(Length::Fill, Length::Fixed(1.0))).width(Length::Fill).height(Length::Fixed(1.0)).style(theme::surface(theme::borde_suave()));
+            lista = lista.push(container(linea).padding([4, 6]).width(Length::Fill));
         }
         let marcado = i == sel;
         let color = if e.peligro { theme::fallido() } else if marcado { theme::texto() } else { theme::texto_suave() };

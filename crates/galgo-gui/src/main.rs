@@ -4979,12 +4979,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 app.pill_click = None;
                 return update(app, Message::RenombrarProyecto(nombre));
             }
-            app.pill_click = Some((nombre.clone(), std::time::Instant::now()));
             // Un clic alterna: pliega lo desplegado y despliega lo plegado; además lo enfoca.
             let abierto = proyecto_abierto(app, &nombre);
             app.abiertos.insert(nombre.clone(), !abierto);
             guardar_abiertos(app);
-            select(app, id)
+            let tarea = select(app, id);
+            // El reloj del doble clic arranca al acabar este clic: lo que tarda enfocar no cuenta contra el segundo.
+            app.pill_click = Some((nombre, std::time::Instant::now()));
+            tarea
         }
         Message::BarraClicAgente(id) => {
             let clave = format!("panel:{id}");
@@ -4993,8 +4995,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 app.pill_click = None;
                 return update(app, Message::RenombrarPapel(id));
             }
+            let tarea = select(app, id);
             app.pill_click = Some((clave, std::time::Instant::now()));
-            select(app, id)
+            tarea
         }
         Message::PillPress(key) => {
             let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == key && t.elapsed() < std::time::Duration::from_millis(500));

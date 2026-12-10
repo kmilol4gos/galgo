@@ -124,6 +124,8 @@ pub const SOBRE_MARCA: Color = Color { r: 0.12, g: 0.10, b: 0.09, a: 1.0 };
 /// Fila o botón al pasar el puntero: a medio camino entre la barra y la selección.
 pub fn hover() -> Color { mezcla(paleta().lateral, paleta().seleccion, 0.5) }
 pub fn borde() -> Color { paleta().borde }
+/// Línea fina de separación dentro de los menús: el `--borde-suave` de la maqueta Calma (#2c2822).
+pub fn borde_suave() -> Color { Color::from_rgb8(0x2c, 0x28, 0x22) }
 pub fn texto() -> Color { paleta().texto }
 /// Texto de las filas no seleccionadas y de tercer nivel: el mismo tono apagado (cumple 4,5:1).
 pub fn texto_suave() -> Color { paleta().apagado }
