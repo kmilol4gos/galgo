@@ -415,7 +415,13 @@ fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
         Some(snap) => {
             let style = if app.focused { CursorStyle::Blink } else { CursorStyle::Idle };
             let resaltes = resaltes_de(app, snap);
-            screen_view(id, snap, app.sel, style, &resaltes)
+            let cuerpo = screen_view(id, snap, app.sel, style, &resaltes);
+            // La pista de «cd» de una terminal recién creada se ve también en la vista de proyecto.
+            if chrome::pista_de(app, id) {
+                iced::widget::Stack::with_children(vec![cuerpo, chrome::pista_cd_view()]).into()
+            } else {
+                cuerpo
+            }
         }
         None => chrome::vacio_terminal(),
     }
