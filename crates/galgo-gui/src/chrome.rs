@@ -281,12 +281,20 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     let titulo = container(text("PROYECTOS").size(11.0).font(peso(iced::font::Weight::Semibold)).color(theme::apagado())).padding(iced::Padding { top: 4.0, right: 12.0, bottom: 8.0, left: 12.0 });
     let mut lista = column![titulo].spacing(1);
     lista = lista.push(Space::with_height(4.0));
+    let mut indice = 0usize;
     for project in sidebar::tree(&app.panes) {
         let agentes: Vec<&PaneInfo> = project.workspaces.iter().flat_map(|w| w.panes.iter().copied()).collect();
         let necesitan = agentes.iter().filter(|p| p.status == Status::Blocked).count();
         let trabajando = agentes.iter().any(|p| p.status == Status::Working);
-        let plegado = app.plegados.contains(&project.name);
         let activo = proyecto_foco.as_deref() == Some(project.name.as_str());
+        // Por defecto se despliegan el activo y los que te necesitan; `plegados` guarda los que el usuario ha cambiado.
+        let abierto_por_defecto = activo || necesitan > 0;
+        let plegado = abierto_por_defecto == app.plegados.contains(&project.name);
+        if indice > 0 {
+            // Aire entre grupos de proyectos: 8 px extra, como la maqueta.
+            lista = lista.push(Space::with_height(8.0));
+        }
+        indice += 1;
         let primero = agentes.first().map(|p| p.id);
         let punto = if necesitan > 0 { theme::bloqueado() } else if trabajando { theme::trabajando() } else { theme::apagado() };
         // La flecha ocupa 12 px fijos (como la maqueta): el punto y el nombre quedan en su sitio aunque cambie el glifo.
@@ -337,8 +345,8 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
         }
         let agregar = mouse_area(container(text("+ agente").size(12.0).color(theme::apagado())).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 42.0, right: 12.0 }).height(Length::Fixed(24.0)).align_y(Alignment::Center))
             .on_press(Message::BarraAgregar(project.name.clone()));
-        lista = lista.push(agregar);
         if activo {
+            lista = lista.push(agregar);
             if let Some((Menu::Agregar, sel)) = app.menu.filter(|(m, _)| *m == Menu::Agregar) {
                 lista = lista.push(proyecto::menu_lista(app, Menu::Agregar, sel));
             }
@@ -359,12 +367,18 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     // Cuota: la más alta de las ventanas (5 h / 7 d).
     let ahora = now_secs();
     let filas: Vec<usage::LimitRow> = app.limits.iter().flat_map(|l| usage::limit_rows(l, ahora)).collect();
-    let valor = match filas.iter().map(|r| r.pct).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))) {
-        Some(max) => format!("{max:.0} %"),
-        None => "—".to_string(),
-    };
-    let pie = row![text("Cuota").size(12.0).color(theme::apagado()), Space::with_width(Length::Fill), text(valor).size(12.0).color(theme::apagado())].padding([8, 12]);
-    let cuerpo = column![scrollable(lista).height(Length::Fill), pie].padding([12, 8]).spacing(2).height(Length::Fill);
+    let cuerpo_lista = scrollable(lista).height(Length::Fill);
+    // Sin dato de cuota no hay fila (ni un guion): la lista ocupa todo el alto.
+    let cuerpo = match filas.iter().map(|r| r.pct).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))) {
+        Some(max) => {
+            let pie = row![text("Cuota").size(12.0).color(theme::apagado()), Space::with_width(Length::Fill), text(format!("{max:.0} %")).size(12.0).color(theme::apagado())].padding([8, 12]);
+            column![cuerpo_lista, pie]
+        }
+        None => column![cuerpo_lista],
+    }
+    .padding([12, 8])
+    .spacing(2)
+    .height(Length::Fill);
     let panel = container(cuerpo)
         .width(Length::Fixed(barra_ancho() - 1.0))
         .height(Length::Fill)

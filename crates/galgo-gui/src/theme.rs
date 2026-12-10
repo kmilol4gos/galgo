@@ -140,7 +140,7 @@ pub fn fallido() -> Color { paleta().fallido }
 pub fn libre() -> Color { paleta().libre }
 
 /// Velo bajo una capa flotante (no depende del tema).
-pub const SCRIM: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 };
+pub const SCRIM: Color = Color { r: 10.0 / 255.0, g: 9.0 / 255.0, b: 8.0 / 255.0, a: 0.55 };
 
 /// Fuente de la interfaz: proporcional, como el chrome de Rex. El monoespacio queda para el terminal y los datos
 /// técnicos (ramas, rutas), con `MONO`.
