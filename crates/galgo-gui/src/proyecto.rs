@@ -19,7 +19,6 @@ pub const COLUMNAS_MAX: f32 = 400.0;
 /// Margen mínimo a cada lado de la columna.
 pub const MARGEN_COLUMNA: f32 = 10.0;
 /// Entradas de la fila del equipo antes de «+N».
-pub const MAX_EQUIPO: usize = 5;
 
 /// Estado de un panel como lo ve la persona. Cada uno tiene forma y palabra; la forma no depende del color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -152,83 +151,8 @@ pub fn etiqueta_agente(app: &App, p: &PaneInfo) -> String {
     }
 }
 
-/// Un panel en la fila del equipo, como tarjeta (maqueta): su nombre y, debajo, su estado en palabras con la marca.
-/// Clic lo enfoca; clic derecho abre su menú. El enfocado lleva el borde de acento.
-fn entrada(app: &App, p: &PaneInfo) -> Element<'static, Message> {
-    let m = marca(p, app.attention.is_unread(p.id));
-    let seleccionado = app.selected == Some(p.id);
-    let nombre = etiqueta_agente(app, p);
-    // Nombre largo: se corta con «…» y el entero sale al pasar el puntero.
-    let corto = crate::sidebar::recortar(&nombre, 28);
-    let texto = text(corto.clone()).size(theme::BODY_SIZE).color(if seleccionado { theme::texto() } else { theme::texto_suave() });
-    let nombre_el: Element<'static, Message> = if corto != nombre {
-        iced::widget::tooltip(texto, container(text(nombre.clone()).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
-    } else {
-        texto.into()
-    };
-    // El estado se lee en palabras, sin color como única señal («sin datos» incluido).
-    let estado = row![forma(m), text(palabra(m)).size(theme::SMALL_SIZE).color(color(m))].spacing(6).align_y(Alignment::Center);
-    // Una sola línea: nombre y estado juntos, para que la terminal se quede con el alto.
-    let caja = row![nombre_el, estado].spacing(10).align_y(Alignment::Center).width(Length::Shrink);
-    let tarjeta = container(caja).padding([4, 12]).style(move |_| container::Style {
-        background: Some(iced::Background::Color(if seleccionado { theme::seleccion() } else { iced::Color::TRANSPARENT })),
-        border: iced::Border { color: if seleccionado { theme::acento() } else { theme::borde() }, width: 1.0, radius: 10.0.into() },
-        ..Default::default()
-    });
-    mouse_area(tarjeta).on_press(Message::Select(p.id)).on_right_press(Message::AbrirMenu(Menu::Contexto(p.id))).into()
-}
-
-/// Fila del equipo: una entrada por panel. Con más de `MAX_EQUIPO`, «+N» despliega la lista completa en vertical.
-/// Con un solo panel no hay fila.
-pub fn fila_equipo(app: &App, key: &str) -> Option<Element<'static, Message>> {
-    let paneles = paneles_de(app, key);
-    // Siempre visible dentro de un proyecto (también con un solo panel): ahí está «+ Agregar».
-    let contenido: Element<'static, Message> = if app.equipo_extra {
-        let mut lista = column![].spacing(2);
-        for p in &paneles {
-            lista = lista.push(entrada(app, p));
-        }
-        lista.into()
-    } else {
-        let mut fila = row![].spacing(10).align_y(Alignment::Center);
-        for p in paneles.iter().take(MAX_EQUIPO) {
-            fila = fila.push(entrada(app, p));
-        }
-        if paneles.len() > MAX_EQUIPO {
-            let mas = paneles.len() - MAX_EQUIPO;
-            let boton = theme::btn(text(format!("+{mas}")).size(theme::SMALL_SIZE).color(theme::texto_suave()))
-                .padding([5, 10])
-                .on_press(Message::ProyectoExtra);
-            fila = fila.push(boton);
-        }
-        fila.push(agregar_boton(app)).into()
-    };
-    let mut pila = column![contenido].spacing(0);
-    if let Some((Menu::Agregar, sel)) = app.menu.filter(|(m, _)| *m == Menu::Agregar) {
-        pila = pila.push(menu_lista(app, Menu::Agregar, sel));
-    }
-    // Alineada con el texto de la terminal: el mismo borde que la columna.
-    let fila = container(pila).padding(iced::Padding { top: 4.0, bottom: 4.0, left: 0.0, right: 0.0 }).width(Length::Fill);
-    // Plegada y sin menú, mide exactamente TEAM_ROW_H: la terminal empieza donde lo calculan `grid` y `origen`.
-    let plegada = !app.equipo_extra && !app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
-    Some(if plegada { fila.height(Length::Fixed(TEAM_ROW_H)).center_y(Length::Fixed(TEAM_ROW_H)).into() } else { fila.into() })
-}
-
-/// «+ Agregar ▾»: abre el menú de terminal y agentes instalados.
-fn agregar_boton(app: &App) -> Element<'static, Message> {
-    let abierto = app.menu.is_some_and(|(m, _)| m == Menu::Agregar);
-    let etiqueta = text(if abierto { "+ Agregar ▴" } else { "+ Agregar ▾" }).size(theme::BODY_SIZE).color(if abierto { theme::texto() } else { theme::texto_suave() });
-    let atajo = text("⌘⇧A").size(theme::SMALL_SIZE).color(theme::apagado());
-    // Tarjeta como las de los agentes: la etiqueta y, debajo, el atajo.
-    let tarjeta = container(row![etiqueta, atajo].spacing(8).align_y(Alignment::Center)).padding([4, 12]).style(move |_| container::Style {
-        border: iced::Border { color: if abierto { theme::acento() } else { theme::borde() }, width: 1.0, radius: 10.0.into() },
-        ..Default::default()
-    });
-    iced::widget::button(tarjeta).on_press(Message::AbrirMenu(Menu::Agregar)).padding(0).style(theme::flat).into()
-}
-
 /// La lista de un menú, debajo de la fila: el ítem elegido con el teclado va marcado.
-fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
+pub fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
     let mut lista = column![].spacing(2);
     for (i, (etiqueta, _)) in crate::items_menu(app, m).into_iter().enumerate() {
         let marcado = i == sel;
@@ -299,7 +223,6 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
 
 /// Alto de la cabecera de la vista (fila del equipo y aviso), para dimensionar la terminal.
 /// Altura fija de la fila del equipo (lo que ocupa la primera línea de la vista de proyecto).
-const TEAM_ROW_H: f32 = 36.0;
 /// Hueco fijo bajo la terminal para el pie del encargo (vacío si no hay encargo). Así el tamaño de la terminal no depende
 /// de encargos ni de avisos: solo de la ventana y de la fila del equipo.
 pub const PIE_H: f32 = 26.0;
@@ -311,17 +234,12 @@ pub const PISTA_H: f32 = 30.0;
 
 pub fn alto_cabecera(app: &App, key: &str) -> f32 {
     // La fila del equipo siempre ocupa su línea; el menú «+ Agregar» abierto añade sus ítems debajo.
-    let equipo = TEAM_ROW_H + if app.equipo_extra { paneles_de(app, key).len() as f32 * 26.0 } else { 0.0 };
     let pista = if chrome::pista_en_proyecto(app, key) { PISTA_H } else { 0.0 };
     // Solo el «+ Agregar» ocupa filas; el contextual flota sobre la barra y no mueve nada.
-    let menu = match app.menu {
-        Some((Menu::Agregar, _)) => 16.0 + crate::items_menu(app, Menu::Agregar).len() as f32 * 26.0,
-        _ => 0.0,
-    };
     // Los avisos van superpuestos y el pie del encargo en su hueco fijo (PIE_H): ninguno mueve el tamaño de la terminal.
     let aviso = 0.0;
     // El pie del encargo ya tiene su hueco fijo (PIE_H): no se resta otra vez.
-    equipo + menu + aviso + pista
+    aviso + pista
 }
 
 /// Mover una elección `delta` posiciones dentro de `n`, dando la vuelta (para menús con el teclado).
@@ -428,9 +346,6 @@ fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
 /// Cuerpo de la vista de proyecto: fila del equipo, aviso y terminal en la columna centrada.
 pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let mut pila = column![].spacing(0).height(Length::Fill);
-    if let Some(f) = fila_equipo(app, key) {
-        pila = pila.push(f);
-    }
     // La pista de «cd» de una terminal recién creada va encima de la terminal, que empieza debajo.
     if chrome::pista_en_proyecto(app, key) {
         pila = pila.push(chrome::pista_cd_view());
@@ -448,7 +363,7 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
     let columna: Element<'a, Message> = match aviso(app, key) {
         Some(a) => iced::widget::stack(vec![
             columna,
-            container(a).width(Length::Fill).height(Length::Fill).padding(iced::Padding { top: TEAM_ROW_H, right: 0.0, bottom: 0.0, left: 0.0 }).into(),
+            container(a).width(Length::Fill).height(Length::Fill).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }).into(),
         ])
         .into(),
         None => columna,
@@ -521,13 +436,12 @@ mod tests {
     /// La fila del equipo no aparece con un solo panel.
     /// La fila del equipo está siempre dentro de un proyecto, también con un solo panel: ahí vive «+ Agregar».
     #[test]
-    fn la_fila_del_equipo_esta_siempre_con_un_panel() {
+    fn el_proyecto_no_tiene_fila_de_equipo_encima_de_la_terminal() {
         let mut app = App::default();
         let mut p = panel(1, Status::Idle, true);
         p.workspace = Some("plataforma".into());
         app.panes.push(p);
-        assert!(fila_equipo(&app, "plataforma").is_some());
-        assert!(alto_cabecera(&app, "plataforma") >= 34.0);
+        assert_eq!(alto_cabecera(&app, "plataforma"), 0.0, "los agentes viven en la barra lateral, no encima de la terminal");
     }
 
     fn con_proyecto(app: &mut App, id: u32, estado: Status) {

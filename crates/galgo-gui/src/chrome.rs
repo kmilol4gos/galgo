@@ -6,7 +6,7 @@
 //! vive en la barra de estado, así el terminal no salta de tamaño.
 
 use super::*;
-use iced::widget::{button, column, container, lazy, mouse_area, opaque, pick_list, progress_bar, row, scrollable, stack, text, text_input, tooltip, Space};
+use iced::widget::{button, column, container, lazy, mouse_area, opaque, pick_list, row, scrollable, stack, text, text_input, tooltip, Space};
 use iced::{Alignment, Background, Border};
 
 /// Punto de estado dibujado (no un glifo de fuente): un círculo de `size` px.
@@ -69,39 +69,6 @@ pub fn tilde(path: &str) -> String {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Etiqueta corta de la insignia de atención, para la columna derecha de una fila.
-
-/// Cabecera de sección en minúsculas, como Rex («machines», «agents»), con un texto opcional a la derecha.
-fn lower_section(label: &str, right: Option<&str>) -> Element<'static, Message> {
-    let mut r = row![text(label.to_string()).size(theme::SMALL_SIZE + 1.0).color(theme::apagado())].align_y(Alignment::Center);
-    if let Some(t) = right {
-        r = r.push(Space::with_width(Length::Fill)).push(text(t.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()));
-    }
-    container(r).padding(iced::Padding { top: 14.0, bottom: 6.0, left: 10.0, right: 10.0 }).into()
-}
-
-/// Estado más urgente de un grupo de paneles (el que decide el punto del proyecto).
-fn worst(panes: &[&PaneInfo]) -> Status {
-    panes.iter().map(|p| p.status).min_by_key(|s| sidebar::priority(*s)).unwrap_or(Status::Idle)
-}
-
-/// Fila de un agente en «agents»: punto de estado, nombre, título de la tarea debajo y proveedor·modelo a la derecha.
-/// Texto del lado derecho de una fila de agente: la insignia de atención si la hay (M1), o proveedor·modelo.
-pub fn agent_side(app: &App, pane: &PaneInfo) -> (String, Color) {
-    if let Some(b) = attention::badge(pane, app.attention.is_unread(pane.id)) {
-        let (label, color) = match b {
-            attention::Badge::Blocked => ("necesita decisión", theme::bloqueado()),
-            attention::Badge::DoneUnread => ("sin leer", theme::hecho()),
-            attention::Badge::Orphan => ("sin confirmar", theme::fallido()),
-        };
-        return (label.to_string(), color);
-    }
-    let provider = sidebar::provider(pane);
-    let who = match sidebar::model(pane) {
-        Some(m) => format!("{provider} · {m}"),
-        None => provider,
-    };
-    (who, theme::apagado())
-}
 
 /// Color del punto de estado de un proyecto: te necesita > trabajando > terminado. Sin punto si nada corre ni espera.
 fn punto_de_proyecto(project: &sidebar::Project<'_>) -> Option<iced::Color> {
@@ -206,28 +173,6 @@ pub fn riel_menu_panel(nombre: &str) -> Element<'_, Message> {
 }
 
 
-/// Carpeta bajo el nombre del proyecto: la ruta con ~ si cabe; si es larga, «~/…/carpeta» (solo la final).
-pub fn carpeta_de_proyecto(cwd: &str) -> String {
-    let corta = tilde(cwd);
-    if corta.chars().count() <= 26 {
-        return corta;
-    }
-    let final_ = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(cwd);
-    format!("~/…/{final_}")
-}
-
-/// Nombre del programa tal como se lee (maqueta): nunca se parte ni se achica.
-pub fn programa_visible(provider: &str) -> &str {
-    match provider {
-        "claude" => "Claude",
-        "pi" => "PI",
-        "opencode" => "OpenCode",
-        "codex" => "Codex",
-        "shell" => "Terminal",
-        otro => otro,
-    }
-}
-
 /// Nombre de una pestaña: el del agente si el panel enfocado lo es; si no, su etiqueta de siempre.
 pub fn nombre_de_pestana(p: &PaneInfo, rol: Option<&str>) -> String {
     if p.agent {
@@ -243,11 +188,6 @@ pub fn nombre_de_pestana(p: &PaneInfo, rol: Option<&str>) -> String {
 /// Entra en AGENTES de la barra lateral: los agentes y las terminales (shells), que también son paneles del equipo.
 pub fn es_en_agentes(p: &PaneInfo) -> bool {
     p.agent || sidebar::provider(p) == "shell"
-}
-
-/// Borde de una tarjeta de proyecto: el seleccionado sale del acento del tema/ajuste (no del ámbar de «espera»).
-pub fn borde_de_proyecto(activo: bool) -> Color {
-    if activo { theme::acento() } else { theme::borde() }
 }
 
 /// La línea de vistazo de un proyecto: «trabajan: a, b · vuelta 12/30 · 3 tareas · te necesita · ⎇ main ●».
@@ -269,14 +209,6 @@ pub fn linea_de_proyecto(trabajando: &[String], vuelta: Option<(u32, u32)>, tare
     partes.join(" · ")
 }
 
-/// Cabecera del grupo «Terminados»: su cuenta y «Limpiar», que quita de la barra los paneles cerrados (un clic).
-fn cabecera_terminados(n: usize) -> Element<'static, Message> {
-    let limpiar = theme::btn(text("Limpiar").size(theme::SMALL_SIZE).color(theme::texto_suave())).padding([2, 8]).on_press(Message::LimpiarTerminados);
-    container(row![text(format!("Terminados · {n}")).size(theme::SMALL_SIZE + 1.0).color(theme::apagado()), Space::with_width(Length::Fill), limpiar].align_y(Alignment::Center))
-        .padding(iced::Padding { top: 14.0, bottom: 6.0, left: 10.0, right: 10.0 })
-        .into()
-}
-
 /// Los paneles cerrados de la barra: lo que «Limpiar» quita.
 pub fn ids_terminados(panes: &[PaneInfo]) -> Vec<u32> {
     agentes_vivos_y_cerrados(panes).1.iter().map(|p| p.id).collect()
@@ -287,80 +219,6 @@ pub fn ids_terminados(panes: &[PaneInfo]) -> Vec<u32> {
 pub fn agentes_vivos_y_cerrados(panes: &[PaneInfo]) -> (Vec<&PaneInfo>, Vec<&PaneInfo>) {
     let todos: Vec<&PaneInfo> = sidebar::agents_sorted(panes).into_iter().filter(|p| es_en_agentes(p)).collect();
     todos.into_iter().partition(|p| p.status != Status::Exited)
-}
-
-/// Tarjeta de un agente: anillo de estado alrededor de la insignia, nombre (recortado con «…»), programa entero,
-/// estado en palabras con su color, chip de proyecto y, si hay, una línea: «espera a X» o la tarea.
-fn agent_row<'a>(app: &'a App, pane: &'a PaneInfo) -> Element<'a, Message> {
-    let selected = app.selected == Some(pane.id);
-    let provider = sidebar::provider(pane);
-    // Un cerrado se atenúa: su anillo en el tono apagado, no en el rojo de error.
-    let color = if pane.status == Status::Exited { theme::apagado() } else { theme::status_color(pane.status) };
-    let bloqueado = pane.status == Status::Blocked;
-    // Chip: el proyecto del workspace; si el panel no está en un workspace, la carpeta en la que corre.
-    let proyecto = pane
-        .workspace
-        .as_deref()
-        .and_then(|w| w.split('/').next())
-        .map(str::to_string)
-        .or_else(|| pane.cwd.as_deref().and_then(|c| c.rsplit('/').next()).map(str::to_string))
-        .unwrap_or_default();
-    let tarea = pane.titulo_osc.clone().or_else(|| pane.title.clone()).unwrap_or_default();
-    let linea = match pane.waiting_on.as_deref() {
-        Some(quien) => Some(format!("espera a {quien}")),
-        None => Some(sidebar::recortar(tarea.trim(), 36)).filter(|t| !t.is_empty()),
-    };
-    // Anillo de estado: la insignia dentro de un círculo del color del estado.
-    let anillo = container(badge(&provider))
-        .width(Length::Fixed(26.0))
-        .height(Length::Fixed(26.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            border: Border { color, width: 2.0, radius: 13.0.into() },
-            ..Default::default()
-        });
-    let fila_1 = row![
-        anillo,
-        text(sidebar::recortar(&pane.name, 18))
-            .size(theme::BODY_SIZE)
-            .color(if selected { theme::texto() } else { theme::texto_suave() })
-            .wrapping(iced::widget::text::Wrapping::None)
-            .width(Length::Fill),
-        text(programa_visible(&provider).to_string()).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let mut fila_2 = row![text(estado_palabras(pane.status)).size(theme::SMALL_SIZE).color(color).wrapping(iced::widget::text::Wrapping::None)]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    if !proyecto.is_empty() {
-        fila_2 = fila_2.push(container(text(proyecto).size(10).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None)).padding([1, 6]).style(theme::card(theme::superficie())));
-    }
-    let mut cuerpo = column![fila_1, fila_2].spacing(4);
-    if let Some(l) = linea {
-        cuerpo = cuerpo.push(text(l).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
-    }
-    // Resalte de 2 s de los agentes que acaba de crear un equipo: borde ámbar mientras dura.
-    let nuevo = app.resaltes_equipo.as_ref().is_some_and(|(ids, _)| ids.contains(&pane.id));
-    let fondo = if selected { theme::seleccion() } else { theme::superficie() };
-    let borde = if nuevo || bloqueado { theme::bloqueado() } else { theme::borde() };
-    let tarjeta = container(cuerpo)
-        .width(Length::Fill)
-        .padding([7, 10])
-        .clip(true)
-        .style(move |_| container::Style {
-            background: Some(fondo.into()),
-            text_color: Some(theme::texto()),
-            border: Border { color: borde, width: if nuevo || bloqueado { 1.5 } else { 1.0 }, radius: 12.0.into() },
-            ..Default::default()
-        });
-    theme::btn(tarjeta)
-        .padding(0)
-        .width(Length::Fill)
-        .style(|_, _| button::Style { background: None, text_color: theme::texto(), ..Default::default() })
-        .on_press(Message::Select(pane.id))
-        .into()
 }
 
 /// La línea de vistazo de un proyecto (quién trabaja, vuelta, tareas, si te necesita, rama) y si alguien te necesita.
@@ -381,102 +239,6 @@ pub fn vistazo_de(app: &App, project: &sidebar::Project<'_>) -> (String, bool) {
     (linea_de_proyecto(&trabajando, vuelta, tareas, necesita, git.as_deref()), necesita)
 }
 
-fn sidebar_list(app: &App) -> Element<'_, Message> {
-    let mut list = column![].spacing(2);
-    let seleccionado = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
-    // PROYECTOS: nombre, carpeta, número de agentes y punto ámbar si alguno te necesita.
-    list = list.push(lower_section("PROYECTOS", None));
-    for project in sidebar::tree(&app.panes) {
-        let agentes = project.workspaces.iter().map(|w| w.panes.len()).sum::<usize>();
-        let necesita = project.workspaces.iter().flat_map(|w| w.panes.iter()).any(|p| p.status == Status::Blocked);
-        let carpeta = project
-            .workspaces
-            .first()
-            .and_then(|w| w.panes.first())
-            .and_then(|p| p.cwd.as_deref())
-            .map(|c| carpeta_de_proyecto(c))
-            .unwrap_or_default();
-        let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
-        let activo = seleccionado.as_deref() == Some(project.name.as_str());
-        let (linea, _) = vistazo_de(app, &project);
-        let mut numero = row![].spacing(6).align_y(Alignment::Center);
-        if necesita {
-            numero = numero.push(dot(theme::bloqueado(), 7.0));
-        }
-        numero = numero.push(text(agentes.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()));
-        // La × de la tarjeta: visible siempre (no solo al pasar el puntero). Cierra el proyecto con su confirmación.
-        let cerrar = mouse_area(text("×").size(theme::SMALL_SIZE + 3.0).color(theme::texto_suave())).on_press(Message::CloseWorkspace(project.name.clone()));
-        let fila = row![
-            column![
-                text(sidebar::recortar(&project.name, 22)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
-                text(sidebar::recortar(&carpeta, 26)).size(theme::SMALL_SIZE).color(theme::apagado()).font(theme::MONO).wrapping(iced::widget::text::Wrapping::None),
-                text(sidebar::recortar(&linea, 40)).size(theme::SMALL_SIZE).color(if necesita { theme::bloqueado() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None),
-            ]
-            .spacing(1)
-            .width(Length::Fill),
-            numero,
-            cerrar,
-        ]
-        .align_y(Alignment::Center)
-        .spacing(6);
-        let tarjeta = container(fila)
-            .width(Length::Fill)
-            .padding([7, 10])
-            .clip(true)
-            .style(move |_| container::Style {
-                background: Some((if activo { theme::seleccion() } else { theme::lateral() }).into()),
-                border: Border { color: borde_de_proyecto(activo), width: 1.0, radius: 12.0.into() },
-                text_color: Some(theme::texto()),
-                ..Default::default()
-            });
-        let mut item = theme::btn(tarjeta).padding(0).width(Length::Fill).style(|_, _| button::Style { background: None, text_color: theme::texto(), ..Default::default() });
-        if let Some(id) = primero {
-            item = item.on_press(Message::Select(id));
-        }
-        list = list.push(item);
-    }
-    // AGENTES: los de todos los proyectos, por prioridad. Programa real, estado en palabras, tarea y «espera a X».
-    if app.panes.iter().any(es_en_agentes) {
-        let (vivos, cerrados) = agentes_vivos_y_cerrados(&app.panes);
-        let pendientes = vivos.iter().filter(|p| p.status == Status::Blocked).count();
-        list = list.push(lower_section(&format!("AGENTES · {}", vivos.len()), Some("por prioridad")));
-        for pane in vivos {
-            list = list.push(agent_row(app, pane));
-        }
-        if !cerrados.is_empty() {
-            list = list.push(cabecera_terminados(cerrados.len()));
-            for pane in cerrados {
-                list = list.push(agent_row(app, pane));
-            }
-        }
-        // «Atender» abre «Quién me necesita» (⌘⇧J): ahí se resuelve lo pendiente.
-        let texto = if pendientes == 0 { "Atender  ⌘⇧J".to_string() } else { format!("Atender ({pendientes})  ⌘⇧J") };
-        list = list.push(container(theme::btn(text(texto).size(theme::SMALL_SIZE).color(theme::texto())).padding([6, 10]).on_press(Message::OpenQuien)).padding([6, 4]));
-    }
-    container(list).padding([0, 6]).into()
-}
-
-/// Insignia del programa real: la letra o símbolo de su agente, en el color de su marca.
-fn badge(provider: &str) -> Element<'static, Message> {
-    let (glifo, color) = match provider {
-        "claude" => ("C", theme::MARCA_CLAUDE),
-        "pi" => ("π", theme::MARCA_PI),
-        "opencode" => (">_", theme::MARCA_OPENCODE),
-        _ => ("·", theme::apagado()),
-    };
-    container(text(glifo).size(theme::SMALL_SIZE).color(theme::SOBRE_MARCA).wrapping(iced::widget::text::Wrapping::None))
-        .width(Length::Fixed(18.0))
-        .height(Length::Fixed(18.0))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(color.into()),
-            border: Border { radius: 9.0.into(), ..Default::default() },
-            ..Default::default()
-        })
-        .into()
-}
-
 /// Estado en palabras, como lo lee la persona.
 fn estado_palabras(status: Status) -> &'static str {
     match status {
@@ -489,36 +251,6 @@ fn estado_palabras(status: Status) -> &'static str {
     }
 }
 
-/// Pie de la barra lateral: cuotas por agente, compactas (etiqueta, barra fina, porcentaje y reinicio).
-fn limits_footer(app: &App) -> Element<'_, Message> {
-    let now = now_secs();
-    let mut col = column![].spacing(4);
-    if app.limits.is_empty() {
-        if let Some(e) = &app.limits_error {
-            col = col.push(text(format!("cuotas no disponibles: {e}")).size(10).color(theme::apagado()));
-        }
-    }
-    for l in &app.limits {
-        col = col.push(text(l.agent.clone()).size(theme::SMALL_SIZE).color(theme::texto_suave()));
-        for r in usage::limit_rows(l, now) {
-            let color = if r.pct >= 90.0 { theme::fallido() } else if r.pct >= 70.0 { theme::bloqueado() } else { theme::acento() };
-            let bar = row![
-                text(r.label).size(10).color(theme::apagado()).width(26),
-                progress_bar(0.0..=100.0, r.pct).height(4).style(move |_| progress_bar::Style {
-                    background: Background::Color(theme::borde()),
-                    bar: Background::Color(color),
-                    border: Border { radius: 2.0.into(), ..Default::default() },
-                }),
-                text(format!("{:.0}%", r.pct)).size(10).color(theme::apagado()).width(30).align_x(iced::alignment::Horizontal::Right),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            col = col.push(bar).push(text(r.detail).size(10).color(theme::apagado()));
-        }
-    }
-    column![theme::rule(false), container(col).padding([10, 14])].into()
-}
-
 /// Hora local HH:MM, sin dependencias de fecha: `localtime_r` de libc.
 pub fn clock_hm() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as libc::time_t).unwrap_or(0);
@@ -528,47 +260,127 @@ pub fn clock_hm() -> String {
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
+/// Lo que la fila de un agente dice a la derecha: «te necesita», «trabajando», «sin leer» (resultado sin ver) o su programa.
+pub fn texto_de_agente(app: &App, p: &PaneInfo) -> (String, Color) {
+    match p.status {
+        Status::Blocked => ("te necesita".to_string(), theme::bloqueado()),
+        Status::Working => ("trabajando".to_string(), theme::trabajando()),
+        Status::Done if app.attention.count(std::slice::from_ref(&(*p).clone())) > 0 => ("sin leer".to_string(), theme::acento()),
+        _ => (sidebar::provider(p), theme::apagado()),
+    }
+}
+
+/// Barra lateral con nombres (maqueta Calma): cada proyecto (▸/▾, punto de estado, nombre y cuántos agentes te necesitan)
+/// y debajo sus agentes (punto, nombre y su rol o estado en palabras), «+ agente» al final del proyecto abierto y la cuota
+/// abajo. El borde derecho se arrastra para ensancharla o estrecharla (180–360 px). ⌘B la esconde.
+fn barra_con_nombres(app: &App) -> Element<'_, Message> {
+    let foco = app.selected;
+    let proyecto_foco = foco.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
+    let peso = |w: iced::font::Weight| iced::Font { weight: w, ..theme::UI_FONT };
+    let mut lista = column![text("PROYECTOS").size(11.0).font(peso(iced::font::Weight::Semibold)).color(theme::apagado())].spacing(1);
+    lista = lista.push(Space::with_height(4.0));
+    for project in sidebar::tree(&app.panes) {
+        let agentes: Vec<&PaneInfo> = project.workspaces.iter().flat_map(|w| w.panes.iter().copied()).collect();
+        let necesitan = agentes.iter().filter(|p| p.status == Status::Blocked).count();
+        let trabajando = agentes.iter().any(|p| p.status == Status::Working);
+        let plegado = app.plegados.contains(&project.name);
+        let activo = proyecto_foco.as_deref() == Some(project.name.as_str());
+        let primero = agentes.first().map(|p| p.id);
+        let punto = if necesitan > 0 { theme::bloqueado() } else if trabajando { theme::trabajando() } else { theme::apagado() };
+        let flecha = mouse_area(text(if plegado { "▸" } else { "▾" }).size(12.0).color(theme::apagado()))
+            .on_press(Message::BarraPlegar(project.name.clone()));
+        let mut fila = row![
+            flecha,
+            dot(punto, 7.0),
+            text(sidebar::recortar(&project.name, 20)).size(14.0).font(peso(if activo { iced::font::Weight::Semibold } else { iced::font::Weight::Medium })).color(if activo { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if necesitan > 0 {
+            fila = fila.push(text(necesitan.to_string()).size(11.0).color(theme::bloqueado()));
+        }
+        let celda = container(fila).padding([0, 12]).height(Length::Fixed(34.0)).width(Length::Fill).align_y(Alignment::Center);
+        let mut item = theme::btn(celda).padding(0).width(Length::Fill).style(|_, status| {
+            let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style { background: if hover { Some(Background::Color(theme::hover())) } else { None }, text_color: theme::texto(), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }
+        });
+        if let Some(id) = primero {
+            item = item.on_press(Message::Select(id));
+        }
+        lista = lista.push(item);
+        if plegado {
+            continue;
+        }
+        for p in &agentes {
+            let enfocado = foco == Some(p.id);
+            let color_punto = match p.status {
+                Status::Blocked => theme::bloqueado(),
+                Status::Working => theme::trabajando(),
+                _ => theme::apagado(),
+            };
+            let derecha = Some(texto_de_agente(app, p));
+            let mut agt = row![dot(color_punto, 6.0), text(proyecto::etiqueta_agente(app, p)).size(12.0).color(if enfocado { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill)]
+                .spacing(8)
+                .align_y(Alignment::Center);
+            if let Some((texto, color)) = derecha {
+                agt = agt.push(text(texto).size(11.0).color(color));
+            }
+            let celda = container(agt).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 42.0, right: 12.0 }).height(Length::Fixed(24.0)).width(Length::Fill).align_y(Alignment::Center).style(move |_| container::Style {
+                background: if enfocado { Some(Background::Color(theme::seleccion())) } else { None },
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+            lista = lista.push(mouse_area(celda).on_press(Message::Select(p.id)));
+        }
+        let agregar = mouse_area(container(text("+ agente").size(12.0).color(theme::apagado())).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 42.0, right: 12.0 }).height(Length::Fixed(24.0)).align_y(Alignment::Center))
+            .on_press(Message::BarraAgregar(project.name.clone()));
+        lista = lista.push(agregar);
+        if activo {
+            if let Some((Menu::Agregar, sel)) = app.menu.filter(|(m, _)| *m == Menu::Agregar) {
+                lista = lista.push(proyecto::menu_lista(app, Menu::Agregar, sel));
+            }
+        }
+    }
+    let nuevo = theme::btn(
+        row![text("+ Nuevo proyecto").size(theme::BODY_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘N")].align_y(Alignment::Center),
+    )
+    .padding([0, 12])
+    .height(Length::Fixed(32.0))
+    .width(Length::Fill)
+    .on_press(Message::AbrirNuevoProyecto)
+    .style(|_, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style { background: Some(Background::Color(if hover { theme::hover() } else { Color::TRANSPARENT })), text_color: theme::apagado(), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }
+    });
+    lista = lista.push(container(nuevo).padding([4, 0]));
+    // Cuota: la más alta de las ventanas (5 h / 7 d).
+    let ahora = now_secs();
+    let filas: Vec<usage::LimitRow> = app.limits.iter().flat_map(|l| usage::limit_rows(l, ahora)).collect();
+    let valor = match filas.iter().map(|r| r.pct).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))) {
+        Some(max) => format!("{max:.0} %"),
+        None => "—".to_string(),
+    };
+    let pie = row![text("Cuota").size(12.0).color(theme::apagado()), Space::with_width(Length::Fill), text(valor).size(12.0).color(theme::apagado())].padding([8, 12]);
+    let cuerpo = column![scrollable(lista).height(Length::Fill), pie].padding([12, 8]).spacing(2).height(Length::Fill);
+    let panel = container(cuerpo)
+        .width(Length::Fixed(barra_ancho()))
+        .height(Length::Fill)
+        .style(|_| container::Style { background: Some(Background::Color(theme::lateral())), border: Border { color: theme::borde(), width: 1.0, radius: 0.0.into() }, ..Default::default() });
+    // El borde derecho: una franja de 6 px que arrastra el ancho (con su marca de 36 px, como la maqueta).
+    let asa = container(
+        mouse_area(Space::new(Length::Fixed(6.0), Length::Fill)).on_press(Message::BarraArrastre(true)),
+    )
+    .width(Length::Fixed(6.0))
+    .height(Length::Fill)
+    .align_x(iced::alignment::Horizontal::Right);
+    stack(vec![panel.into(), asa.into()]).width(Length::Fixed(barra_ancho())).height(Length::Fill).into()
+}
+
 pub fn sidebar_view(app: &App) -> Element<'_, Message> {
     if marco().rail {
         return rail_view(app);
     }
-    let search = theme::btn(
-        row![text("Buscar agente o acción").size(theme::SMALL_SIZE + 1.0).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘K")]
-            .align_y(Alignment::Center),
-    )
-    .padding([5, 8])
-    .width(Length::Fill)
-    .on_press(Message::OpenPalette)
-    .style(|_, status| {
-        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(Background::Color(if hover { theme::hover() } else { theme::superficie() })),
-            text_color: theme::texto(),
-            border: Border { color: theme::borde(), width: 1.0, radius: theme::RADIUS.into() },
-            ..Default::default()
-        }
-    });
-    let body = column![
-        container(search).padding(iced::Padding { top: 10.0, bottom: 2.0, left: 10.0, right: 10.0 }),
-        scrollable(sidebar_list(app))
-            .height(Length::Fill)
-            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(5.0).scroller_width(5.0).margin(2.0)))
-            .style(|_, status| {
-                // Fina y oculta hasta que el ratón entra en la lista.
-                let visible = matches!(status, scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. });
-                let color = if visible { theme::borde() } else { Color::TRANSPARENT };
-                let riel = scrollable::Rail {
-                    background: None,
-                    border: Border::default(),
-                    scroller: scrollable::Scroller { color, border: Border { radius: 3.0.into(), ..Default::default() } },
-                };
-                scrollable::Style { container: container::Style::default(), vertical_rail: riel, horizontal_rail: riel, gap: None }
-            }),
-        // Cuotas: solo cuando hay un agente real que las consume (divulgación progresiva).
-        if app.panes.iter().any(|p| p.agent) { limits_footer(app) } else { Space::with_height(0).into() },
-    ];
-    // Tarjeta flotante: esquinas redondeadas como el terminal; el margen lo da el marco.
-    container(body).width(Length::Fixed(SIDEBAR_W - 1.0)).height(Length::Fill).clip(true).style(theme::card(theme::lateral())).into()
+    barra_con_nombres(app)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1682,7 +1494,6 @@ mod barra_tests_f8 {
         sh.cmd = vec!["/bin/zsh".into(), "-l".into()];
         assert_eq!(nombre_de_pestana(&sh, None), "terminal · shell-1", "no «zsh · proyecto»");
         assert!(es_en_agentes(&sh), "la terminal aparece en AGENTES");
-        assert_eq!(programa_visible("shell"), "Terminal");
     }
 }
 
@@ -1692,9 +1503,6 @@ mod barra_tests_f2 {
     /// F2 (captura): el programa se lee entero («OpenCode», nunca «opencod/e»); la pestaña lleva el nombre del agente.
     #[test]
     fn programa_entero_y_pestana_con_nombre_de_agente() {
-        assert_eq!(programa_visible("opencode"), "OpenCode");
-        assert_eq!(programa_visible("pi"), "PI");
-        assert_eq!(programa_visible("claude"), "Claude");
         let mut p = crate::tests::pane_info(1, "coordinador", Status::Idle);
         p.agent = true;
         p.programa = Some("claude".into());
@@ -1753,12 +1561,6 @@ mod carpeta_proyecto_tests {
         assert_eq!(ids_terminados(&[muerto, vivo]), vec![1]);
     }
 
-    /// El proyecto seleccionado usa el acento del tema, no el ámbar de «espera».
-    #[test]
-    fn el_borde_del_proyecto_seleccionado_es_el_acento() {
-        assert_eq!(borde_de_proyecto(true), theme::acento());
-        assert_ne!(borde_de_proyecto(true), theme::bloqueado(), "miel sería el color de «necesita decisión»");
-    }
 
     /// La línea de vistazo dice quién trabaja, la vuelta, las tareas, si te necesita y la rama.
     #[test]
@@ -1768,12 +1570,6 @@ mod carpeta_proyecto_tests {
         assert_eq!(linea_de_proyecto(&[], None, 1, false, None), "nadie trabaja · 1 tarea");
     }
 
-    /// Captura: bajo el proyecto no sale la ruta entera (/private/tmp/…), sino la carpeta final.
-    #[test]
-    fn carpeta_de_proyecto_corta_rutas_largas() {
-        assert_eq!(carpeta_de_proyecto("/private/tmp/claude-501/x/scratchpad/f2fix/proy/nexo"), "~/…/nexo");
-        assert_eq!(carpeta_de_proyecto("/Users/x/dev/nexo"), "/Users/x/dev/nexo");
-    }
 }
 
 /// El árbol del equipo: cada agente sin jefe es una raíz; sus trabajadores (los que tienen ese jefe) cuelgan de ella.

@@ -158,7 +158,7 @@ pub struct Interfaz {
 
 impl Default for Interfaz {
     fn default() -> Self {
-        Interfaz { densidad: Densidad::Comoda, barra_abierta: true, barra_modo: BarraModo::Riel, reducir_movimiento: false, copiar_al_seleccionar: true }
+        Interfaz { densidad: Densidad::Comoda, barra_abierta: true, barra_modo: BarraModo::Completa, reducir_movimiento: false, copiar_al_seleccionar: true }
     }
 }
 

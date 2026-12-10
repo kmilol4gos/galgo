@@ -50,12 +50,26 @@ use galgo_usage::Limits;
 use iced::keyboard::{self, key::Named, Key};
 use iced::mouse;
 use iced::widget::text::Span;
-use iced::widget::{rich_text, span, stack, text};
+use iced::widget::{span, stack, text};
 use iced::{event, font, Event, Point, Subscription};
 use std::sync::{mpsc, OnceLock};
 
 const FONT_SIZE: f32 = 14.0;
-const SIDEBAR_W: f32 = 248.0;
+/// Ancho de la barra lateral con nombres: se arrastra por su borde derecho (180–360 px, 232 por defecto, recordado).
+const BARRA_MIN: f32 = 180.0;
+const BARRA_MAX: f32 = 360.0;
+const BARRA_DEFECTO: f32 = 232.0;
+thread_local! {
+    static BARRA_ANCHO: std::cell::Cell<f32> = const { std::cell::Cell::new(BARRA_DEFECTO) };
+}
+/// Ancho actual de la barra lateral (la geometría de la terminal lo usa).
+pub fn barra_ancho() -> f32 {
+    BARRA_ANCHO.with(|c| c.get())
+}
+/// Fija el ancho de la barra lateral, acotado a su rango.
+fn barra_ancho_set(ancho: f32) {
+    BARRA_ANCHO.with(|c| c.set(ancho.clamp(BARRA_MIN, BARRA_MAX)));
+}
 /// Carril de íconos de la barra lateral (ventanas de RAIL_MAX_W px o menos).
 const RAIL_W: f32 = 56.0;
 const RAIL_MAX_W: f32 = 900.0;
@@ -146,7 +160,7 @@ fn sidebar_w() -> f32 {
     if marco().rail {
         RAIL_W + CARD_GAP
     } else if marco().sidebar {
-        SIDEBAR_W + CARD_GAP
+        barra_ancho() + CARD_GAP
     } else {
         0.0
     }
@@ -630,6 +644,10 @@ struct App {
     maximized: Option<u32>,
     /// Divisor de split que se está arrastrando, y el que está bajo el puntero (camino y orientación).
     drag_divider: Option<layout::Divider>,
+    /// Arrastre del borde de la barra lateral (cambia su ancho).
+    barra_arrastre: bool,
+    /// Proyectos plegados en la barra lateral (no muestran sus agentes).
+    plegados: std::collections::BTreeSet<String>,
     hover_divider: Option<(layout::Path, bool)>,
 }
 
@@ -710,6 +728,12 @@ enum Message {
     MoverPestana(String),
     PestanaMovida(Result<serde_json::Value, String>),
     /// Puntero sobre una pastilla de proyecto (o fuera de ellas).
+    /// Borde de la barra lateral: empieza (`true`) o termina (`false`) el arrastre que cambia su ancho.
+    BarraArrastre(bool),
+    /// ▸/▾ de un proyecto: pliega o despliega sus agentes.
+    BarraPlegar(String),
+    /// «+ agente» de un proyecto: enfoca su terminal principal y abre el menú de agentes.
+    BarraAgregar(String),
     PillHover(Option<String>),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
     RenombrarProyecto(String),
@@ -5235,6 +5259,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Event(Event::Mouse(mouse::Event::CursorMoved { position })) => {
             app.pointer = Some(position);
+            if app.barra_arrastre {
+                barra_ancho_set(position.x);
+                return Task::none();
+            }
             if let Some(d) = app.drag_divider.clone() {
                 if let Some(key) = focus_key(app) {
                     app.layouts.set_ratio(&key, &d.path, d.ratio_at(position.x, position.y));
@@ -5272,6 +5300,31 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 }
             }
             Task::none()
+        }
+        Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))) if app.barra_arrastre => {
+            app.barra_arrastre = false;
+            save_pref(app, "barra_ancho", serde_json::json!(barra_ancho()));
+            resize_if_needed(app);
+            Task::none()
+        }
+        Message::BarraArrastre(on) => {
+            app.barra_arrastre = on;
+            Task::none()
+        }
+        Message::BarraPlegar(key) => {
+            if !app.plegados.remove(&key) {
+                app.plegados.insert(key);
+            }
+            Task::none()
+        }
+        Message::BarraAgregar(key) => {
+            let primero = sidebar::tree(&app.panes).into_iter().find(|p| p.name == key).and_then(|p| p.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id));
+            let t = match primero {
+                Some(id) => select(app, id),
+                None => Task::none(),
+            };
+            app.menu = Some((Menu::Agregar, 0));
+            t
         }
         Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))) if app.drag_divider.is_some() => {
             // Al soltar el divisor, los paneles toman su tamaño nuevo.
@@ -5837,7 +5890,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
         .into();
     let cuerpo_tarjetas: Element<'_, Message> = if marco().sidebar {
         let barra = container(chrome::sidebar_view(app))
-            .width(Length::Fixed(if marco().rail { RAIL_W } else { SIDEBAR_W }))
+            .width(Length::Fixed(if marco().rail { RAIL_W } else { barra_ancho() }))
             .height(Length::Fill)
             .clip(true)
             .style(theme::card(theme::lateral()));
@@ -6142,6 +6195,9 @@ fn main() -> iced::Result {
                 ..Default::default()
             };
             traza("app creada (fuentes detectadas)");
+            if let Some(w) = app.prefs_path.as_ref().and_then(|p| prefs::get(p, "barra_ancho")).and_then(|v| v.as_f64()) {
+                barra_ancho_set(w as f32);
+            }
             sync_chrome(&app);
             // Símbolos Nerd Font empaquetados: se cargan en el sistema de fuentes antes de usarse.
             let simbolos = iced::font::load(std::borrow::Cow::Borrowed(SYMBOLS_FONT)).map(|_| Message::Echo);
@@ -8190,15 +8246,17 @@ mod tests {
         assert!(app.resaltes_equipo.is_none(), "el fin del resalte vigente lo apaga");
     }
 
-    /// La barra por defecto es el riel a cualquier ancho. La barra completa (Ajustes) solo se hace carril a 900 px o menos.
+    /// La barra por defecto es la de nombres (proyectos y agentes). El riel de iniciales es una opción de Ajustes, y
+    /// la barra de nombres solo se hace carril a 900 px o menos.
     #[test]
-    fn el_riel_es_la_barra_por_defecto_y_la_completa_se_estrecha_a_900() {
+    fn la_barra_con_nombres_es_la_de_por_defecto_y_el_riel_es_una_opcion() {
         let mut app = App { sidebar: true, window: (1200.0, 750.0), ..Default::default() };
-        assert!(marco_para(&app).rail, "riel por defecto, ventana ancha");
+        assert!(!marco_para(&app).rail, "por defecto, barra con nombres a ventana ancha");
+        app.ajustes.interfaz.barra_modo = ajustes::BarraModo::Riel;
+        assert!(marco_para(&app).rail, "el riel de iniciales, si se elige en Ajustes");
         app.ajustes.interfaz.barra_modo = ajustes::BarraModo::Completa;
-        assert!(!marco_para(&app).rail, "completa a 1200 px: barra completa");
         app.window = (900.0, 650.0);
-        assert!(marco_para(&app).rail, "completa a 900 px: carril");
+        assert!(marco_para(&app).rail, "con nombres a 900 px: carril");
         app.window = (901.0, 650.0);
         assert!(!marco_para(&app).rail, "completa a 901 px: barra completa");
         app.sidebar = false;
@@ -8242,8 +8300,19 @@ mod tests {
         let _ = update(&mut app, Message::ToggleSidebar);
         assert!(!app.sidebar, "⌘B oculta el riel");
         let _ = update(&mut app, Message::ToggleSidebar);
-        assert!(app.sidebar, "otro ⌘B lo vuelve a mostrar como riel");
-        assert_eq!(app.ajustes.interfaz.barra_modo, ajustes::BarraModo::Riel);
+        assert!(app.sidebar, "otro ⌘B la vuelve a mostrar");
+        assert_eq!(app.ajustes.interfaz.barra_modo, ajustes::BarraModo::Completa, "la de nombres es la de por defecto");
+    }
+
+    /// El ancho de la barra se acota a 180–360 px; por defecto, 232.
+    #[test]
+    fn el_ancho_de_la_barra_se_acota_y_empieza_en_232() {
+        assert_eq!(barra_ancho(), 232.0, "por defecto");
+        barra_ancho_set(100.0);
+        assert_eq!(barra_ancho(), 180.0, "no baja de 180");
+        barra_ancho_set(900.0);
+        assert_eq!(barra_ancho(), 360.0, "no pasa de 360");
+        barra_ancho_set(BARRA_DEFECTO);
     }
 
     /// Pasar el puntero por una tecla del riel guarda su proyecto (para la × y el nombre); al salir, se borra.
@@ -8738,7 +8807,7 @@ mod render {
         for familia in ["Menlo", "MesloLGLDZ Nerd Font Mono"] {
             let nombre: &'static str = fonts::CANDIDATES.iter().map(|c| c.0).find(|f| *f == familia).unwrap_or("Menlo");
             fonts::set_current(nombre);
-            let mut app = App { window: ((cols + COLS_MARGIN as f32) * cell_w() + 2.0 * LEAF_PAD + SIDEBAR_W, 240.0), panes: vec![pane_info(1, "shell", Status::Idle)], selected: Some(1), snap: Some(snap.clone()), ..Default::default() };
+            let mut app = App { window: ((cols + COLS_MARGIN as f32) * cell_w() + 2.0 * LEAF_PAD + barra_ancho(), 240.0), panes: vec![pane_info(1, "shell", Status::Idle)], selected: Some(1), snap: Some(snap.clone()), ..Default::default() };
             app.layouts.sync_nombrado(&pane_nombres(&app));
             let archivo = format!("snap-{}.png", familia.replace(' ', "_"));
             render(&app, (app.window.0 as u32, 240), &dir.join(archivo));
@@ -8935,11 +9004,11 @@ mod atencion_tests {
         app.attention.observe(&[working.clone()], None);
         working.status = Status::Done;
         app.attention.observe(&[working.clone()], None);
-        let (texto, _) = chrome::agent_side(&app, &working);
+        let (texto, _) = chrome::texto_de_agente(&app, &working);
         assert!(texto.contains("sin leer"), "{texto}");
         assert_eq!(app.attention.count(&[working.clone()]), 1, "la barra de sesiones cuenta el panel");
         app.attention.mark_read(1);
-        let (texto, _) = chrome::agent_side(&app, &working);
+        let (texto, _) = chrome::texto_de_agente(&app, &working);
         assert!(!texto.contains("sin leer"), "{texto}");
     }
 }

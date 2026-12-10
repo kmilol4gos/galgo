@@ -198,8 +198,8 @@ pub fn interfaz(app: &crate::App) -> El<'_> {
     .spacing(6);
     let modo = i.barra_modo;
     let barra = row![
-        opcion("Riel".into(), app.sidebar && modo == ajustes::BarraModo::Riel, Message::AjustesBarra("riel".into())),
-        opcion("Completa".into(), app.sidebar && modo == ajustes::BarraModo::Completa, Message::AjustesBarra("completa".into())),
+        opcion("Riel de iniciales".into(), app.sidebar && modo == ajustes::BarraModo::Riel, Message::AjustesBarra("riel".into())),
+        opcion("Barra lateral".into(), app.sidebar && modo == ajustes::BarraModo::Completa, Message::AjustesBarra("completa".into())),
         opcion("Oculta".into(), !app.sidebar, Message::AjustesBarra("oculta".into())),
     ]
     .spacing(6);

@@ -1,3 +1,4 @@
+#![allow(dead_code)] // catálogo de la maqueta: cada medida se aplica en su pantalla; no todas están usadas aún
 //! Medidas de «Calma», copiadas de `:root` y las reglas de docs/maquetas/calma-2026-12.html. Es la única fuente de
 //! espacios, radios, alturas, anchos y tamaños de texto de la interfaz: nada fuera de estas medidas.
 
@@ -23,7 +24,8 @@ pub const ALTO_TECLA: f32 = 36.0;
 pub const ALTO_CAMPO: f32 = 40.0;
 pub const ALTO_BOTON: f32 = 32.0;
 
-/// Anchos: riel, hoja de nuevo proyecto y buscador.
+/// Anchos: barra lateral (200 px, con nombres), riel de iniciales (64), hoja de nuevo proyecto y buscador.
+pub const ANCHO_BARRA: f32 = 200.0;
 pub const ANCHO_RIEL: f32 = 64.0;
 pub const ANCHO_HOJA: f32 = 440.0;
 pub const ANCHO_BUSCADOR: f32 = 220.0;
