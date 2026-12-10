@@ -18,7 +18,7 @@
   p.nota{color:var(--suave);width:1200px;margin-top:-44px;max-width:1200px}
 
   .win{width:1200px;height:720px;background:var(--fondo);border-radius:12px;border:1px solid #000;overflow:hidden;
-       display:grid;grid-template-columns:200px 1fr;grid-template-rows:44px 1fr 28px;box-shadow:0 30px 80px rgba(0,0,0,.5);position:relative}
+       display:grid;grid-template-columns:232px 1fr;grid-template-rows:44px 1fr 28px;box-shadow:0 30px 80px rgba(0,0,0,.5);position:relative}
 
   /* Barra superior: UNA sola fila. Semáforos, proyecto, equipo. A la derecha solo ⌘K. */
   .top{grid-column:1/3;display:flex;align-items:center;gap:16px;padding:0 16px;background:var(--marco);border-bottom:1px solid var(--borde-suave)}
@@ -48,10 +48,19 @@
   .rail .fin{margin-top:auto;font-size:11px;color:var(--apagado)}
   .side{grid-row:2/4;background:var(--marco);border-right:1px solid var(--borde-suave);display:flex;flex-direction:column;padding:12px 8px;gap:2px}
   .side .tit{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--apagado);padding:4px 12px 8px}
-  .fila{display:flex;align-items:center;gap:10px;height:32px;padding:0 12px;border-radius:6px;color:var(--suave);font-size:13px}
+  .fila{display:flex;align-items:center;gap:10px;height:34px;padding:0 12px;border-radius:8px;color:var(--suave);font-size:14px;font-weight:500}
+  .fila .chev{color:var(--apagado);font-size:12px;width:12px}
+  .agt{display:flex;align-items:center;gap:8px;height:24px;padding:0 12px 0 42px;border-radius:6px;color:var(--apagado);font-size:12px}
+  .agt .dot{width:6px;height:6px} .agt .rol{margin-left:auto;font-size:11px;color:var(--apagado)}
+  .agt.on{color:var(--texto);background:var(--sup)} .agt.trab{color:var(--suave)} .agt .t{color:var(--trab);margin-left:auto;font-size:11px}
+  .agt.add{color:var(--apagado);opacity:.8;white-space:nowrap;display:block;line-height:24px}
+  .grupo{display:flex;flex-direction:column;gap:1px;margin-bottom:6px}
+  .side{position:relative}
+  .asa{position:absolute;right:-3px;top:0;bottom:0;width:6px;cursor:col-resize}
+  .asa::after{content:"";position:absolute;left:2px;top:50%;width:2px;height:36px;margin-top:-18px;border-radius:2px;background:var(--borde)}
   .fila .n{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .fila .est{font-size:11px;color:var(--nec)}
-  .fila.on{background:var(--elev);color:var(--texto);font-weight:600}
+  .fila.on{color:var(--texto);font-weight:600}
   .fila.hov{background:var(--sup)} .fila .x{color:var(--apagado);font-size:12px}
   .fila.nuevo{color:var(--apagado);margin-top:4px}
   .side .fin{margin-top:auto;padding:8px 12px;font-size:12px;color:var(--apagado);display:flex;justify-content:space-between}
@@ -91,22 +100,16 @@
 <body>
 
 <h2 class="cap">1 · Trabajando en un proyecto</h2>
-<p class="nota">Una sola barra arriba: el proyecto y su equipo. La terminal llega a los bordes con aire alrededor, sin cajas dentro de cajas. El pie dice solo quién está enfocado y dónde.</p>
+<p class="nota">A la izquierda, cada proyecto con sus agentes debajo, más pequeños; se pliega con ▸ y la barra se ensancha o estrecha arrastrando su borde. Arriba, solo el proyecto y el agente enfocado. La terminal llega a los bordes con aire alrededor, sin cajas dentro de cajas. El pie dice solo quién está enfocado y dónde.</p>
 <div class="win">
   <div class="top">
     <div class="lights"><i></i><i></i><i></i></div>
     <span class="proj">matrimonio</span>
-    <span class="sep"></span>
-    <div class="team">
-      <span class="ag on"><span class="dot"></span>claude <span class="rol">jefe</span></span>
-      <span class="ag"><span class="dot"></span>planner</span>
-      <span class="ag"><span class="dot trab"></span>programmer</span>
-      <span class="add">+</span>
-    </div>
+    <span class="sep"></span><span class="ag on"><span class="dot"></span>claude <span class="rol">jefe</span></span>
     <span class="grow"></span>
     <span class="k">Buscar o ejecutar <kbd>⌘K</kbd></span>
   </div>
-  <div class="side"><span class="tit">Proyectos</span><span class="fila"><span class="dot nec"></span><span class="n">inventia</span><span class="est">te necesita</span></span><span class="fila on"><span class="dot trab"></span><span class="n">matrimonio</span></span><span class="fila hov"><span class="dot"></span><span class="n">plataforma-sii</span><span class="x">✕</span></span><span class="fila nuevo">+ Nuevo proyecto <kbd>⌘N</kbd></span><span class="fin"><span>Cuota</span><span>23 %</span></span></div>
+  <div class="side"><span class="tit">Proyectos</span><div class="grupo"><span class="fila"><span class="chev">▾</span><span class="dot nec"></span><span class="n">inventia</span><span class="est">1</span></span><span class="agt"><span class="dot"></span>jefe<span class="rol">claude</span></span><span class="agt"><span class="dot nec"></span>rev<span class="t" style="color:var(--nec)">te necesita</span></span></div><div class="grupo"><span class="fila on"><span class="chev">▾</span><span class="dot trab"></span><span class="n">matrimonio</span></span><span class="agt on"><span class="dot"></span>claude<span class="rol">jefe</span></span><span class="agt"><span class="dot"></span>planner<span class="rol">pi</span></span><span class="agt trab"><span class="dot trab"></span>programmer<span class="t">trabajando</span></span><span class="agt add">+ agente</span></div><div class="grupo"><span class="fila"><span class="chev">▸</span><span class="dot "></span><span class="n">plataforma-sii</span></span></div><span class="fila nuevo">+ Nuevo proyecto <kbd>⌘N</kbd></span><span class="fin"><span>Cuota</span><span>23 %</span></span><span class="asa"></span></div>
   <div class="term">
 <pre><span class="d">⏺</span> El servidor de Astro ya está corriendo. Ábrelo aquí:
 
@@ -137,7 +140,7 @@
     <span class="grow"></span>
     <span class="k">Buscar o ejecutar <kbd>⌘K</kbd></span>
   </div>
-  <div class="side"><span class="tit">Proyectos</span><span class="fila"><span class="dot nec"></span><span class="n">inventia</span><span class="est">te necesita</span></span><span class="fila on"><span class="dot trab"></span><span class="n">matrimonio</span></span><span class="fila"><span class="dot"></span><span class="n">plataforma-sii</span></span><span class="fila nuevo">+ Nuevo proyecto <kbd>⌘N</kbd></span><span class="fin"><span>Cuota</span><span>23 %</span></span></div>
+  <div class="side"><span class="tit">Proyectos</span><div class="grupo"><span class="fila"><span class="chev">▾</span><span class="dot nec"></span><span class="n">inventia</span><span class="est">1</span></span><span class="agt"><span class="dot"></span>jefe<span class="rol">claude</span></span><span class="agt"><span class="dot nec"></span>rev<span class="t" style="color:var(--nec)">te necesita</span></span></div><div class="grupo"><span class="fila on"><span class="chev">▾</span><span class="dot trab"></span><span class="n">matrimonio</span></span><span class="agt on"><span class="dot"></span>claude<span class="rol">jefe</span></span><span class="agt"><span class="dot"></span>planner<span class="rol">pi</span></span><span class="agt trab"><span class="dot trab"></span>programmer<span class="t">trabajando</span></span><span class="agt add">+ agente</span></div><div class="grupo"><span class="fila"><span class="chev">▸</span><span class="dot "></span><span class="n">plataforma-sii</span></span></div><span class="fila nuevo">+ Nuevo proyecto <kbd>⌘N</kbd></span><span class="fin"><span>Cuota</span><span>23 %</span></span><span class="asa"></span></div>
   <div class="term"><pre><span class="p">❯</span> </pre></div>
   <div class="pie"><span>claude · libre</span></div>
   <div class="velo">
@@ -156,12 +159,11 @@
   <div class="top">
     <div class="lights"><i></i><i></i><i></i></div>
     <span class="proj">tienda-online</span>
-    <span class="sep"></span>
-    <div class="team"><span class="ag on"><span class="dot"></span>terminal</span><span class="add">+</span></div>
+    <span class="sep"></span><span class="ag on"><span class="dot"></span>claude <span class="rol">jefe</span></span>
     <span class="grow"></span>
     <span class="k">Buscar o ejecutar <kbd>⌘K</kbd></span>
   </div>
-  <div class="side"><span class="tit">Proyectos</span><span class="fila"><span class="dot nec"></span><span class="n">inventia</span><span class="est">te necesita</span></span><span class="fila"><span class="dot trab"></span><span class="n">matrimonio</span></span><span class="fila"><span class="dot"></span><span class="n">plataforma-sii</span></span><span class="fila on"><span class="dot"></span><span class="n">tienda-online</span></span><span class="fila nuevo">+ Nuevo proyecto <kbd>⌘N</kbd></span><span class="fin"><span>Cuota</span><span>23 %</span></span></div>
+  <div class="side"><span class="tit">Proyectos</span><div class="grupo"><span class="fila"><span class="chev">▸</span><span class="dot nec"></span><span class="n">inventia</span><span class="est">1</span></span></div><div class="grupo"><span class="fila"><span class="chev">▸</span><span class="dot trab"></span><span class="n">matrimonio</span></span></div><div class="grupo"><span class="fila"><span class="chev">▸</span><span class="dot "></span><span class="n">plataforma-sii</span></span></div><div class="grupo"><span class="fila on"><span class="chev">▾</span><span class="dot "></span><span class="n">tienda-online</span></span><span class="agt on"><span class="dot"></span>terminal</span><span class="agt add">+ agente</span></div><span class="fila nuevo">+ Nuevo proyecto <kbd>⌘N</kbd></span><span class="fin"><span>Cuota</span><span>23 %</span></span><span class="asa"></span></div>
   <div class="term">
     <div class="pista"><span>Ve a la carpeta del proyecto con <b>cd</b>: galgo la recuerda para ti y para tus agentes.</span><span class="x">✕</span></div>
 <pre><span class="p">~ ❯</span> cd Development/tienda-online
@@ -176,7 +178,7 @@
 <div class="cambios">
   <div><h4>Menos cosas a la vez</h4><ul>
     <li>Una sola barra arriba (antes había dos: título y pestañas).</li>
-    <li>Fuera de la barra: dividir, «+ Proyecto», «+» suelto. Van a ⌘K y a la barra lateral.</li><li>Barra lateral de 200 px con el nombre de cada proyecto y su estado en palabras; ✕ al pasar el puntero; ⌘B la esconde.</li>
+    <li>Fuera de la barra: dividir, «+ Proyecto», «+» suelto. Van a ⌘K y a la barra lateral.</li><li>Barra lateral (232 px por defecto, arrastrable de 180 a 360): proyectos a 14 px y filas de 34; sus agentes debajo a 12 px y filas de 24, con su estado en palabras; ▸/▾ pliega; ✕ al pasar el puntero; ⌘B la esconde.</li>
     <li>La terminal sin caja propia ni borde: llega al borde con 24–32 px de aire.</li>
     <li>El pie solo con quién, dónde (ruta corta con ~), rama y vuelta.</li>
   </ul></div>
