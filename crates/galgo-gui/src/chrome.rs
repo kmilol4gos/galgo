@@ -763,7 +763,7 @@ pub fn layout_view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// Padding de un panel: el mismo que la geometría de la terminal (32 a los lados, 24 arriba y abajo).
+/// Padding de un panel: el mismo que la geometría de la terminal (8 a los lados, 6 arriba y abajo).
 fn leaf_padding() -> iced::Padding {
     iced::Padding { top: LEAF_PAD_Y, right: LEAF_PAD_X, bottom: LEAF_PAD_Y, left: LEAF_PAD_X }
 }

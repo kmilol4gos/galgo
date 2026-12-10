@@ -138,9 +138,10 @@ const STATUS_H: f32 = 28.0;
 /// Margen interior de cada panel de terminal.
 /// Aire entre el panel y el borde de su hueco: margen exterior (`PANEL_GUTTER`) más el padding interior del texto.
 /// Todo lo que mide la posición del texto (rejilla, clics, origen) usa este total.
-/// Calma: la terminal llega al borde de su columna, con 32 px a los lados y 24 arriba y abajo (la maqueta).
-const LEAF_PAD_X: f32 = 32.0;
-const LEAF_PAD_Y: f32 = 24.0;
+/// La terminal ocupa todo su hueco: solo 8 px a los lados y 6 arriba y abajo (con 32/24 se veía un marco vacío,
+/// sobre todo con programas que pintan su propio fondo, como OpenCode).
+const LEAF_PAD_X: f32 = 8.0;
+const LEAF_PAD_Y: f32 = 6.0;
 /// Cabecera de cada panel (icono, proceso, cwd y acciones). Va dentro del padding superior: el texto empieza debajo.
 const HEADER_H: f32 = 26.0;
 /// Desde el borde del hueco hasta el primer renglón del terminal.
@@ -6486,7 +6487,7 @@ mod tests {
         assert_eq!(pixel_to_cell(term_origin(), term_origin().0 + 10_000.0, term_origin().1 + 10_000.0, (10, 80)), Some((9, 79)));
         assert_eq!(pixel_to_cell(term_origin(), term_origin().0 - 1.0, term_origin().1 + 5.0, (10, 80)), None);
         assert_eq!(pixel_to_cell(term_origin(), term_origin().0 + 5.0, term_origin().1 - 1.0, (10, 80)), None);
-        assert_eq!(pixel_to_cell(term_origin(), 50.0, 50.0, (10, 80)), None);
+        assert_eq!(pixel_to_cell(term_origin(), term_origin().0 - 5.0, term_origin().1 - 5.0, (10, 80)), None);
         assert_eq!(pixel_to_cell(term_origin(), term_origin().0, term_origin().1, (0, 80)), None);
     }
 
