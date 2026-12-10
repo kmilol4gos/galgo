@@ -9301,6 +9301,19 @@ mod nuevo_proyecto_flujo_tests {
         assert!(!app.siguiendo.contains("Plata"));
     }
 
+    /// Con la pista encima, la terminal del proyecto tiene una fila menos de alto (el PTY se ajusta); al cerrarla, vuelve.
+    #[test]
+    fn la_pista_resta_altura_a_la_terminal_y_al_cerrarla_vuelve() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        crear(&mut app, "Plata");
+        let principal = app.principal.get("Plata").cloned().unwrap();
+        app.panes = vec![terminal(1, &principal, "Plata", "/tmp/x")];
+        let con_pista = proyecto::grid(&app, "Plata").0;
+        let _ = update(&mut app, Message::PistaCerrar);
+        let sin_pista = proyecto::grid(&app, "Plata").0;
+        assert!(con_pista < sin_pista, "con la pista hay menos filas: {con_pista} < {sin_pista}");
+    }
+
     /// La pista se cierra con su ✕.
     #[test]
     fn la_pista_se_cierra_con_la_x() {

@@ -961,15 +961,26 @@ pub fn pista_de(app: &App, id: u32) -> bool {
 
 /// La pista de una terminal recién creada: una tarjeta discreta arriba, con su ×.
 pub fn pista_cd_view<'a>() -> Element<'a, Message> {
-    let cruz = button(text("×").size(theme::SMALL_SIZE).color(theme::apagado())).on_press(Message::PistaCerrar).padding([0, 4]).style(theme::flat);
+    let cruz = button(text("×").size(theme::SMALL_SIZE + 1.0).color(theme::apagado())).on_press(Message::PistaCerrar).padding([0, 6]).style(theme::flat);
     let fila = row![
         text("Ve a la carpeta del proyecto con cd: galgo la recuerda para ti y para tus agentes.").size(theme::SMALL_SIZE).color(theme::texto_suave()),
         Space::with_width(Length::Fill),
         cruz,
     ]
     .align_y(iced::Alignment::Center);
-    let tarjeta = container(fila).padding([6, 12]).width(Length::Fixed(520.0)).style(theme::surface(theme::lateral()));
-    container(tarjeta).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Center).align_y(iced::alignment::Vertical::Top).padding([8, 12]).into()
+    // Arriba a la izquierda, a la altura del texto de la terminal: no tapa nada (la terminal empieza debajo).
+    container(fila)
+        .padding([0, 10])
+        .width(Length::Fill)
+        .height(Length::Fixed(proyecto::PISTA_H))
+        .align_y(iced::alignment::Vertical::Center)
+        .style(theme::surface(theme::lateral()))
+        .into()
+}
+
+/// ¿La pista de «cd» está en un panel de este proyecto? En la vista de proyecto ocupa su fila encima de la terminal.
+pub fn pista_en_proyecto(app: &App, key: &str) -> bool {
+    app.pista_cd.as_deref().is_some_and(|n| app.panes.iter().any(|p| p.name == n && p.workspace.as_deref() == Some(key)))
 }
 
 /// Un panel: el enfocado con su vista congelada y su cursor; los demás, con la última pantalla que llegó, sin cursor
