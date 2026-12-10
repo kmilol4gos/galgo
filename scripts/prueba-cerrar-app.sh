@@ -31,7 +31,7 @@ abrir_gui() {
 orden() { echo "$*" >> "$O"; }
 daemon_pid() { for p in $(lsof -t "$T/g.sock" 2>/dev/null); do ps -o comm= -p "$p" | grep -q galgod && { echo "$p"; return; }; done; }
 paneles() { "$G" ls --json | python3 -c 'import json,sys; print(" ".join(sorted(f"{p["id"]}:{p["name"]}:{p["status"]}" for p in json.load(sys.stdin))))'; }
-lineas() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
+lineas() { local n; n=$(wc -l < "$1" 2>/dev/null | tr -d ' '); echo "${n:-0}"; }
 crece() { local a=$1 f=$2 min=$3; [ "$(lineas "$f")" -ge $((a + min)) ]; }
 
 # Agente falso: trabaja sin parar (una línea por segundo en pantalla y en su registro), como un Claude a mitad de tarea.
@@ -47,8 +47,9 @@ echo "prueba en $T"
 "$G" spawn ag2 --workspace otro --cwd "$T/otro" -- env REGISTRO="$T/ag2.log" claude >/dev/null || exit 1
 abrir_gui; sleep 4
 # Una terminal creada desde la app (⌘T) con un trabajo propio.
-orden "tecla cmd+t"; sleep 2
-orden "texto while :; do date +%s >> $T/shell.log; sleep 1; done"; orden "tecla enter"; sleep 3
+orden "tecla cmd+t"; sleep 3
+# El trabajo se le da con `galgo send`: el texto que teclea la GUI de pruebas llega a veces desordenado (fallo aparte).
+"$G" send shell "while :; do date +%s >> $T/shell.log; sleep 1; done" >/dev/null; sleep 3
 prueba "la app está abierta con sus paneles" kill -0 "$GUIPID"
 D1=$(daemon_pid); L1=$(paneles)
 echo "  paneles: $L1"
