@@ -2064,6 +2064,9 @@ fn es_agente_args(args: &str) -> bool {
     args.split_whitespace().any(|t| t.split('/').any(|c| c == "claude" || c == "codex")) || es_pi_args(args) || es_opencode_args(args)
 }
 
+/// Configuración de OpenCode que galgo añade a la del usuario: sin la barra de pestañas de sesión.
+pub const OPENCODE_SIN_PESTANAS: &str = r#"{"tabs":{"mode":"off"}}"#;
+
 /// OpenCode corre con el título de proceso «opencode» (su lanzador `env` ya se ha reemplazado por el programa).
 pub fn es_opencode_args(args: &str) -> bool {
     es_programa_args(args, "opencode")
@@ -2366,6 +2369,12 @@ impl Daemon {
         // galgo es el terminal de estos paneles: los programas que miran TERM_PROGRAM lo ven a él, no a quien lo lanzó.
         builder.env("TERM_PROGRAM", "galgo");
         builder.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        // OpenCode dibuja su propia barra de pestañas de sesión cuando no está dentro de herdr (HERDR_ENV, que aquí se
+        // quita). Dentro de galgo sobra: los paneles ya son las pestañas. OpenCode mezcla esta variable con el cli.json
+        // del usuario, sin tocarlo. Si el usuario ya la define, se respeta la suya.
+        if std::env::var_os("OPENCODE_CLI_CONFIG_CONTENT").is_none() {
+            builder.env("OPENCODE_CLI_CONFIG_CONTENT", OPENCODE_SIN_PESTANAS);
+        }
         builder.env("GALGO_PANE", id.to_string());
         builder.env("GALGO_PANE_NAME", &name);
         builder.env("GALGO_SOCKET", self.socket.as_os_str());
