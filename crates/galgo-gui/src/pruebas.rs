@@ -15,6 +15,7 @@
 //!   riel                    pasa el puntero por la primera tecla del riel (muestra su × y su nombre)
 //!   riel-menu               abre el menú del clic derecho en la primera tecla del riel
 //!   panorama                abre o cierra el panorama (⌘\\)
+//!   salir                   sale como con ⌘Q o la X de la ventana (`PedirSalida`)
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
 //!
 //! `GALGO_GUI_ORDENES=archivo` (banco de rendimiento, `scripts/banco.sh`): las mismas órdenes, pero las que se añaden al
@@ -118,6 +119,7 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "riel" => Task::done(Message::RielPasaPrimero),
         "riel-menu" => Task::done(Message::RielMenuPrimero),
         "panorama" => Task::done(Message::TogglePanorama),
+        "salir" => Task::done(Message::PedirSalida),
         "esperar" => {
             let n: usize = resto.trim().parse().unwrap_or(1);
             let mut guion = GUION.lock().unwrap();

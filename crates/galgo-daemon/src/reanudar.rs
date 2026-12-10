@@ -30,6 +30,11 @@ pub fn pendientes(st: &State) -> (Vec<Pendiente>, Vec<String>) {
     fantasmas.sort_by_key(|p| p.id);
     for p in fantasmas {
         let Some(r) = p.retomable.as_ref() else { continue };
+        // Solo lo que seguía en marcha al cerrarse el daemon: un agente que la persona cerró (o que ya era un fantasma
+        // sin retomar) no se relanza solo; queda su botón «Retomar».
+        if !p.agente_en_marcha {
+            continue;
+        }
         if r.session_id.is_empty() {
             sin_id.push(p.name.clone());
             continue;
@@ -73,9 +78,14 @@ pub async fn reanudar_tras_reinicio(d: Arc<Daemon>, lista: Vec<Pendiente>) {
             propuesta: None,
             claude_argv: None,
         };
-        if let (Err(e), _) = d.dispatch(spawn, None).await {
-            eprintln!("galgod: no pude reabrir {}: {e:#}", p.nombre);
-            continue;
+        match d.dispatch(spawn, None).await {
+            // La GUI pudo abrir antes la shell del panel (relanza los de su disposición): se retoma en esa.
+            (Err(e), _) if e.to_string().contains("ya existe un panel llamado") => {}
+            (Err(e), _) => {
+                eprintln!("galgod: no pude reabrir {}: {e:#}", p.nombre);
+                continue;
+            }
+            _ => {}
         }
         let mut resultado = None;
         for _ in 0..INTENTOS {
@@ -87,6 +97,11 @@ pub async fn reanudar_tras_reinicio(d: Arc<Daemon>, lista: Vec<Pendiente>) {
                 }
                 // La shell aún no está lista (o algo corre): se vuelve a intentar.
                 (Err(e), _) if e.to_string().contains("ocupada") || e.to_string().contains("no tiene una terminal viva") => continue,
+                // La persona lo retomó a mano entretanto: nada más que hacer.
+                (Err(e), _) if e.to_string().contains("ya se está retomando") => {
+                    resultado = Some(Ok(serde_json::json!({})));
+                    break;
+                }
                 (Err(e), _) => {
                     resultado = Some(Err(e));
                     break;
@@ -110,6 +125,7 @@ mod tests {
         let mut p = Pane::ghost(id, name.into(), vec!["claude".into()], manager, vec![], Some("/tmp".into()), Some("/tmp".into()));
         p.workspace = Some("proyecto".into());
         p.retomable = Some(Retomable { session_id: sesion.into(), argv: vec!["claude".into()], orquestado: false, agente: "claude".into() });
+        p.agente_en_marcha = true;
         p
     }
 
@@ -129,5 +145,17 @@ mod tests {
         assert_eq!(listos[0].manager.as_deref(), Some("jefe"), "el manager viaja por nombre");
         assert_eq!(listos[0].workspace.as_deref(), Some("proyecto"));
         assert_eq!(sin_id, vec!["api".to_string()], "sin id, no se reanuda: se avisa aparte");
+    }
+
+    /// Un agente que la persona cerró (no estaba en marcha al guardar) no se relanza solo tras el reinicio.
+    #[test]
+    fn un_agente_cerrado_a_proposito_no_vuelve_solo() {
+        let mut st = State::default();
+        let mut cerrado = fantasma(1, "cerrado", "0a1b2c3d-0000-4000-8000-000000000003", None);
+        cerrado.agente_en_marcha = false;
+        st.panes.insert(1, cerrado);
+        st.panes.insert(2, fantasma(2, "activo", "0a1b2c3d-0000-4000-8000-000000000004", None));
+        let (listos, _) = pendientes(&st);
+        assert_eq!(listos.iter().map(|p| p.nombre.as_str()).collect::<Vec<_>>(), vec!["activo"]);
     }
 }

@@ -173,8 +173,13 @@ struct Pane {
     claude_argv: Option<Vec<String>>,
     /// Agente de esa sesión: claude, pi u opencode.
     session_agente: Option<String>,
-    /// Sesión que se puede retomar tras un reinicio (ver `Retomable`). Nada se lanza solo.
+    /// Sesión que se puede retomar tras un reinicio (ver `Retomable`).
     retomable: Option<Retomable>,
+    /// Su agente sigue en marcha: visto en primer plano hace menos de `AGENTE_VIGENTE` (lo muestrea `tick`). Se guarda;
+    /// tras un reinicio solo se reanudan solos los que lo tenían (no los que la persona cerró).
+    agente_en_marcha: bool,
+    /// Última vez que el muestreo vio su agente en primer plano. Solo en memoria.
+    agente_visto: Option<Instant>,
     /// Desde cuándo (segundos Unix) está en su estado actual: lo sella el `tick` al ver el cambio. Solo en memoria.
     estado_desde: Option<u64>,
     /// Estado que vio el último `tick` (para detectar el cambio).
@@ -407,6 +412,8 @@ impl Pane {
             claude_argv: None,
             session_agente: None,
             retomable: None,
+            agente_en_marcha: false,
+            agente_visto: None,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -2476,6 +2483,8 @@ impl Daemon {
             claude_argv: None,
             session_agente: None,
             retomable: None,
+            agente_en_marcha: false,
+            agente_visto: None,
             hooked: false,
             profundidad_recibida: 0,
             orquestador: false,
@@ -3547,6 +3556,7 @@ impl Daemon {
                         }
                     },
                 };
+                let guardado_habia = guardado.is_some();
                 let plan = plan_de_retoma(&nombre, guardado, argv_claude, nueva, existe)?;
                 let (argv, orquestado, sesion, aviso) = (plan.argv, plan.orquestado, plan.sesion, plan.aviso);
                 // 3) Escribir la orden, si la terminal sigue libre.
@@ -3556,6 +3566,11 @@ impl Daemon {
                     bail!("el panel {nombre} ya no existe");
                 }
                 let p = st.panes.get_mut(&id).unwrap();
+                // Dos retomas a la vez (la de la persona y la automática) pasan las dos el paso 1: la segunda no escribe la
+                // orden otra vez dentro del agente que la primera acaba de abrir.
+                if guardado_habia && p.retomable.is_none() {
+                    bail!("{nombre} ya se está retomando");
+                }
                 if !retomar::terminal_libre(p.fg_pid(), p.pid, p.linea_de_prompt_libre()) {
                     bail!("la terminal de {nombre} está ocupada: hay algo corriendo o escribiendo; no se escribe nada");
                 }
@@ -3565,6 +3580,8 @@ impl Daemon {
                 let agente = p.retomable.as_ref().map(|r| r.agente.clone()).unwrap_or_else(|| "claude".into());
                 p.retomable = None;
                 p.orquestador = orquestado;
+                p.agente_visto = Some(Instant::now());
+                p.agente_en_marcha = true;
                 if sesion.is_some() {
                     p.session_agente = Some(agente);
                 }
@@ -4021,7 +4038,7 @@ impl Daemon {
             }
             Request::Kill { pane, remove: false, .. } => self.kill_pane(&pane).await,
             Request::Kill { pane, remove: true, descartar } => self.close_pane(&pane, descartar).await,
-            Request::Version => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "build": galgo_proto::build_actual() })),
+            Request::Version => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "build": galgo_proto::build_actual(), "protocolo": galgo_proto::PROTOCOLO })),
             Request::Shutdown => {
                 let socket = self.socket.clone();
                 let me = Arc::clone(self);
@@ -4331,6 +4348,7 @@ impl Daemon {
 
     /// Reintenta cada cierto tiempo los mensajes que nadie ha confirmado.
     fn tick(&self) {
+        self.muestrear_agentes();
         let ids: Vec<u32> = self.state.lock().unwrap().panes.keys().copied().collect();
         for id in ids {
             self.try_inject(id);
@@ -4365,6 +4383,56 @@ impl Daemon {
         }
         if st.version != antes {
             drop(st);
+            self.mark_dirty();
+        }
+    }
+}
+
+/// Cuánto vale haber visto un agente en primer plano: un agente que acaba de morir con el cierre de sesión (logout: todos
+/// los procesos reciben la señal casi a la vez) sigue contando como en marcha al guardar.
+const AGENTE_VIGENTE: Duration = Duration::from_secs(20);
+
+impl Daemon {
+    /// Muestreo de los paneles con sesión: ¿su agente sigue en primer plano? Un solo `ps` para todos. Si cambia la marca
+    /// de alguno, se guarda.
+    fn muestrear_agentes(&self) {
+        // 1) Bajo el candado, lo barato: el proceso en primer plano. Los que no son agente ahí se miran en `ps`, fuera.
+        let (mut vistos, dudosos): (Vec<u32>, Vec<(u32, u32)>) = {
+            let st = self.state.lock().unwrap();
+            let mut vistos = Vec::new();
+            let mut dudosos = Vec::new();
+            for p in st.panes.values().filter(|p| !p.ghost && p.session_id.is_some()) {
+                if p.exited {
+                    continue;
+                }
+                if p.fg_es_agente() {
+                    vistos.push(p.id);
+                } else if let Some(pid) = p.pid {
+                    dudosos.push((p.id, pid));
+                }
+            }
+            (vistos, dudosos)
+        };
+        if !dudosos.is_empty() {
+            let salida = Command::new("ps").args(["-A", "-o", "pid=,ppid=,args="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            vistos.extend(dudosos.into_iter().filter(|(_, pid)| agente_en_salida_ps(&salida, *pid)).map(|(id, _)| id));
+        }
+        // 2) Se anota lo visto; la marca cae cuando lleva `AGENTE_VIGENTE` sin verse (también si el panel terminó).
+        let ahora = Instant::now();
+        let mut cambio = false;
+        let mut st = self.state.lock().unwrap();
+        for p in st.panes.values_mut().filter(|p| !p.ghost && p.session_id.is_some()) {
+            if vistos.contains(&p.id) {
+                p.agente_visto = Some(ahora);
+            }
+            let en_marcha = p.agente_visto.is_some_and(|t| ahora.duration_since(t) < AGENTE_VIGENTE);
+            if en_marcha != p.agente_en_marcha {
+                p.agente_en_marcha = en_marcha;
+                cambio = true;
+            }
+        }
+        drop(st);
+        if cambio {
             self.mark_dirty();
         }
     }
@@ -4743,7 +4811,10 @@ async fn main() -> Result<()> {
     }
     if socket.exists() {
         if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            bail!("ya hay un daemon escuchando en {}", socket.display());
+            // Salida 0: con el servicio de launchd (KeepAlive solo ante fallo), un error lo relanzaría cada pocos segundos
+            // mientras el otro daemon (p. ej. el que lanzó la app antes de instalar el servicio) siga vivo.
+            eprintln!("galgod: ya hay un daemon escuchando en {}; este no arranca", socket.display());
+            std::process::exit(0);
         }
         std::fs::remove_file(&socket)?;
     }

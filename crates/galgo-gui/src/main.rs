@@ -438,8 +438,6 @@ fn route_input(app: &mut App, bytes: String) -> Option<String> {
     }
 }
 
-/// Intentos de retoma automática de un panel tras un reinicio (la terminal puede estar ocupada al principio).
-const RETOMA_INTENTOS: u8 = 10;
 
 #[derive(Default)]
 struct App {
@@ -465,6 +463,11 @@ struct App {
     build_daemon: Option<String>,
     /// Reinicio pedido con paneles vivos: (paneles que se cerrarán, de ellos Claude). Espera la confirmación de la persona.
     reinicio_confirmar: Option<(usize, usize)>,
+    /// Protocolo del daemon en marcha (`Version`); 0 si es anterior al campo.
+    protocolo_daemon: Option<u32>,
+    /// Tamaño y fecha del ejecutable de esta ventana al arrancar: si cambian en disco, la app se actualizó.
+    exe_inicial: Option<(std::time::SystemTime, u64)>,
+    exe_cambiado: bool,
     /// Equipos que un agente acaba de crear y que la persona aún no ha visto.
     equipos_avisos: Vec<AvisoEquipo>,
     /// Iteración automática de cada proyecto (vuelta, pausa, jefe, turno), tal como la reporta el daemon.
@@ -473,8 +476,6 @@ struct App {
     git: std::collections::HashMap<String, Option<git_estado::Estado>>,
     /// Cuándo se pidió por última vez el estado de cada carpeta (para no releerla en cada tick).
     git_pedido: std::collections::HashMap<String, std::time::Instant>,
-    /// Retomas automáticas tras un reinicio: intentos por panel (nombre). Se corta a los `RETOMA_INTENTOS` intentos.
-    retomas_auto: std::collections::HashMap<String, u8>,
     /// Retomas automáticas pedidas y sin respuesta: no se pide otra mientras tanto.
     retomas_en_vuelo: std::collections::HashSet<String>,
     /// La pastilla del equipo muestra el texto de las instrucciones de cada agente creado.
@@ -806,6 +807,8 @@ enum Message {
     CancelarReinicio,
     ConfirmarReinicio,
     ReinicioHecho,
+    /// Cierra esta ventana y abre la versión nueva de la app; el daemon, los paneles y los agentes siguen.
+    ReiniciarVentana,
     AgregarAgente(String),
     /// Menú contextual de un panel: renombrar su papel, moverlo a otro proyecto (con su pestaña), o cerrarlo.
     RenombrarPapel(u32),
@@ -3985,16 +3988,27 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::VersionLeida(Ok(v)) => {
             app.build_daemon = Some(v["build"].as_str().unwrap_or("desconocido").to_string());
+            app.protocolo_daemon = Some(v["protocolo"].as_u64().unwrap_or(0) as u32);
             Task::none()
         }
         // Un daemon anterior no conoce la petición: se trata como una versión distinta de esta app.
         Message::VersionLeida(Err(_)) => {
             app.build_daemon = Some("anterior".into());
+            app.protocolo_daemon = Some(0);
             Task::none()
+        }
+        Message::ReiniciarVentana => {
+            // Lo pendiente va a disco antes de que la ventana nueva lo lea.
+            prefs::vaciar(ESPERA_VACIADO);
+            if escritura_de_ajustes_permitida() {
+                vaciar_ajustes(escritor_de_ajustes(), ESPERA_VACIADO);
+            }
+            relanzar_ventana();
+            salir_guardando()
         }
         Message::PedirReinicio => {
             let vivos: Vec<&PaneInfo> = app.panes.iter().filter(|p| p.status != Status::Exited).collect();
-            let claudes = vivos.iter().filter(|p| p.cmd.iter().any(|c| c.rsplit('/').next() == Some("claude"))).count();
+            let claudes = vivos.iter().filter(|p| p.agent).count();
             if vivos.is_empty() {
                 // Sin paneles vivos no hay nada que perder: se reinicia sin preguntar.
                 update(app, Message::ConfirmarReinicio)
@@ -4017,25 +4031,20 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::ReinicioHecho => {
             app.build_daemon = None;
+            app.protocolo_daemon = None;
             app.panes.clear();
             app.listing = false;
             Task::none()
         }
         Message::TickList if !app.listing => {
             app.listing = true;
-            // Reinicio: cada panel con sesión de Claude guardada se retoma solo (la terminal nueva está libre). Con la
-            // terminal ocupada se reintenta en los siguientes ticks, hasta `RETOMA_INTENTOS`.
+            // Tras un reinicio, los agentes que estaban trabajando los retoma el daemon (reanudar.rs), con la app abierta o
+            // no: la GUI no retoma sola (dos retomas a la vez escribirían la orden dos veces). Los demás, con su botón.
             let mut retomas = Vec::new();
-            for p in app.panes.iter().filter(|p| p.retomable) {
-                if app.retomas_en_vuelo.contains(&p.name) {
-                    continue;
-                }
-                let n = app.retomas_auto.entry(p.name.clone()).or_insert(0);
-                if *n < RETOMA_INTENTOS {
-                    *n += 1;
-                    app.retomas_en_vuelo.insert(p.name.clone());
-                    retomas.push(retomar_ui::pedir(p.name.clone(), false));
-                }
+            match (app.exe_inicial, firma_exe()) {
+                (None, f) => app.exe_inicial = f,
+                (Some(antes), Some(ahora)) if antes != ahora => app.exe_cambiado = true,
+                _ => {}
             }
             // Los programas instalados se piden al arrancar (el selector de un proyecto vacío los necesita), no solo al abrir un menú.
             let programas = if app.programas.is_empty() { send_request(Request::Programas, Message::ProgramasLeidos) } else { Task::none() };
@@ -4345,7 +4354,6 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Retomado(nombre, Ok(v)) => {
             app.retomas_en_vuelo.remove(&nombre);
-            app.retomas_auto.remove(&nombre);
             // Sin sesión que reanudar, el daemon abrió uno nuevo en la misma carpeta y lo dice: «sesión anterior no disponible».
             if let Some(aviso) = v["aviso"].as_str() {
                 app.error = Some(format!("{nombre}: {aviso}"));
@@ -4354,14 +4362,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Retomado(nombre, Err(e)) => {
             app.retomas_en_vuelo.remove(&nombre);
-            // Una retoma automática con la terminal ocupada se reintenta en el siguiente tick, sin avisar. Cualquier otro
-            // fallo (p. ej. la sesión ya no existe) se corta y se dice; el aviso «Retomar / Nueva» sigue en la barra.
-            if app.retomas_auto.contains_key(&nombre) && e.contains("ocupada") && app.retomas_auto[&nombre] < RETOMA_INTENTOS {
-                return Task::none();
-            }
-            if app.retomas_auto.remove(&nombre).is_some() && !e.contains("ocupada") {
-                app.error = Some(format!("la sesión anterior de {nombre} no está disponible: abre una nueva (Nueva)"));
-                return Task::none();
+            // El daemon ya lo está retomando (tras un reinicio): no es un fallo.
+            if e.contains("ya se está retomando") {
+                return load_panes();
             }
             app.error = Some(format!("no se retomó {nombre}: {e}"));
             Task::none()
@@ -6097,11 +6100,59 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
 }
 
 /// Texto de lo que se pierde al reiniciar con paneles vivos.
-pub fn texto_reinicio(paneles: usize, claudes: usize) -> String {
-    if claudes == 0 {
-        format!("Se cerrarán {paneles} terminal{}.", if paneles == 1 { "" } else { "es" })
+pub fn texto_reinicio(paneles: usize, agentes: usize) -> String {
+    let es = if paneles == 1 { "" } else { "es" };
+    if agentes == 0 {
+        format!("Se reiniciarán {paneles} terminal{es}.")
     } else {
-        format!("Se cerrarán {paneles} terminal{} ({claudes} de ellas Claude): los Claude se pueden retomar después con ⌘⇧R.", if paneles == 1 { "" } else { "es" })
+        format!("Se reiniciarán las terminales ({paneles}); los agentes retoman su conversación.")
+    }
+}
+
+/// Qué ofrece la barra de versión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reinicio {
+    /// Nada que hacer: misma versión, o una compatible con esta ventana ya al día (el daemon se pone al día en su
+    /// próximo arranque, sin cortar nada).
+    Nada,
+    /// Reiniciar solo la ventana: la app nueva habla con el daemon en marcha; paneles y agentes siguen.
+    Ventana,
+    /// El daemon en marcha no se entiende con esta app (protocolo anterior): hay que reiniciarlo, y con él las terminales.
+    Terminales,
+}
+
+/// `exe_cambiado`: el ejecutable de esta ventana cambió en disco (la app se actualizó). `protocolo_daemon`: el del daemon,
+/// si ya se leyó.
+pub fn plan_reinicio(exe_cambiado: bool, protocolo_daemon: Option<u32>) -> Reinicio {
+    match protocolo_daemon {
+        Some(p) if p < galgo_proto::PROTOCOLO => Reinicio::Terminales,
+        // El daemon es más nuevo que esta ventana: la que sobra es la ventana.
+        Some(p) if p > galgo_proto::PROTOCOLO => Reinicio::Ventana,
+        _ if exe_cambiado => Reinicio::Ventana,
+        _ => Reinicio::Nada,
+    }
+}
+
+/// Firma del ejecutable de esta ventana en disco (fecha y tamaño).
+fn firma_exe() -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// Abre otra ventana de la app desde el disco (la versión nueva). Dentro de un `.app`, por LaunchServices, como al
+/// abrirla a mano; si no, el mismo ejecutable con los mismos argumentos y entorno.
+fn relanzar_ventana() {
+    if cfg!(test) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let bundle = exe.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf);
+    let r = match bundle {
+        Some(app) => std::process::Command::new("open").arg("-n").arg(app).spawn(),
+        None => std::process::Command::new(&exe).args(std::env::args_os().skip(1)).spawn(),
+    };
+    if let Err(e) = r {
+        eprintln!("galgo-gui: no pude abrir la ventana nueva: {e}");
     }
 }
 
@@ -6225,8 +6276,8 @@ fn aviso_equipo(app: &App) -> Element<'_, Message> {
 fn aviso_version(app: &App) -> Element<'_, Message> {
     use iced::widget::{button, row, Space};
     use iced::Alignment;
-    let distinto = app.build_daemon.as_deref().is_some_and(|b| b != galgo_proto::build_actual());
-    if !distinto {
+    let plan = plan_reinicio(app.exe_cambiado, app.protocolo_daemon);
+    if plan == Reinicio::Nada {
         return Space::with_height(0).into();
     }
     let mut fila = row![
@@ -6234,6 +6285,13 @@ fn aviso_version(app: &App) -> Element<'_, Message> {
     ]
     .spacing(12)
     .align_y(Alignment::Center);
+    if plan == Reinicio::Ventana {
+        fila = fila.push(text("Las terminales y los agentes siguen.").size(theme::SMALL_SIZE).color(theme::texto_suave()));
+        fila = fila.push(Space::with_width(Length::Fill));
+        fila = fila.push(button(text("Reiniciar ventana").size(theme::SMALL_SIZE)).on_press(Message::ReiniciarVentana).padding([4, 10]));
+        return container(fila).padding([6, 12]).width(Length::Fill).style(theme::surface(theme::lateral())).into();
+    }
+    fila = fila.push(text("No se entiende con el daemon en marcha.").size(theme::SMALL_SIZE).color(theme::texto_suave()));
     match app.reinicio_confirmar {
         Some((paneles, claudes)) => {
             fila = fila.push(text(texto_reinicio(paneles, claudes)).size(theme::SMALL_SIZE).color(theme::bloqueado()));
@@ -6628,7 +6686,7 @@ fn main() -> iced::Result {
 
 #[cfg(test)]
 fn aviso_version_visible_para_test(app: &App) -> bool {
-    app.build_daemon.as_deref().is_some_and(|b| b != galgo_proto::build_actual())
+    plan_reinicio(app.exe_cambiado, app.protocolo_daemon) != Reinicio::Nada
 }
 
 #[cfg(test)]
@@ -7143,6 +7201,7 @@ mod tests {
         let mut app = App { window: (1200.0, 750.0), ..Default::default() };
         let sin_aviso = (terminal_area_for(&app), grid_for(app.window));
         app.build_daemon = Some("build-distinta".into());
+        app.protocolo_daemon = Some(0);
         assert!(aviso_version_visible_para_test(&app), "el aviso de versión sale");
         assert_eq!((terminal_area_for(&app), grid_for(app.window)), sin_aviso, "pero no cambia la terminal ni su PTY");
     }
@@ -8722,19 +8781,43 @@ mod tests {
         assert_eq!(app.vueltas[0].turno, vec!["rev".to_string()]);
     }
 
-    /// Retoma automática: con la terminal ocupada reintenta sin avisar; si la sesión ya no existe, avisa una vez y corta.
+    /// La GUI no retoma sola tras un reinicio (lo hace el daemon, y solo con los agentes que estaban trabajando): un
+    /// panel retomable en la lista no dispara nada; si la persona pulsa Retomar mientras el daemon ya lo hace, no es un error.
     #[test]
-    fn la_retoma_automatica_reintenta_si_esta_ocupada_y_avisa_si_no_hay_sesion() {
-        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+    fn la_gui_no_retoma_sola_y_la_retoma_del_daemon_no_es_un_error() {
+        let mut p = crate::tests::pane_info(1, "rev", Status::Idle);
+        p.retomable = true;
+        let mut app = App { window: (1100.0, 700.0), panes: vec![p], ..Default::default() };
+        let _ = update(&mut app, Message::TickList);
+        assert!(app.retomas_en_vuelo.is_empty(), "nada se retoma solo desde la GUI");
         app.retomas_en_vuelo.insert("rev".into());
-        app.retomas_auto.insert("rev".into(), 1);
-        let _ = update(&mut app, Message::Retomado("rev".into(), Err("la terminal de rev está ocupada".into())));
-        assert!(app.error.is_none(), "ocupada: reintenta sin avisar");
-        assert!(!app.retomas_en_vuelo.contains("rev"), "ya no está en vuelo");
-        app.retomas_en_vuelo.insert("rev".into());
+        let _ = update(&mut app, Message::Retomado("rev".into(), Err("rev ya se está retomando".into())));
+        assert!(app.error.is_none(), "el daemon ya lo retoma: sin aviso de error");
         let _ = update(&mut app, Message::Retomado("rev".into(), Err("la sesión abc ya no está en Claude".into())));
-        assert!(app.error.as_deref().is_some_and(|e| e.contains("no está disponible")), "sin sesión: se avisa");
-        assert!(!app.retomas_auto.contains_key("rev"), "y se corta");
+        assert!(app.error.is_some(), "otro fallo sí se dice");
+    }
+
+    /// Barra de versión: con el mismo protocolo, «Reiniciar ventana» (el daemon y los paneles siguen) solo si la app se
+    /// actualizó; un daemon de protocolo anterior pide reiniciar las terminales (con confirmación); uno más nuevo, la ventana.
+    #[test]
+    fn reiniciar_solo_reinicia_la_ventana_salvo_protocolo_incompatible() {
+        let p = galgo_proto::PROTOCOLO;
+        assert_eq!(plan_reinicio(false, Some(p)), Reinicio::Nada, "misma versión de protocolo y ventana al día: nada");
+        assert_eq!(plan_reinicio(true, Some(p)), Reinicio::Ventana, "app actualizada, compatible: solo la ventana");
+        assert_eq!(plan_reinicio(true, None), Reinicio::Ventana);
+        assert_eq!(plan_reinicio(false, Some(p - 1)), Reinicio::Terminales, "daemon anterior e incompatible: terminales");
+        assert_eq!(plan_reinicio(true, Some(p + 1)), Reinicio::Ventana, "daemon más nuevo: la que sobra es la ventana");
+        // Reiniciar la ventana no para el daemon: no hay petición de Shutdown ni se vacía la lista.
+        let mut a = crate::tests::pane_info(1, "a", Status::Idle);
+        a.agent = true;
+        let mut app = App { panes: vec![a], exe_cambiado: true, protocolo_daemon: Some(p), ..Default::default() };
+        let _ = update(&mut app, Message::ReiniciarVentana);
+        assert_eq!(app.panes.len(), 1, "los paneles siguen");
+        // Incompatible: pide confirmación y lo dice.
+        app.protocolo_daemon = Some(p - 1);
+        let _ = update(&mut app, Message::PedirReinicio);
+        assert_eq!(app.reinicio_confirmar, Some((1, 1)));
+        assert!(texto_reinicio(1, 1).contains("los agentes retoman su conversación"));
     }
 
     #[test]

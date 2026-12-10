@@ -11,6 +11,11 @@ pub fn build_actual() -> &'static str {
     env!("GALGO_BUILD_ID")
 }
 
+/// Versión del protocolo CLI/GUI ↔ daemon. Sube **solo** con un cambio incompatible: un cliente que ya no se entiende
+/// con un daemon anterior. Un cambio compatible (un campo con `serde(default)`, una petición nueva que un daemon viejo
+/// rechaza sin romper nada) no la cambia, y entonces actualizar la app no obliga a reiniciar las terminales.
+pub const PROTOCOLO: u32 = 1;
+
 pub mod opencode;
 pub mod orquestacion;
 pub mod panico;

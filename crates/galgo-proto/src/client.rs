@@ -17,7 +17,7 @@ pub fn connect() -> Result<UnixStream> {
         return Ok(s);
     }
     // Con servicio de launchd instalado, el daemon es suyo (no de quien lo pide): así cerrar la app no lo mata.
-    if crate::servicio::instalado() && crate::servicio::arrancar() {
+    if crate::servicio::sirve(&path) && crate::servicio::arrancar() {
         for _ in 0..1000 {
             std::thread::sleep(Duration::from_millis(5));
             if let Ok(s) = UnixStream::connect(&path) {

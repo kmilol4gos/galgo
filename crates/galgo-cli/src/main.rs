@@ -382,25 +382,35 @@ fn servicio(accion: &ServicioCmd) -> Result<()> {
             let galgod = galgo_proto::client::ruta_galgod(&std::env::current_exe()?);
             let socket = socket_path();
             let log = socket.parent().unwrap_or(std::path::Path::new(".")).join("galgod.log");
-            // Lo que el daemon necesita de la shell: sin el PATH de la persona, los agentes no se encuentran.
-            let mut env: Vec<(String, String)> = Vec::new();
-            for k in ["PATH", "HOME", "LANG", "SHELL", "USER", "GALGO_SOCKET", "CLAUDE_CONFIG_DIR", "ZDOTDIR"] {
+            // Lo que el daemon necesita de la shell: sin el PATH de la persona, los agentes no se encuentran. El socket va
+            // siempre (absoluto): así el servicio sirve justo ese socket y `connect` sabe cuándo arrancarlo.
+            let socket = if socket.is_absolute() { socket } else { std::env::current_dir()?.join(socket) };
+            let mut env: Vec<(String, String)> = vec![("GALGO_SOCKET".into(), socket.to_string_lossy().into_owned())];
+            for k in ["PATH", "HOME", "LANG", "SHELL", "USER", "CLAUDE_CONFIG_DIR", "ZDOTDIR"] {
                 if let Ok(v) = std::env::var(k) {
                     env.push((k.into(), v));
                 }
             }
-            let ruta = servicio::instalar(&galgod, &log, &env).map_err(|e| anyhow::anyhow!(e))?;
-            println!("servicio instalado: {}", ruta.display());
-            if UnixStream::connect(&socket).is_ok() && !servicio::cargado() {
-                println!("aviso: ya hay un daemon en marcha, lanzado sin servicio: sigue hasta que se pare. Con `galgo stop`, el servicio lo arranca de nuevo (los agentes con sesión vuelven solos).");
+            let en_marcha_sin_servicio = UnixStream::connect(&socket).is_ok() && servicio::pid_del_servicio().is_none();
+            let (ruta, hecho) = servicio::instalar(&galgod, &log, &env).map_err(|e| anyhow::anyhow!(e))?;
+            match hecho {
+                servicio::Instalado::SinCambios => println!("el servicio ya estaba instalado: {}", ruta.display()),
+                servicio::Instalado::Cargado => println!("servicio instalado: {}", ruta.display()),
+                servicio::Instalado::AlProximoArranque => println!("servicio actualizado: {} (el daemon sigue en marcha; lo nuevo manda en su próximo arranque)", ruta.display()),
+            }
+            if en_marcha_sin_servicio {
+                println!("aviso: el daemon en marcha lo lanzó la app (sin servicio) y sigue hasta que se pare; no se toca. Tras `galgo stop` o al iniciar sesión, lo arranca el servicio (los agentes que estaban trabajando vuelven solos).");
             } else if !galgo_proto::client::conectable() {
                 println!("el servicio arrancará con el siguiente uso de galgo");
             }
             Ok(())
         }
         ServicioCmd::Desinstalar => {
-            servicio::desinstalar().map_err(|e| anyhow::anyhow!(e))?;
-            println!("servicio desinstalado (el daemon en marcha sigue hasta que se pare)");
+            if servicio::desinstalar().map_err(|e| anyhow::anyhow!(e))? {
+                println!("servicio desinstalado; su daemon sigue en marcha con sus paneles y se descarga al pararlo (galgo stop)");
+            } else {
+                println!("servicio desinstalado");
+            }
             Ok(())
         }
         ServicioCmd::Estado => {
@@ -573,6 +583,14 @@ fn run() -> Result<()> {
             Some(d) => println!("galgod {} (build {}) detenido", d["version"].as_str().unwrap_or("?"), d["build"].as_str().unwrap_or("?")),
             None => println!("daemon detenido (versión anterior, sin identificador)"),
         }
+        // Un servicio desinstalado con su daemon en marcha seguía cargado: parado el daemon, se descarga.
+        for _ in 0..40 {
+            if UnixStream::connect(socket_path()).is_err() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        galgo_proto::servicio::descargar_si_desinstalado();
         return Ok(());
     }
     // Un comando normal avisa si el daemon que atiende no es de esta build (p. ej. uno autoarrancado de otra instalación).

@@ -104,6 +104,10 @@ pub struct SavedPane {
     pub session_agente: Option<String>,
     /// El panel tenía proceso al guardar. Al restaurar, su manager recibe el aviso de que ya no existe.
     pub alive: bool,
+    /// Su agente seguía en marcha (en primer plano hace poco) al guardar: tras un reinicio se reanuda solo. Uno que la
+    /// persona cerró (`/exit`, o el panel terminó) no. Ausente (estados anteriores): lo que diga `alive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agente_en_marcha: Option<bool>,
     pub inbox: Vec<SavedMsg>,
 }
 
@@ -356,6 +360,7 @@ pub fn snapshot(st: &State) -> Saved {
                 claude_argv: p.claude_argv.clone(),
                 session_agente: p.session_agente.clone(),
                 alive: !p.ghost && !p.exited,
+                agente_en_marcha: p.session_id.is_some().then_some(p.agente_en_marcha),
                 inbox: p
                     .inbox
                     .iter()
@@ -476,6 +481,7 @@ pub fn restore(st: &mut State, saved: Saved) {
             },
         };
         pane.orquestador = false;
+        pane.agente_en_marcha = pane.retomable.is_some() && sp.agente_en_marcha.unwrap_or(sp.alive);
         st.panes.insert(sp.id, pane);
     }
     // El aviso va después de cargar todos los paneles, para que el nombre del que se fue esté disponible.
@@ -558,6 +564,7 @@ mod tests {
                     session_id: None,
                     claude_argv: None,
                 session_agente: None,
+                    agente_en_marcha: None,
                     inbox: vec![SavedMsg { id: (1 << 32) | 1, from: 1, from_name: "mgr".into(), kind: "done".into(), summary: "previo".into(), created_unix: unix_now(), cuerpo: None, ref_id: None, de_galgo: false }],
                 },
                 SavedPane {
@@ -573,6 +580,7 @@ mod tests {
                     session_id: None,
                     claude_argv: None,
                 session_agente: None,
+                    agente_en_marcha: None,
                     inbox: vec![SavedMsg { id: (2 << 32) | 4, from: 2, from_name: "w".into(), kind: "done".into(), summary: "hecho".into(), created_unix: unix_now(), cuerpo: None, ref_id: None, de_galgo: false }],
                 },
             ],
@@ -775,7 +783,7 @@ mod marca_persistente_tests {
     /// «Creado por propuesta» sobrevive al guardado; un estado anterior (sin el campo) se carga como no creado.
     #[test]
     fn la_marca_de_creado_por_propuesta_se_guarda() {
-        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![], session_agente: None };
+        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![], session_agente: None, agente_en_marcha: None };
         let json = serde_json::to_string(&con).unwrap();
         assert!(json.contains("creado_por_propuesta"));
         let vuelta: SavedPane = serde_json::from_str(&json).unwrap();

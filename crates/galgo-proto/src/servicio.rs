@@ -96,46 +96,123 @@ fn launchctl(args: &[&str]) -> bool {
     Command::new("launchctl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
-/// Escribe el plist y lo carga en launchd (sustituyendo el anterior). `galgod` es el binario del daemon.
-pub fn instalar(galgod: &Path, log: &Path, env: &[(String, String)]) -> Result<PathBuf, String> {
+/// Qué hizo `instalar`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Instalado {
+    /// El plist ya era ese y el servicio estaba cargado: nada cambió.
+    SinCambios,
+    /// Plist escrito y cargado (el daemon arranca ya si no corría otro).
+    Cargado,
+    /// Plist escrito, pero el daemon del servicio está en marcha: launchd no se recarga ahora (descargarlo mataría el
+    /// daemon y sus paneles). El plist nuevo manda en el próximo arranque.
+    AlProximoArranque,
+}
+
+/// Escribe el plist y lo carga en launchd. Idempotente, y nunca para un daemon en marcha: descargar (`bootout`) un
+/// servicio que corre le manda SIGTERM, y con él caerían todos los paneles.
+pub fn instalar(galgod: &Path, log: &Path, env: &[(String, String)]) -> Result<(PathBuf, Instalado), String> {
     if !cfg!(target_os = "macos") {
         return Err("el servicio de launchd solo existe en macOS (en Linux, usa systemd --user)".into());
     }
     let ruta = ruta_plist();
     std::fs::create_dir_all(dir_agentes()).map_err(|e| format!("no pude crear {}: {e}", dir_agentes().display()))?;
     let et = etiqueta();
-    // Cargado de antes: se descarga para que el plist nuevo sea el que manda.
     let dom = dominio();
+    let nuevo = plist(&et, galgod, log, env);
+    let _ = std::fs::remove_file(marca_descargar());
+    let igual = std::fs::read_to_string(&ruta).is_ok_and(|v| v == nuevo);
+    if igual && cargado() {
+        return Ok((ruta, Instalado::SinCambios));
+    }
+    std::fs::write(&ruta, &nuevo).map_err(|e| format!("no pude escribir {}: {e}", ruta.display()))?;
+    if pid_del_servicio().is_some() {
+        return Ok((ruta, Instalado::AlProximoArranque));
+    }
+    // Cargado pero parado (p. ej. tras `galgo stop`): se descarga sin matar a nadie, para que mande el plist nuevo.
     let _ = launchctl(&["bootout", &format!("{dom}/{et}")]);
-    std::fs::write(&ruta, plist(&et, galgod, log, env)).map_err(|e| format!("no pude escribir {}: {e}", ruta.display()))?;
     if !launchctl(&["bootstrap", &dom, &ruta.to_string_lossy()]) {
         return Err(format!("launchctl no cargó {} (mira `launchctl print {dom}/{et}`)", ruta.display()));
     }
-    Ok(ruta)
+    Ok((ruta, Instalado::Cargado))
 }
 
-/// Descarga el servicio y borra su plist. Los paneles del daemon siguen si el daemon sigue (sin servicio no vuelve solo).
-pub fn desinstalar() -> Result<(), String> {
-    let _ = launchctl(&["bootout", &format!("{}/{}", dominio(), etiqueta())]);
+/// Borra el plist y descarga el servicio si su daemon no corre. Si corre, sigue cargado hasta que se pare (descargarlo
+/// ahora lo mataría con sus paneles); `galgo stop` lo descarga después (ver `descargar_si_desinstalado`). Devuelve si
+/// quedó cargado.
+pub fn desinstalar() -> Result<bool, String> {
     match std::fs::remove_file(ruta_plist()) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("no pude borrar {}: {e}", ruta_plist().display())),
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("no pude borrar {}: {e}", ruta_plist().display())),
+    }
+    if pid_del_servicio().is_some() {
+        // La marca dice a `galgo stop` de esta persona (mismo HOME) que descargue el servicio al parar su daemon.
+        let _ = std::fs::write(marca_descargar(), "");
+        return Ok(true);
+    }
+    let _ = launchctl(&["bootout", &format!("{}/{}", dominio(), etiqueta())]);
+    Ok(false)
+}
+
+fn marca_descargar() -> PathBuf {
+    dir_agentes().join(format!(".{}.descargar", etiqueta()))
+}
+
+/// Tras parar el daemon: un servicio desinstalado que seguía cargado (su daemon corría al desinstalar) se descarga ya.
+pub fn descargar_si_desinstalado() {
+    // Solo con la marca de `desinstalar`: un `galgo stop` cualquiera (p. ej. de unas pruebas) no descarga el servicio.
+    if cfg!(target_os = "macos") && marca_descargar().is_file() && !instalado() && pid_del_servicio().is_none() {
+        let _ = launchctl(&["bootout", &format!("{}/{}", dominio(), etiqueta())]);
+        let _ = std::fs::remove_file(marca_descargar());
     }
 }
 
-/// Arranca el daemon por launchd si no corre. Si el servicio no está cargado, lo carga primero.
+/// Arranca el daemon por launchd. Solo se llama cuando el socket no responde, así que el daemon del servicio no corre:
+/// se recarga el plist (por si cambió) y se arranca.
 pub fn arrancar() -> bool {
     let (dom, et) = (dominio(), etiqueta());
-    if launchctl(&["kickstart", &format!("{dom}/{et}")]) {
-        return true;
+    if pid_del_servicio().is_none() {
+        let _ = launchctl(&["bootout", &format!("{dom}/{et}")]);
+        if launchctl(&["bootstrap", &dom, &ruta_plist().to_string_lossy()]) {
+            // RunAtLoad: ya arranca; el kickstart solo asegura (falla sin daño si ya corre).
+            let _ = launchctl(&["kickstart", &format!("{dom}/{et}")]);
+            return true;
+        }
     }
-    launchctl(&["bootstrap", &dom, &ruta_plist().to_string_lossy()]) && launchctl(&["kickstart", &format!("{dom}/{et}")])
+    launchctl(&["kickstart", &format!("{dom}/{et}")])
 }
 
 /// El servicio está cargado en launchd (aunque no corra en este momento).
 pub fn cargado() -> bool {
     launchctl(&["print", &format!("{}/{}", dominio(), etiqueta())])
+}
+
+/// Pid del daemon del servicio, si corre (la línea `pid = N` de `launchctl print`).
+pub fn pid_del_servicio() -> Option<u32> {
+    let out = Command::new("launchctl").args(["print", &format!("{}/{}", dominio(), etiqueta())]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    pid_en_print(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn pid_en_print(texto: &str) -> Option<u32> {
+    texto.lines().map(str::trim).find_map(|l| l.strip_prefix("pid = ")).and_then(|v| v.trim().parse().ok())
+}
+
+/// Socket que sirve el daemon del servicio instalado: el `GALGO_SOCKET` de su plist. Sin él (un plist anterior), el
+/// socket por defecto de esa persona.
+pub fn socket_del_servicio() -> Option<PathBuf> {
+    let texto = std::fs::read_to_string(ruta_plist()).ok()?;
+    let tras = texto.split("<key>GALGO_SOCKET</key>").nth(1)?;
+    let valor = tras.split("<string>").nth(1)?.split("</string>").next()?;
+    Some(PathBuf::from(valor.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")))
+}
+
+/// El servicio instalado es el daemon de `socket`: solo entonces `connect` lo arranca (otro socket, p. ej. el de unas
+/// pruebas con `GALGO_SOCKET`, arranca su propio daemon como siempre, sin despertar el de la persona).
+pub fn sirve(socket: &Path) -> bool {
+    instalado() && socket_del_servicio().is_some_and(|s| s == socket)
 }
 
 #[cfg(test)]
@@ -153,6 +230,13 @@ mod tests {
         assert!(x.contains("<key>SuccessfulExit</key>\n        <false/>"), "revive tras un fallo, no tras galgo stop (salida 0)");
         assert!(x.contains("<key>PATH</key>\n        <string>/opt/homebrew/bin:/usr/bin</string>"));
         assert!(x.contains("a&lt;b &amp; &quot;c&quot;"), "los valores se escapan");
+    }
+
+    /// `launchctl print` de un servicio en marcha lleva `pid = N`; parado, no.
+    #[test]
+    fn el_pid_sale_de_launchctl_print() {
+        assert_eq!(pid_en_print("gui/501/dev.galgo.daemon = {\n\tactive count = 1\n\tpid = 4321\n\tstate = running\n}"), Some(4321));
+        assert_eq!(pid_en_print("gui/501/dev.galgo.daemon = {\n\tstate = not running\n}"), None);
     }
 
     /// Las rutas de prueba salen de las variables de entorno; por defecto, ~/Library/LaunchAgents y la etiqueta de galgo.
