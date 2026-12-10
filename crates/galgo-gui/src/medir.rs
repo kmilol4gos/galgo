@@ -6,6 +6,8 @@
 //!   bytes (recibidos de las suscripciones de pantalla), latencias (tecla → primera vista con una pantalla nueva tras
 //!   ella, en ms), latido_max_ms (retraso máximo del latido: cuánto tardó el hilo de la UI en atenderlo),
 //!   filas_rehechas (filas a las que hubo que dar forma de texto) y bytes_formados (contadores de la vista).
+//!   cambios (ms desde enfocar un panel hasta la primera vista con su texto), huecos (ms que la terminal estuvo vacía,
+//!   por cada hueco que se cerró) y vacio_ms (lo que lleva vacía ahora mismo; 0 si tiene texto).
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -24,6 +26,8 @@ struct Segundo {
     max_view: f64,
     latencias: Vec<f64>,
     latido_max: f64,
+    cambios: Vec<f64>,
+    huecos: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -32,6 +36,10 @@ struct Estado {
     /// Tecla sin vista aún, y si ya llegó una pantalla nueva tras ella.
     tecla: Option<Instant>,
     pantalla_tras_tecla: bool,
+    /// Se enfocó un panel y aún no se ha visto su texto.
+    cambio: Option<Instant>,
+    /// La terminal visible está vacía desde entonces.
+    vacia: Option<Instant>,
 }
 
 thread_local! {
@@ -106,10 +114,35 @@ pub fn latido(emitido: Instant) {
     con(|e| e.seg.latido_max = e.seg.latido_max.max(ms));
 }
 
+/// Se enfocó otro panel: empieza a contar hasta ver su texto.
+pub fn cambio() {
+    con(|e| e.cambio = Some(Instant::now()));
+}
+
+/// Una vista dibujada: ¿la terminal visible quedó vacía (sin pantalla que pintar)?
+pub fn terminal_vacia(vacia: bool) {
+    con(|e| {
+        let ms = |t: Instant| (t.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
+        if vacia {
+            e.vacia.get_or_insert_with(Instant::now);
+            return;
+        }
+        if let Some(t) = e.vacia.take() {
+            e.seg.huecos.push(ms(t));
+        }
+        if let Some(t) = e.cambio.take() {
+            e.seg.cambios.push(ms(t));
+        }
+    });
+}
+
 /// Añade la línea del último segundo y empieza otro.
 pub fn volcar() {
     let Some(Some(ruta)) = RUTA.get() else { return };
-    let seg = ESTADO.with(|e| std::mem::take(&mut e.borrow_mut().seg));
+    let (seg, vacia) = ESTADO.with(|e| {
+        let mut e = e.borrow_mut();
+        (std::mem::take(&mut e.seg), e.vacia.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0))
+    });
     let c = crate::contadores();
     crate::reiniciar_solo_contadores();
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
@@ -125,6 +158,9 @@ pub fn volcar() {
         "latido_max_ms": (seg.latido_max * 10.0).round() / 10.0,
         "filas_rehechas": crate::fila::formadas(),
         "bytes_formados": c.bytes_formados,
+        "cambios": seg.cambios,
+        "huecos": seg.huecos,
+        "vacio_ms": vacia.round(),
     });
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ruta) {

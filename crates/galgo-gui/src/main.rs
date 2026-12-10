@@ -667,6 +667,11 @@ struct App {
     others_loading: std::collections::HashSet<u32>,
     /// Paneles sin foco que avisaron de un cambio mientras se cargaba su pantalla: se vuelven a pedir al terminar.
     others_pendiente: std::collections::HashSet<u32>,
+    /// Cuándo se pidió por última vez la pantalla de cada panel no visible (precarga de la barra lateral).
+    others_pedido: std::collections::HashMap<u32, std::time::Instant>,
+    /// Última pantalla de los paneles que desaparecieron, por nombre: si vuelven con otro id (el daemon se reinició y se
+    /// relanzaron), se ve esa hasta que llega la suya, en vez de un hueco.
+    heredadas: std::collections::HashMap<String, Snapshot>,
     /// Foco que toma el hermano o la pestaña vecina al cerrar el panel enfocado (M1).
     pending_focus: Option<u32>,
     /// Panel maximizado dentro de su split (⌘⇧Enter): ocupa toda el área y los demás se ocultan.
@@ -707,6 +712,8 @@ enum Message {
     /// Respuesta al lanzar el jefe del equipo.
     DuoJefe(DuoPlan, Result<serde_json::Value, String>),
     TickScreen,
+    /// La suscripción de estado volvió a conectar con el daemon tras perderlo (quizá es otro daemon).
+    DaemonReconectado,
     /// Zoom de la letra del terminal: +1 / -1 pasos, o 0 para volver al tamaño base.
     Zoom(i32),
     /// Maximiza el panel enfocado dentro de su split, o lo devuelve al split.
@@ -2314,6 +2321,7 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     app.confirm_descarte = false;
     clear_selection(app);
     app.attention.mark_read(id);
+    medir::cambio();
     // No espera a una lectura en vuelo (de otro panel): la pantalla de este panel se pide ya, sin el límite de tasa
     // (que es para los avisos del mismo panel). La respuesta de la lectura vieja no se aplica: `Screen` ignora lo que no
     // es del panel enfocado.
@@ -2694,10 +2702,15 @@ async fn otro_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender<
 /// Suscripción de estado: el daemon avisa cuando cambia la lista de paneles; cada aviso relee la lista.
 fn estado_stream() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(16, move |mut salida| async move {
+        let mut conectada_antes = false;
         loop {
             use iced::futures::SinkExt;
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
             if let Ok(stream) = tokio::net::UnixStream::connect(galgo_proto::socket_path()).await {
+                // Otra conexión tras perder la anterior: el daemon pudo reiniciarse (ids, tamaños y pantallas nuevos).
+                if std::mem::replace(&mut conectada_antes, true) && salida.send(Message::DaemonReconectado).await.is_err() {
+                    return;
+                }
                 let (r, mut w) = stream.into_split();
                 let pedido = serde_json::to_string(&Request::Eventos).unwrap_or_default() + "\n";
                 if w.write_all(pedido.as_bytes()).await.is_ok() {
@@ -3152,6 +3165,113 @@ fn asentar(app: &mut App) -> Vec<Request> {
     layout_resizes(app)
 }
 
+/// Tamaño (filas, columnas) que la GUI le da al panel `id` en la pestaña visible, si se ve.
+fn grid_objetivo(app: &App, id: u32) -> Option<(u16, u16)> {
+    let key = focus_key(app)?;
+    let rect = visible_rects(app, &key).into_iter().find(|(p, _)| *p == id)?.1;
+    Some(match proyecto::activa(app) {
+        Some(k) if app.selected == Some(id) => proyecto::grid(app, &k),
+        _ => grid_in(rect),
+    })
+}
+
+/// ¿Se pinta una pantalla de `id` que llegó con `rows`×`cols`? Si es de un tamaño provisional (el panel aún no tiene
+/// el suyo: p. ej. recién lanzado a 140×40, o enfocado por primera vez), no: su tamaño se envía ya y se vuelve a leer
+/// la pantalla, en una sola tarea ordenada (la tarea que devuelve). En cualquier otro caso, sí: sin tamaño que darle (no
+/// se ve en una pestaña) o con el suyo, se pinta al momento; nunca se queda vacío esperando un tamaño que no saldrá.
+fn revisar_tamano(app: &mut App, id: u32, rows: u16, cols: u16) -> Result<(), Task<Message>> {
+    let Some(grid) = grid_objetivo(app, id) else { return Ok(()) };
+    if grid == (rows, cols) {
+        // Ya tiene su tamaño (nació así, o es el de la última vez): no hay nada que enviar ni que esperar.
+        if app.tamano_enviado.insert(id) {
+            app.resize_pendiente.remove(&id);
+            app.sizes.insert(id, grid);
+        }
+        return Ok(());
+    }
+    if app.tamano_enviado.contains(&id) {
+        // Se le envió un tamaño y no lo tiene: un daemon nuevo, o una lectura de antes del `Resize`. Se pinta y, si no
+        // hay un tamaño en espera, se le vuelve a enviar (mismo tamaño en el PTY: sin SIGWINCH).
+        if !app.resize_pendiente.contains_key(&id) {
+            app.sizes.remove(&id);
+        }
+        return Ok(());
+    }
+    app.resize_pendiente.remove(&id);
+    app.sizes.insert(id, grid);
+    app.tamano_enviado.insert(id);
+    app.loading = true;
+    app.ultimo_pedido = Some(std::time::Instant::now());
+    Err(redimensionar_y_leer(id, grid))
+}
+
+/// `Resize` y, tras él, la pantalla completa del panel: en orden, por la misma tarea (la lectura ya sale a su tamaño).
+fn redimensionar_y_leer(id: u32, (rows, cols): (u16, u16)) -> Task<Message> {
+    Task::perform(async move {
+        tokio::task::spawn_blocking(move || {
+            let _ = request(Request::Resize { pane: id.to_string(), rows, cols });
+            snapshot_request(id, 0, None)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }, move |r| Message::Screen(id, 0, None, r))
+}
+
+/// Lo que la GUI sabe del daemon y no vale para otro: tamaños enviados y generaciones. Las pantallas guardadas se quedan
+/// (se ven hasta que llegan las nuevas).
+fn olvidar_daemon(app: &mut App) {
+    app.sizes.clear();
+    app.tamano_enviado.clear();
+    app.resize_pendiente.clear();
+    app.others_gen.clear();
+    app.others_pedido.clear();
+    app.snap_gen = None;
+    app.watch_down = false;
+}
+
+/// Antes de cambiar la lista: la pantalla de cada panel que desaparece se guarda por su nombre, y un panel nuevo con
+/// el nombre de uno desaparecido (relanzado tras un reinicio) la hereda como su pantalla guardada.
+fn heredar_pantallas(app: &mut App, nuevos: &[PaneInfo]) {
+    for p in app.panes.iter().filter(|p| !nuevos.iter().any(|n| n.id == p.id)) {
+        let snap = if app.selected == Some(p.id) { app.snap.clone() } else { app.others.get(&p.id).cloned() };
+        if let Some(snap) = snap {
+            app.heredadas.insert(p.name.clone(), snap);
+        }
+    }
+    for n in nuevos.iter().filter(|n| n.status != Status::Exited && !app.panes.iter().any(|p| p.id == n.id)) {
+        if let Some(snap) = app.heredadas.remove(&n.name) {
+            app.others.entry(n.id).or_insert(snap);
+        }
+    }
+    // Lo que no vuelve en un rato no se guarda para siempre: a lo sumo una pantalla por nombre de panel conocido.
+    if app.heredadas.len() > 64 {
+        app.heredadas.clear();
+    }
+}
+
+/// Cada cuánto se refresca como mucho la pantalla guardada de un panel que no se ve.
+const PRECARGA_CADA: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Precarga: la pantalla de cada panel vivo de la barra lateral que no se ve queda guardada (`others`), así enfocarlo la
+/// muestra al instante. Solo los que no tienen o la tienen de hace más de `PRECARGA_CADA`; con `since`, una pantalla que
+/// no cambió es una respuesta de pocos bytes.
+fn precargar(app: &mut App) -> Task<Message> {
+    let ahora = std::time::Instant::now();
+    let visibles = otros_visibles_todos(app);
+    let ids: Vec<u32> = app
+        .panes
+        .iter()
+        .filter(|p| p.status != Status::Exited && Some(p.id) != app.selected && !visibles.contains(&p.id))
+        .filter(|p| !app.others_loading.contains(&p.id))
+        .filter(|p| !app.others.contains_key(&p.id) || app.others_pedido.get(&p.id).is_none_or(|t| ahora.duration_since(*t) >= PRECARGA_CADA))
+        .map(|p| p.id)
+        .collect();
+    for id in &ids {
+        app.others_pedido.insert(*id, ahora);
+    }
+    cargar_otros(app, ids)
+}
+
 /// Envía los `Resize` pendientes del layout (llamado desde el tick de pantalla y al escribir o cambiar la ventana).
 fn resize_if_needed(app: &mut App) {
     for req in layout_resizes(app) {
@@ -3466,9 +3586,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             };
             // Solo la vista en vivo del panel enfocado; una respuesta más nueva que la guardada es la que vale.
-            if app.selected != Some(id) || app.scroll != 0 || !app.tamano_enviado.contains(&id) {
-                traza_una_vez(6, "vista empujada descartada (sin foco o sin tamaño)");
+            if app.selected != Some(id) || app.scroll != 0 {
+                traza_una_vez(6, "vista empujada descartada (sin foco o desplazada)");
                 return copiar;
+            }
+            if let Err(releer) = revisar_tamano(app, id, snap.rows, snap.cols) {
+                traza_una_vez(6, "vista empujada a tamaño provisional: sale el tamaño y se relee");
+                return Task::batch([copiar, releer]);
             }
             if app.snap_gen.is_some_and(|g| snap.gen <= g) {
                 return copiar;
@@ -3644,6 +3768,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.sizes.clear();
             resize_if_needed(app);
             Task::none()
+        }
+        Message::DaemonReconectado => {
+            // Puede ser otro daemon: los tamaños que se le enviaron y las generaciones guardadas ya no valen. Las
+            // pantallas guardadas se siguen mostrando (mejor que un hueco) hasta que llegan las nuevas, que se piden ya.
+            olvidar_daemon(app);
+            let lista = load_panes();
+            let foco = match app.selected {
+                Some(id) => {
+                    app.loading = true;
+                    app.ultimo_pedido = Some(std::time::Instant::now());
+                    load_screen(id, app.scroll, None)
+                }
+                None => Task::none(),
+            };
+            Task::batch([lista, foco])
         }
         Message::TickScreen => {
             if let Some(e) = ERROR_GUARDADO.lock().ok().and_then(|mut g| g.take()) {
@@ -4800,6 +4939,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let mut arranque = None;
             let mut envios = Task::none();
             let mut restaurar = Task::none();
+            let mut refoco = Task::none();
             match result {
                 Ok(panes) => {
                     app.error = None;
@@ -4817,8 +4957,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.ws_pendiente = None;
                         app.ws_intentos = 0;
                         app.layouts.by_key.clear();
+                        olvidar_daemon(app);
                     }
+                    heredar_pantallas(app, &panes);
+                    let foco_perdido = app.selected.filter(|id| !panes.iter().any(|p| p.id == *id));
+                    let nombre_foco = foco_perdido.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone());
                     app.panes = panes;
+                    // El enfocado volvió con otro id (mismo nombre): sigue enfocado, con su última pantalla mientras llega la nueva.
+                    if let Some(id) = nombre_foco.and_then(|n| app.panes.iter().find(|p| p.name == n && p.status != Status::Exited)).map(|p| p.id) {
+                        refoco = select(app, id);
+                    }
                     if seguir_carpetas(app) {
                         persist_workspaces(app);
                     }
@@ -4867,6 +5015,20 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                             app.selected = Some(id);
                         }
                     }
+                    // Un foco que llega aquí (cierre, arranque, reinicio) se ve ya: su pantalla guardada, y la suya se pide.
+                    if let Some(id) = app.selected.filter(|_| app.snap.is_none()) {
+                        app.snap = app.others.get(&id).cloned();
+                        app.snap_gen = app.snap.as_ref().map(|s| s.gen);
+                        app.snap_offset = 0;
+                        if app.loading {
+                            // La lectura en vuelo es de otro panel: al volver, se pide la de este.
+                            app.refresh_wanted = true;
+                        } else {
+                            app.loading = true;
+                            app.ultimo_pedido = Some(std::time::Instant::now());
+                            refoco = Task::batch([refoco, load_screen(id, 0, None)]);
+                        }
+                    }
                     // Al abrir, el foco va a un panel vivo: un terminado (un fantasma con resultado pendiente) no es lo
                     // primero que se ve. Solo en el primer listado con paneles; después manda el usuario.
                     // Un primer listado solo con fantasmas no cuenta como «foco inicial hecho»: el primer vivo que llegue
@@ -4907,18 +5069,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             // Un panel recién aparecido (p. ej. un split) se pide ya: no se pinta vacío hasta el siguiente tick.
             let ids: Vec<u32> = otros_visibles(app).into_iter().filter(|id| !app.others.contains_key(id)).collect();
             let nuevos = cargar_otros(app, ids);
-            Task::batch([arranque.unwrap_or_else(Task::none), envios, restaurar, nuevos])
+            let precarga = precargar(app);
+            Task::batch([arranque.unwrap_or_else(Task::none), envios, restaurar, refoco, nuevos, precarga])
         }
         Message::Screen(id, offset, sent_since, result) => {
             app.loading = false;
             let mut copiar: Task<Message> = Task::none();
             let repetir = std::mem::take(&mut app.refresh_wanted);
             if app.selected == Some(id) {
-                // Antes de que el tamaño real del panel haya salido, la pantalla no se pinta (sale al tamaño provisional).
-                let result = match result {
-                    Ok(ScreenReply::Full(_)) if !app.tamano_enviado.contains(&id) => Ok(ScreenReply::Unchanged(0)),
-                    otro => otro,
-                };
+                // Una pantalla a un tamaño provisional no se pinta: su tamaño sale ya y se vuelve a leer (ver `revisar_tamano`).
+                if let Ok(ScreenReply::Full(snap)) = &result {
+                    if let Err(releer) = revisar_tamano(app, id, snap.rows, snap.cols) {
+                        app.refresh_wanted = false;
+                        return releer;
+                    }
+                }
                 match result {
                     // Sin cambios. Solo vale si esta respuesta corresponde a la vista que se muestra
                     // ahora: una respuesta en vuelo de antes de seleccionar otro panel no la puede
@@ -6089,7 +6254,31 @@ fn view(app: &App) -> Element<'_, Message> {
     fila::nueva_vista();
     let e = view_medida(app);
     medir::vista_hecha(t);
+    if medir::activo() {
+        medir::terminal_vacia(terminal_vacia(app));
+    }
     e
+}
+
+/// ¿Se dibuja algún hueco de terminal vacío (`chrome::vacio_terminal`)? El enfocado sin pantalla, o un panel visible
+/// del split sin la suya. Un panel terminado no cuenta (tiene su propio cuerpo).
+fn terminal_vacia(app: &App) -> bool {
+    if app.quien.is_some() || app.panes.is_empty() {
+        return false;
+    }
+    let vivo = |id: u32| app.panes.iter().find(|p| p.id == id).is_some_and(|p| p.status != Status::Exited);
+    let Some(sel) = app.selected else { return true };
+    if vivo(sel) && shown(app).is_none() {
+        return true;
+    }
+    proyecto::activa(app).is_none() && otros_visibles_todos(app).into_iter().any(|id| vivo(id) && !app.others.contains_key(&id))
+}
+
+/// Paneles visibles de la pestaña activa sin el foco (estén o no pidiéndose).
+fn otros_visibles_todos(app: &App) -> Vec<u32> {
+    let Some(key) = focus_key(app) else { return Vec::new() };
+    let Some(tab) = app.layouts.active_tab(&key) else { return Vec::new() };
+    tab.root.ids().into_iter().filter(|id| Some(*id) != app.selected).collect()
 }
 
 fn view_medida(app: &App) -> Element<'_, Message> {
@@ -8252,18 +8441,119 @@ mod tests {
         assert_eq!(app.selected, Some(1), "con la paleta abierta el clic no cambia el foco");
     }
 
-    /// Tamaño provisional: la pantalla del panel no se pinta hasta que su tamaño real ha salido, y al salir se vuelve a
-    /// leer la del enfocado. Así no aparece un fotograma desordenado a 140×40.
+    /// Tamaño provisional: una pantalla a otro tamaño que el del panel (recién lanzado a 140×40) no se pinta; su tamaño
+    /// sale en el acto (sin esperar al asentado) junto con una lectura nueva, y esa sí se pinta. Así no aparece un
+    /// fotograma desordenado, y tampoco un hueco que espera a un tic.
     #[test]
-    fn la_pantalla_no_se_pinta_antes_del_tamano_real() {
+    fn la_pantalla_provisional_no_se_pinta_y_su_tamano_sale_ya() {
+        let mut uno = pane_info(1, "a", Status::Idle);
+        uno.workspace = Some("w".into());
+        let mut app = App { panes: vec![uno], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let grid = grid_objetivo(&app, 1).expect("el panel se ve");
+        assert_ne!(grid.1, 140);
+        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["provisional"; 40], 140)))));
+        assert!(app.snap.is_none(), "a tamaño provisional no se pinta");
+        assert_eq!(app.sizes.get(&1), Some(&grid), "su tamaño sale ya");
+        assert!(app.loading && app.resize_pendiente.is_empty(), "con la lectura nueva en vuelo, sin esperar al asentado");
+        let filas: Vec<&str> = vec!["real"; grid.0 as usize];
+        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&filas, grid.1)))));
+        assert!(app.snap.is_some(), "a su tamaño, sí se pinta");
+    }
+
+    /// Antes: un panel al que la GUI no le da tamaño (no está en ninguna pestaña visible) nunca marcaba su tamaño como
+    /// enviado, y todas sus pantallas se tiraban: la terminal se quedaba vacía para siempre.
+    #[test]
+    fn un_panel_sin_tamano_que_darle_no_se_queda_vacio() {
         let mut app = App { panes: vec![pane_info(1, "a", Status::Idle)], selected: Some(1), ..Default::default() };
-        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["provisional"], 140)))));
-        assert!(app.snap.is_none(), "sin tamaño real no se pinta");
-        let _ = update(&mut app, Message::PaneSnapshot(1, Box::new(snap(&["provisional"], 140))));
-        assert!(app.snap.is_none(), "tampoco la vista empujada");
+        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["hola"], 140)))));
+        assert!(app.snap.is_some(), "se pinta lo que hay");
+        app.snap = None;
+        let _ = update(&mut app, Message::PaneSnapshot(1, Box::new(Snapshot { gen: 9, ..snap(&["hola"], 140) })));
+        assert!(app.snap.is_some(), "también la vista empujada");
+    }
+
+    /// Antes: un panel que ya tenía su tamaño (el de la última vez) se quedaba vacío ~180 ms al enfocarlo por primera vez:
+    /// su pantalla se tiraba hasta que el tamaño se asentaba y salía. Ahora, con su tamaño, se pinta al momento.
+    #[test]
+    fn un_panel_que_ya_tiene_su_tamano_se_pinta_al_enfocarlo() {
+        let mut uno = pane_info(1, "a", Status::Idle);
+        uno.workspace = Some("w".into());
+        let mut dos = pane_info(2, "b", Status::Idle);
+        dos.workspace = Some("v".into());
+        let mut app = App { panes: vec![uno, dos], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let _ = update(&mut app, Message::Select(2));
+        assert!(app.snap.is_none());
+        let grid = grid_objetivo(&app, 2).expect("el panel se ve");
+        let filas: Vec<&str> = vec!["texto"; grid.0 as usize];
+        let _ = update(&mut app, Message::Screen(2, 0, None, Ok(ScreenReply::Full(snap(&filas, grid.1)))));
+        assert!(app.snap.is_some(), "se pinta en cuanto llega");
+        assert!(app.resize_pendiente.is_empty() && app.sizes.get(&2) == Some(&grid), "y no se le manda un tamaño que ya tiene");
+    }
+
+    /// La barra lateral precarga: al listar, se pide la pantalla de cada panel vivo que no se ve, para que enfocarlo la
+    /// muestre al instante (antes solo se guardaba la de los paneles ya vistos).
+    #[test]
+    fn la_barra_lateral_precarga_las_pantallas_de_los_paneles() {
+        let mk = |id, n: &str, w: &str| {
+            let mut p = pane_info(id, n, Status::Idle);
+            p.workspace = Some(w.into());
+            p
+        };
+        let mut muerto = mk(4, "d", "z");
+        muerto.status = Status::Exited;
+        let mut app = App { selected: Some(1), window: (1100.0, 700.0), started: true, ..Default::default() };
+        let _ = update(&mut app, Message::Panes(Ok(vec![mk(1, "a", "w"), mk(2, "b", "v"), mk(3, "c", "u"), muerto])));
+        assert!(app.others_loading.contains(&2) && app.others_loading.contains(&3), "{:?}", app.others_loading);
+        assert!(!app.others_loading.contains(&1) && !app.others_loading.contains(&4), "ni el enfocado ni un terminado");
+        // Llega la pantalla precargada: enfocar el panel la muestra sin esperar a nada.
+        let _ = update(&mut app, Message::OtherScreen(2, Ok(ScreenReply::Full(snap(&["b"], 80)))));
+        let _ = update(&mut app, Message::Select(2));
+        assert!(app.snap.is_some(), "al enfocarlo se ve su pantalla al instante");
+        // Un listado justo después no vuelve a pedir la que ya está guardada (solo cada PRECARGA_CADA).
+        let _ = update(&mut app, Message::OtherScreen(3, Ok(ScreenReply::Full(snap(&["c"], 80)))));
+        let _ = update(&mut app, Message::Panes(Ok(vec![mk(1, "a", "w"), mk(2, "b", "v"), mk(3, "c", "u")])));
+        assert!(!app.others_loading.contains(&3), "la de 3 es reciente: no se repide");
+    }
+
+    /// Reinicio del daemon: los paneles desaparecen (un listado vacío) y vuelven relanzados con otros ids. El que tenía
+    /// el foco vuelve a tenerlo y se ve con su última pantalla mientras llega la nueva (antes: un hueco vacío).
+    #[test]
+    fn tras_un_reinicio_el_panel_que_vuelve_se_ve_con_su_ultima_pantalla() {
+        let mk = |id, n: &str| {
+            let mut p = pane_info(id, n, Status::Idle);
+            p.workspace = Some("w".into());
+            p
+        };
+        let mut app = App { panes: vec![mk(1, "a"), mk(2, "b")], selected: Some(1), started: true, snap: Some(snap(&["la de a"], 80)), ..Default::default() };
+        app.others.insert(2, snap(&["la de b"], 80));
+        let _ = update(&mut app, Message::Panes(Ok(vec![])));
+        let _ = update(&mut app, Message::Panes(Ok(vec![mk(10, "a"), mk(11, "b")])));
+        assert_eq!(app.selected, Some(10), "el foco sigue en «a»");
+        assert_eq!(app.snap.as_ref().map(|s| s.lines.len()), Some(1), "con su última pantalla, sin hueco");
+        assert!(app.others.contains_key(&11), "«b» también hereda la suya");
+        assert!(app.loading || app.refresh_wanted, "y la nueva se pide ya");
+        // Mismo caso, pero el daemon nuevo ya lista los relanzados en el primer listado.
+        let mut app = App { panes: vec![mk(1, "a")], selected: Some(1), started: true, snap: Some(snap(&["la de a"], 80)), ..Default::default() };
+        let _ = update(&mut app, Message::Panes(Ok(vec![mk(10, "a")])));
+        assert_eq!(app.selected, Some(10));
+        assert!(app.snap.is_some(), "sin hueco");
+    }
+
+    /// Tras reconectar (quizá con un daemon nuevo) los tamaños enviados y las generaciones guardadas se olvidan y se pide
+    /// todo de nuevo; la pantalla que se ve se queda hasta que llega la nueva (no hay hueco).
+    #[test]
+    fn al_reconectar_con_el_daemon_se_invalida_y_se_pide_todo() {
+        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle)], selected: Some(1), snap: Some(snap(&["vieja"], 80)), snap_gen: Some(7), ..Default::default() };
+        app.sizes.insert(1, (24, 80));
         app.tamano_enviado.insert(1);
-        let _ = update(&mut app, Message::Screen(1, 0, None, Ok(ScreenReply::Full(snap(&["real"], 100)))));
-        assert!(app.snap.is_some(), "con el tamaño real enviado, sí se pinta");
+        app.others_gen.insert(2, 5);
+        let _ = update(&mut app, Message::DaemonReconectado);
+        assert!(app.sizes.is_empty() && app.tamano_enviado.is_empty() && app.others_gen.is_empty());
+        assert_eq!(app.snap_gen, None, "la próxima lectura es completa");
+        assert!(app.loading, "y se pide ya");
+        assert!(app.snap.is_some(), "mientras, se sigue viendo la última pantalla");
     }
 
     /// Un panel nuevo dentro de un proyecto nace con el tamaño que ya calcula el layout: no hay `Resize` que lo marque.
