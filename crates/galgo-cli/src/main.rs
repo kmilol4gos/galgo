@@ -386,7 +386,11 @@ fn servicio(accion: &ServicioCmd) -> Result<()> {
             // siempre (absoluto): así el servicio sirve justo ese socket y `connect` sabe cuándo arrancarlo.
             let socket = if socket.is_absolute() { socket } else { std::env::current_dir()?.join(socket) };
             let mut env: Vec<(String, String)> = vec![("GALGO_SOCKET".into(), socket.to_string_lossy().into_owned())];
-            for k in ["PATH", "HOME", "LANG", "SHELL", "USER", "CLAUDE_CONFIG_DIR", "ZDOTDIR"] {
+            // El PATH, el de la shell de inicio: quien instala puede ser la app abierta desde el Finder (PATH mínimo).
+            if let Some(p) = servicio::path_de_login().or_else(|| std::env::var("PATH").ok()) {
+                env.push(("PATH".into(), p));
+            }
+            for k in ["HOME", "LANG", "SHELL", "USER", "CLAUDE_CONFIG_DIR", "ZDOTDIR"] {
                 if let Ok(v) = std::env::var(k) {
                     env.push((k.into(), v));
                 }

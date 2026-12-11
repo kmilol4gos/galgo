@@ -218,7 +218,22 @@ pub fn interfaz(app: &crate::App) -> El<'_> {
         i.sonidos,
         Message::AjustesSonidos(!i.sonidos),
     );
+    let servicio = opcion(
+        if app.servicio_ocupado { "…".into() } else if app.servicio_activo { "Sí".into() } else { "No".into() },
+        app.servicio_activo,
+        Message::AjustesServicio(!app.servicio_activo),
+    );
+    let mut segundo_plano = column![
+        titulo("Segundo plano"),
+        fila("Seguir corriendo al cerrar galgo", servicio),
+        nota("Sí: cerrar la ventana no detiene nada; tus terminales y agentes siguen y galgo arranca solo al iniciar sesión. Al apagar el Mac, los agentes retoman su conversación y las terminales vuelven vacías."),
+    ]
+    .spacing(10);
+    if let Some(n) = &app.servicio_nota {
+        segundo_plano = segundo_plano.push(text(n.clone()).size(theme::SMALL_SIZE + 1.0).color(theme::texto()));
+    }
     column![
+        tarjeta(segundo_plano),
         tarjeta(column![titulo("Sonidos"), fila("Avisar con sonido", sonidos), nota("Un agente que no estás mirando: terminó (cristal), te necesita (funk) o falló (grave).")].spacing(10)),
         tarjeta(column![titulo("Densidad"), fila("Espaciado", densidad.into()), nota("Se guarda; la densidad aún no cambia el espaciado de las filas.")].spacing(10)),
         tarjeta(column![titulo("Selección"), fila("Copiar al seleccionar", copiar), nota("Al soltar el botón tras seleccionar, el texto va al portapapeles (sin ⌘C). Un clic sin arrastre no copia.")].spacing(10)),

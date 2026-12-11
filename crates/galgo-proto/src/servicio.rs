@@ -92,6 +92,40 @@ pub fn plist(etiqueta: &str, galgod: &Path, log: &Path, env: &[(String, String)]
     )
 }
 
+/// El PATH de la shell de inicio de la persona (`$SHELL -l -i`), tal como lo ve en una terminal. Quien instala puede
+/// ser la app abierta desde el Finder (PATH mínimo de launchd) o una CLI con el entorno recortado: sin esto, el
+/// servicio heredaría ese PATH pobre. None si la shell no responde en 5 s o no da un PATH.
+pub fn path_de_login() -> Option<String> {
+    let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
+    let mut hijo = Command::new(&shell)
+        .args(["-l", "-i", "-c", r#"printf '\n__GALGO_PATH__%s__GALGO_PATH__\n' "$PATH""#])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let fin = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match hijo.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < fin => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = hijo.kill();
+                let _ = hijo.wait();
+                return None;
+            }
+        }
+    }
+    let mut salida = String::new();
+    std::io::Read::read_to_string(hijo.stdout.as_mut()?, &mut salida).ok()?;
+    path_en_salida(&salida)
+}
+
+fn path_en_salida(salida: &str) -> Option<String> {
+    let valor = salida.split("__GALGO_PATH__").nth(1)?.trim();
+    (!valor.is_empty() && valor.contains('/')).then(|| valor.to_string())
+}
+
 fn launchctl(args: &[&str]) -> bool {
     Command::new("launchctl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
@@ -230,6 +264,15 @@ mod tests {
         assert!(x.contains("<key>SuccessfulExit</key>\n        <false/>"), "revive tras un fallo, no tras galgo stop (salida 0)");
         assert!(x.contains("<key>PATH</key>\n        <string>/opt/homebrew/bin:/usr/bin</string>"));
         assert!(x.contains("a&lt;b &amp; &quot;c&quot;"), "los valores se escapan");
+    }
+
+    /// El PATH sale entre las marcas aunque la shell interactiva imprima antes (p10k, avisos); sin marcas, nada.
+    #[test]
+    fn el_path_de_login_ignora_lo_que_imprime_la_shell() {
+        let s = "\x1b[1mbienvenido\x1b[0m\n__GALGO_PATH__/opt/homebrew/bin:/usr/bin__GALGO_PATH__\n";
+        assert_eq!(path_en_salida(s).as_deref(), Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(path_en_salida("nada"), None);
+        assert_eq!(path_en_salida("__GALGO_PATH____GALGO_PATH__"), None);
     }
 
     /// `launchctl print` de un servicio en marcha lleva `pid = N`; parado, no.

@@ -116,6 +116,8 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             Task::batch([Task::done(Message::OpenSettings), Task::done(Message::SettingsSection(seccion))])
         }
         "tema" => Task::done(Message::AjustesTema(resto.trim().to_string())),
+        // Ajustes > Segundo plano: el interruptor (con GALGO_LAUNCHAGENTS_DIR y GALGO_SERVICIO_ETIQUETA de pruebas).
+        "servicio" => Task::done(Message::AjustesServicio(resto.trim() == "on")),
         // Ajustes de terminal y tema, como los pondría la persona: fuente, tamaño en pt y acento.
         "fuente" => Task::done(Message::AjustesFuente(resto.trim().to_string())),
         "tamano" => Task::done(Message::AjustesTamanoFijo(resto.trim().parse().unwrap_or(14.0))),

@@ -635,6 +635,11 @@ struct App {
     prefs_path: Option<std::path::PathBuf>,
     /// Ajustes abiertos: la sección elegida, y la salida de la CLI por agente (estado de hooks y planes).
     settings: Option<settings::Section>,
+    /// Ajustes > Interfaz > Segundo plano: el servicio de launchd está instalado (se lee al abrir Ajustes), hay una
+    /// orden en curso, y lo que respondió la última.
+    servicio_activo: bool,
+    servicio_ocupado: bool,
+    servicio_nota: Option<String>,
     /// Ajustes del usuario (~/.galgo/ajustes.toml), cargados al arrancar. Tema y fuente se eligen en Ajustes y se guardan.
     ajustes: ajustes::Ajustes,
     hooks_output: std::collections::HashMap<String, String>,
@@ -938,6 +943,10 @@ enum Message {
     /// Ajustes > Selección: copiar al seleccionar, sí o no.
     AjustesCopiarSeleccion(bool),
     AjustesSonidos(bool),
+    /// Ajustes > Segundo plano: instala (true) o desinstala el servicio de launchd con la CLI.
+    AjustesServicio(bool),
+    /// Respuesta de `galgo servicio instalar|desinstalar`: lo pedido y la salida.
+    ServicioHecho(bool, Result<String, String>),
     /// Ajustes > Interfaz: elige el tema (id de temas::incluidos) y lo guarda en ajustes.toml.
     AjustesTema(String),
     /// ⌘⇧M: abre o cierra el mapa del equipo.
@@ -4315,6 +4324,28 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             guardar_ajustes(app);
             Task::none()
         }
+        Message::AjustesServicio(activar) => {
+            if app.servicio_ocupado {
+                return Task::none();
+            }
+            app.servicio_ocupado = true;
+            app.servicio_nota = None;
+            let args = vec!["servicio".to_string(), if activar { "instalar" } else { "desinstalar" }.to_string()];
+            Task::perform(
+                async move { tokio::task::spawn_blocking(move || settings::run_galgo(&args)).await.map_err(|e| e.to_string()).and_then(|r| r) },
+                move |out| Message::ServicioHecho(activar, out),
+            )
+        }
+        Message::ServicioHecho(activar, out) => {
+            app.servicio_ocupado = false;
+            app.servicio_activo = galgo_proto::servicio::instalado();
+            app.servicio_nota = Some(match out {
+                Err(e) => format!("No se pudo: {e}"),
+                Ok(_) if activar => "Activado. Desde ahora, cerrar galgo no detiene nada. Lo que corre ahora se reinicia una sola vez, la próxima vez que cierres galgo.".into(),
+                Ok(_) => "Desactivado. Lo que corre ahora sigue hasta que cierres galgo; después, cerrar galgo vuelve a cerrar las terminales.".into(),
+            });
+            Task::none()
+        }
         Message::AjustesCopiarSeleccion(b) => {
             app.ajustes.interfaz.copiar_al_seleccionar = b;
             guardar_ajustes(app);
@@ -4445,6 +4476,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::OpenSettings => {
             // ⌘, abre en la última sección que se usó (Terminal la primera vez), no en «Avanzado».
             app.settings = Some(app.ultima_seccion_ajustes.unwrap_or(settings::Section::Terminal));
+            app.servicio_activo = galgo_proto::servicio::instalado();
             Task::none()
         }
         Message::CloseSettings => {
@@ -4453,6 +4485,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::SettingsSection(section) => {
             app.settings = Some(section);
+            app.servicio_activo = galgo_proto::servicio::instalado();
             app.ultima_seccion_ajustes = Some(section);
             if section == settings::Section::Integrations {
                 return Task::batch(settings::AGENTS.iter().map(|a| hooks_task(a, settings::status_args(a))));
@@ -9540,6 +9573,19 @@ impl App {
 #[cfg(test)]
 mod ajustes_tests {
     use super::*;
+
+    /// Segundo plano: mientras la orden corre, otro clic no lanza otra; la respuesta libera el botón y explica qué pasó.
+    #[test]
+    fn el_interruptor_de_segundo_plano_no_lanza_dos_ordenes_y_explica_el_resultado() {
+        let mut app = App { servicio_ocupado: true, ..Default::default() };
+        let _ = update(&mut app, Message::AjustesServicio(true));
+        assert!(app.servicio_ocupado && app.servicio_nota.is_none(), "ocupado: el clic se ignora");
+        let _ = update(&mut app, Message::ServicioHecho(true, Ok("servicio instalado".into())));
+        assert!(!app.servicio_ocupado);
+        assert!(app.servicio_nota.as_deref().is_some_and(|n| n.starts_with("Activado")));
+        let _ = update(&mut app, Message::ServicioHecho(false, Err("launchctl no cargó".into())));
+        assert!(app.servicio_nota.as_deref().is_some_and(|n| n.contains("No se pudo: launchctl no cargó")));
+    }
 
     /// Paso 4 (rex): Cmd+, abre ajustes en la sección General; elegir otra sección la muestra; cerrar la quita.
     #[test]
