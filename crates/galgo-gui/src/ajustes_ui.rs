@@ -353,6 +353,27 @@ mod tests {
         }
     }
 
+    /// Elegir un tema es instantáneo: aplicarlo (paleta nueva) y construir Ajustes > Temas con las 15 tarjetas cabe de
+    /// sobra en un fotograma (16,7 ms). Cifras con `cargo test --release -- --ignored --nocapture elegir_tema`.
+    #[test]
+    fn elegir_tema_cabe_en_un_fotograma() {
+        let mut app = crate::App::default();
+        app.temas = temas::incluidos();
+        let ids: Vec<String> = app.temas.iter().map(|t| t.id.clone()).collect();
+        let t0 = std::time::Instant::now();
+        let vueltas = 5;
+        for _ in 0..vueltas {
+            for id in &ids {
+                app.ajustes.tema.nombre = id.clone();
+                theme::aplicar(theme::Paleta::de_tema(&temas::elegir(&app.temas, id, None)));
+                let _ = temas(&app);
+            }
+        }
+        let por_cambio = t0.elapsed().as_secs_f64() * 1000.0 / (vueltas * ids.len()) as f64;
+        println!("elegir tema: {por_cambio:.3} ms por cambio (aplicar + construir la vista)");
+        assert!(por_cambio < 16.7, "{por_cambio:.2} ms");
+    }
+
     fn lum(c: iced::Color) -> f32 {
         let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
         0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)

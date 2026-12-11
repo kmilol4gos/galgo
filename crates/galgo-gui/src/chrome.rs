@@ -926,9 +926,10 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
     } else {
         container(contenido).width(Length::Fill).height(Length::Fill).padding(leaf_padding()).clip(true)
     };
-    // Calma: un panel solo es la terminal al borde (sin tarjeta); con splits, cada uno lleva su borde.
+    // Calma: un panel solo es la terminal al borde (sin tarjeta), con el fondo del terminal del tema (en cálido ámbar
+    // es el mismo que el de la ventana); con splits, cada uno lleva su borde.
     let panel = container(body).width(Length::Fill).height(Length::Fill).clip(true).style(move |_| container::Style {
-        background: Some(if split { theme::superficie() } else { theme::fondo() }.into()),
+        background: Some(if split { theme::superficie() } else { theme::paleta().term_bg }.into()),
         border: Border {
             color: if split && focused { Color { a: 0.55, ..theme::acento() } } else { theme::borde() },
             width: if split { 1.0 } else { 0.0 },
@@ -1263,6 +1264,11 @@ fn kv<'a>(label: String, value: String) -> Element<'a, Message> {
     .into()
 }
 
+/// Id del desplazamiento de Ajustes (el modo de pruebas lo mueve con `ajustes-final`).
+pub fn id_scroll_ajustes() -> iced::widget::scrollable::Id {
+    iced::widget::scrollable::Id::new("ajustes")
+}
+
 /// Contenido de una sección de ajustes.
 fn settings_content(app: &App, section: settings::Section) -> Element<'_, Message> {
     // Las cuatro secciones principales viven en `ajustes_ui` (F6).
@@ -1378,7 +1384,7 @@ pub fn settings_panel(app: &App) -> Element<'_, Message> {
     let body = row![
         container(nav).width(Length::Fixed(170.0)),
         theme::rule(true),
-        scrollable(container(settings_content(app, current)).padding([0, 14])).width(Length::Fill).height(Length::Fill),
+        scrollable(container(settings_content(app, current)).padding([0, 14])).id(id_scroll_ajustes()).width(Length::Fill).height(Length::Fill),
     ]
     .height(Length::Fill);
     container(column![header, theme::rule(false), body].spacing(10).padding(14))

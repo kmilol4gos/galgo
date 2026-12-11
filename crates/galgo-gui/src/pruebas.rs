@@ -15,6 +15,7 @@
 //!   riel                    pasa el puntero por la primera tecla del riel (muestra su × y su nombre)
 //!   riel-menu               abre el menú del clic derecho en la primera tecla del riel
 //!   panorama                abre o cierra el panorama (⌘\\)
+//!   ajustes-final           lleva el desplazamiento de Ajustes al final
 //!   salir                   sale como con ⌘Q o la X de la ventana (`PedirSalida`)
 //! La ventana no se cierra sola: quien prueba captura y la detiene.
 //!
@@ -116,6 +117,8 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             Task::batch([Task::done(Message::OpenSettings), Task::done(Message::SettingsSection(seccion))])
         }
         "tema" => Task::done(Message::AjustesTema(resto.trim().to_string())),
+        // Lleva el desplazamiento de Ajustes al final (la rueda del guion no llega al scroll de Ajustes).
+        "ajustes-final" => iced::widget::scrollable::snap_to(crate::chrome::id_scroll_ajustes(), iced::widget::scrollable::RelativeOffset::END),
         // Ajustes > Segundo plano: el interruptor (con GALGO_LAUNCHAGENTS_DIR y GALGO_SERVICIO_ETIQUETA de pruebas).
         "servicio" => Task::done(Message::AjustesServicio(resto.trim() == "on")),
         // Ajustes de terminal y tema, como los pondría la persona: fuente, tamaño en pt y acento.

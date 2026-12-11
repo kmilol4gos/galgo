@@ -22,6 +22,12 @@ Ajustes > Temas (o en `~/.galgo/ajustes.toml`, sección `[tema]`, con `nombre = 
 | `catppuccin-latte` | Catppuccin Latte | claro | mauve `#8839ef` |
 | `solarized-light` | Solarized Light | claro | azul `#268bd2` |
 
+Un panel solo se pinta con el fondo del terminal del tema (`terminal.fondo`), de borde a borde; con splits, cada panel
+es una tarjeta sobre `superficie`. En cálido ámbar los dos fondos coinciden.
+
+Elegir un tema en Ajustes > Temas es instantáneo: aplicar la paleta y reconstruir la vista con las 15 tarjetas tarda
+0,04 ms en release (0,12 ms en debug), medido por `elegir_tema_cabe_en_un_fotograma` (un fotograma son 16,7 ms).
+
 ## Los temas populares: de dónde salen sus colores
 
 Son los colores **oficiales** de cada proyecto, no aproximaciones (`temas::populares_oficiales`, con la fuente de cada
