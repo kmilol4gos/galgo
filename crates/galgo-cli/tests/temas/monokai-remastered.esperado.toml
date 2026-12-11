@@ -1,0 +1,33 @@
+# Importado con `galgo tema importar` de «Monokai Remastered» (Ghostty). Los colores de la interfaz se derivan del tema de
+# terminal (docs/temas.md, «Importar un tema»).
+# Ajustado al contraste: colores.fallido #f4005f → #f40864
+nombre = "Monokai Remastered"
+claro = false
+
+[colores]
+fondo = "#080808"
+marco = "#0a0a0a"
+lateral = "#0a0a0a"
+superficie = "#0c0c0c"
+elevada = "#1a1a1a"
+seleccion = "#343434"
+borde = "#353535"
+control = "#919191"
+texto = "#d9d9d9"
+apagado = "#9c9c9c"
+acento = "#fc971f"
+sobre_acento = "#17130e"
+trabajando = "#58d1eb"
+bloqueado = "#e0d561"
+hecho = "#98e024"
+fallido = "#f40864"
+libre = "#9c9c9c"
+
+[terminal]
+fondo = "#0c0c0c"
+texto = "#d9d9d9"
+cursor = "#fc971f"
+ansi = [
+  "#1a1a1a", "#f4005f", "#98e024", "#fd971f", "#9d65ff", "#f4005f", "#58d1eb", "#c4c5b5",
+  "#625e4c", "#f4005f", "#98e024", "#e0d561", "#9d65ff", "#f4005f", "#58d1eb", "#f6f6ef",
+]

@@ -232,6 +232,20 @@ pub fn temas_de(app: &App) -> Vec<temas::Tema> {
     if app.temas.is_empty() { temas::incluidos() } else { app.temas.clone() }
 }
 
+/// Vuelve a leer la carpeta de temas (al abrir Ajustes > Temas): un tema recién importado con `galgo tema importar`
+/// aparece sin reiniciar. Son unos pocos archivos pequeños (~1 ms). Si cambió el archivo del tema en uso, se aplica.
+/// En los tests no lee nada: la carpeta sería la de la persona.
+fn recargar_temas(app: &mut App) {
+    #[cfg(not(test))]
+    {
+        let (lista, _) = temas::disponibles();
+        app.temas = lista;
+        aplicar_tema_de_ajustes(&app.ajustes, &app.temas);
+    }
+    #[cfg(test)]
+    let _ = app;
+}
+
 /// Pone en vigor el tema y el acento de los ajustes: la paleta activa se reemplaza y la interfaz se repinta.
 fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes, lista: &[temas::Tema]) {
     let tema = temas::elegir(lista, &a.tema.nombre, a.tema.acento.as_deref());
@@ -1048,7 +1062,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     if proyecto::activa(app).is_some_and(|k| proyecto::paneles_de(app, &k).iter().any(|p| p.retomable)) {
         items.push(PaletteItem { label: "Retomar todos los agentes de este proyecto".into(), detail: "sesiones de Claude tras un reinicio".into(), message: Message::RetomarProyecto });
     }
-    let commands: [(&str, &str, Message); 32] = [
+    let commands: [(&str, &str, Message); 34] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -1068,6 +1082,8 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Lanzar PI aquí", "", Message::Launch(launch::Agent::Pi)),
         ("Limpiar la pantalla", "Cmd+Shift+K", Message::ClearScreen),
         ("Ajustes…", "Cmd+,", Message::OpenSettings),
+        ("Temas…", "", Message::SettingsSection(settings::Section::Temas)),
+        ("Importar tema…", "", Message::SettingsSection(settings::Section::Temas)),
         ("Mostrar u ocultar la barra lateral", "Cmd+B", Message::ToggleSidebar),
         ("Panorama de proyectos", "Cmd+\\", Message::TogglePanorama),
         ("Mostrar u ocultar la barra de estado", "Cmd+/", Message::ToggleStatus),
@@ -4477,6 +4493,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             // ⌘, abre en la última sección que se usó (Terminal la primera vez), no en «Avanzado».
             app.settings = Some(app.ultima_seccion_ajustes.unwrap_or(settings::Section::Terminal));
             app.servicio_activo = galgo_proto::servicio::instalado();
+            if app.settings == Some(settings::Section::Temas) {
+                recargar_temas(app);
+            }
             Task::none()
         }
         Message::CloseSettings => {
@@ -4487,6 +4506,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.settings = Some(section);
             app.servicio_activo = galgo_proto::servicio::instalado();
             app.ultima_seccion_ajustes = Some(section);
+            if section == settings::Section::Temas {
+                recargar_temas(app);
+            }
             if section == settings::Section::Integrations {
                 return Task::batch(settings::AGENTS.iter().map(|a| hooks_task(a, settings::status_args(a))));
             }

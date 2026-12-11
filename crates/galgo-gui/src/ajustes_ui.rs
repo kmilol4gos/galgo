@@ -128,46 +128,83 @@ pub fn terminal(app: &crate::App) -> El<'_> {
     .into()
 }
 
-/// Temas: cuatro tarjetas con su muestra, y el selector de acento.
+/// Rótulo de grupo al estilo Calma (`.side .tit`): 11 px, mayúsculas, apagado.
+fn rotulo<'a>(s: &str) -> El<'a> {
+    text(s.to_uppercase()).size(theme::SMALL_SIZE).color(theme::apagado()).into()
+}
+
+/// Temas por columna en la cuadrícula de Ajustes > Temas.
+pub const TEMAS_POR_FILA: usize = 3;
+
+/// Tarjeta de un tema: una mini terminal con SUS colores (prompt, texto y los colores ANSI) y su nombre debajo, sobre
+/// su superficie. La elegida lleva el borde del acento (1,5 px, como `.key.on` de Calma). Elegir es un clic: cambia la
+/// paleta al momento.
+fn tarjeta_tema<'a>(tema: &temas::Tema, activo: bool) -> El<'a> {
+    let p = theme::Paleta::de_tema(tema);
+    let (texto_tarjeta, apagado_tarjeta) = colores_de_tarjeta(tema);
+    let mut puntos = row![].spacing(4);
+    for i in 1..7 {
+        puntos = puntos.push(punto(p.ansi[i]));
+    }
+    let terminal = container(
+        column![
+            row![
+                text("~").font(theme::MONO).size(theme::SMALL_SIZE).color(p.ansi[4]),
+                text("$").font(theme::MONO).size(theme::SMALL_SIZE).color(p.acento),
+                text("galgo ls").font(theme::MONO).size(theme::SMALL_SIZE).color(p.term_fg),
+            ]
+            .spacing(5),
+            puntos,
+        ]
+        .spacing(6),
+    )
+    .padding([8, 10])
+    .width(Length::Fill)
+    .style(move |_| container::Style { background: Some(p.term_bg.into()), border: iced::Border { radius: 6.0.into(), ..Default::default() }, ..Default::default() });
+    let nombre = row![
+        text(tema.nombre.clone()).size(theme::SMALL_SIZE + 1.0).color(texto_tarjeta).width(Length::Fill),
+        text(if activo { "✓" } else { "" }).size(theme::SMALL_SIZE + 1.0).color(apagado_tarjeta),
+    ]
+    .align_y(Alignment::Center);
+    let cuerpo = column![terminal, nombre].spacing(8);
+    theme::btn(container(cuerpo).padding(8).width(Length::Fill).style(move |_| container::Style {
+        background: Some(p.superficie.into()),
+        text_color: Some(p.texto),
+        border: iced::Border { color: if activo { p.acento } else { p.borde }, width: if activo { 1.5 } else { 1.0 }, radius: 10.0.into() },
+        ..Default::default()
+    }))
+    .padding(0)
+    .width(Length::Fill)
+    .style(|_, _| iced::widget::button::Style::default())
+    .on_press(Message::AjustesTema(tema.id.clone()))
+    .into()
+}
+
+/// Un grupo de temas en filas de `TEMAS_POR_FILA`; la última fila se completa con huecos para que todas las tarjetas
+/// midan lo mismo.
+fn rejilla<'a>(lista: &[&temas::Tema], elegido: &str) -> El<'a> {
+    let mut col = column![].spacing(8);
+    for fila_temas in lista.chunks(TEMAS_POR_FILA) {
+        let mut fila = row![].spacing(8);
+        for t in fila_temas {
+            fila = fila.push(tarjeta_tema(t, t.id == elegido));
+        }
+        for _ in fila_temas.len()..TEMAS_POR_FILA {
+            fila = fila.push(Space::with_width(Length::Fill));
+        }
+        col = col.push(fila);
+    }
+    col.into()
+}
+
+/// Temas: oscuros y claros en dos grupos de tarjetas, el acento, y cómo importar uno.
 pub fn temas(app: &crate::App) -> El<'_> {
     let elegido = app.ajustes.tema.nombre.as_str();
-    let mut col = column![].spacing(8);
-    for tema in crate::temas_de(app) {
-        let p = theme::Paleta::de_tema(&tema);
-        let muestra = row![
-            color_chip(p.fondo),
-            color_chip(p.superficie),
-            color_chip(p.texto),
-            color_chip(p.acento),
-        ]
-        .spacing(6);
-        let activo = tema.id == elegido;
-        // El texto de cada tarjeta sale de SU tema, no del activo: así se lee en cualquier tema elegido.
-        let (texto_tarjeta, apagado_tarjeta) = colores_de_tarjeta(&tema);
-        let cuerpo = row![
-            column![
-                text(tema.nombre.clone()).size(theme::BODY_SIZE + 1.0).color(texto_tarjeta),
-                text(if tema.claro { "Claro" } else { "Oscuro" }).size(theme::SMALL_SIZE).color(apagado_tarjeta),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            muestra,
-        ]
-        .align_y(Alignment::Center);
-        let tarjeta_tema = theme::btn(container(cuerpo).padding(12).width(Length::Fill).style(move |_| container::Style {
-            background: Some(p.superficie.into()),
-            text_color: Some(p.texto),
-            border: iced::Border { color: if activo { p.acento } else { p.borde }, width: if activo { 2.0 } else { 1.0 }, radius: 14.0.into() },
-            ..Default::default()
-        }))
-        .padding(0)
-        .width(Length::Fill)
-        .style(|_, _| iced::widget::button::Style::default())
-        .on_press(Message::AjustesTema(tema.id.clone()));
-        col = col.push(tarjeta_tema);
-    }
+    let lista = crate::temas_de(app);
+    let oscuros: Vec<&temas::Tema> = lista.iter().filter(|t| !t.claro).collect();
+    let claros: Vec<&temas::Tema> = lista.iter().filter(|t| t.claro).collect();
     // Acento: el color de énfasis del tema activo, en su variante clara u oscura.
-    let claro = crate::temas_de(app).iter().find(|t| t.id == elegido).is_some_and(|t| t.claro);
+    let claro = lista.iter().find(|t| t.id == elegido).is_some_and(|t| t.claro);
     let acento_actual = app.ajustes.tema.acento.clone();
     let mut acentos = row![].spacing(6);
     for a in temas::ACENTOS.iter() {
@@ -179,13 +216,35 @@ pub fn temas(app: &crate::App) -> El<'_> {
                 .on_press(Message::AjustesAcento(a.id.to_string())),
         );
     }
-    column![
-        titulo("Tema"),
-        col,
-        tarjeta(column![titulo("Acento"), acentos, Space::with_height(0)].spacing(8)),
-    ]
-    .spacing(12)
-    .into()
+    let importar = tarjeta(
+        column![
+            titulo("Importar un tema"),
+            nota("Convierte un tema de Ghostty, iTerm2 (.itermcolors) o Alacritty (.toml) en uno de galgo. Hay miles en iterm2colorschemes.com: descarga el de tu terminal y luego:"),
+            row![
+                container(text(ORDEN_IMPORTAR).font(theme::MONO).size(theme::SMALL_SIZE + 1.0).color(theme::texto())).padding([4, 8]).style(theme::card(theme::fondo())),
+                opcion("Copiar".into(), false, Message::CopiarTexto(ORDEN_IMPORTAR.to_string())),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            nota("El tema aparece aquí al volver a abrir esta sección, sin reiniciar galgo."),
+        ]
+        .spacing(8),
+    );
+    let mut col = column![titulo("Tema"), rotulo("Oscuros"), rejilla(&oscuros, elegido)].spacing(12);
+    if !claros.is_empty() {
+        col = col.push(rotulo("Claros")).push(rejilla(&claros, elegido));
+    }
+    col.push(tarjeta(column![titulo("Acento"), acentos, Space::with_height(0)].spacing(8))).push(importar).into()
+}
+
+/// La orden que se copia desde Ajustes > Temas.
+pub const ORDEN_IMPORTAR: &str = "galgo tema importar ~/Downloads/<tema>";
+
+/// Punto de color de la paleta ANSI en la tarjeta de un tema.
+fn punto<'a>(c: iced::Color) -> El<'a> {
+    container(Space::new(Length::Fixed(8.0), Length::Fixed(8.0)))
+        .style(move |_| container::Style { background: Some(c.into()), border: iced::Border { radius: 4.0.into(), ..Default::default() }, ..Default::default() })
+        .into()
 }
 
 /// Interfaz: densidad, barra abierta o colapsada, y reducir movimiento.

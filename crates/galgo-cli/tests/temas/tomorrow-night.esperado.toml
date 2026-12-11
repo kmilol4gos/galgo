@@ -1,0 +1,33 @@
+# Importado con `galgo tema importar` de «Tomorrow Night.toml» (Alacritty (TOML)). Los colores de la interfaz se derivan del tema de
+# terminal (docs/temas.md, «Importar un tema»).
+# Ajustado al contraste: colores.apagado #939595 → #a3a5a5
+nombre = "Tomorrow Night"
+claro = false
+
+[colores]
+fondo = "#141617"
+marco = "#191a1c"
+lateral = "#191a1c"
+superficie = "#1d1f21"
+elevada = "#292b2d"
+seleccion = "#373b41"
+borde = "#3f4142"
+control = "#8a8d8c"
+texto = "#c5c8c6"
+apagado = "#a3a5a5"
+acento = "#81a2be"
+sobre_acento = "#17130e"
+trabajando = "#8abeb7"
+bloqueado = "#f0c674"
+hecho = "#b5bd68"
+fallido = "#cc6666"
+libre = "#939595"
+
+[terminal]
+fondo = "#1d1f21"
+texto = "#c5c8c6"
+cursor = "#c5c8c6"
+ansi = [
+  "#000000", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#ffffff",
+  "#4c4c4c", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#ffffff",
+]

@@ -1,0 +1,33 @@
+# Importado con `galgo tema importar` de «dracula.yaml» (Alacritty (YAML)). Los colores de la interfaz se derivan del tema de
+# terminal (docs/temas.md, «Importar un tema»).
+# Ajustado al contraste: colores.fallido #ff5555 → #ff5f5f
+nombre = "Dracula (Alacritty)"
+claro = false
+
+[colores]
+fondo = "#1c1d26"
+marco = "#22242e"
+lateral = "#22242e"
+superficie = "#282a36"
+elevada = "#373843"
+seleccion = "#474952"
+borde = "#52535c"
+control = "#afb0b0"
+texto = "#f8f8f2"
+apagado = "#bababa"
+acento = "#caa9fa"
+sobre_acento = "#17130e"
+trabajando = "#8be9fd"
+bloqueado = "#f1fa8c"
+hecho = "#50fa7b"
+fallido = "#ff5f5f"
+libre = "#bababa"
+
+[terminal]
+fondo = "#282a36"
+texto = "#f8f8f2"
+cursor = "#f8f8f2"
+ansi = [
+  "#000000", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#bbbbbb",
+  "#555555", "#ff5555", "#50fa7b", "#f1fa8c", "#caa9fa", "#ff79c6", "#8be9fd", "#ffffff",
+]

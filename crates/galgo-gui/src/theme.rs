@@ -34,6 +34,24 @@ pub struct Paleta {
     pub term_bg: Color,
     pub term_cursor: Color,
     pub ansi: [Color; 16],
+    /// Selección del terminal y coincidencias de ⌘F: el fondo teñido de acento o de amarillo, lo justo para que el texto
+    /// del terminal siga leyéndose (ver `tinte_legible`).
+    pub seleccion_terminal: Color,
+    pub coincidencia: Color,
+}
+
+/// `bg` teñido con `tinte` hasta `max` (0-1), menos si hace falta para que `texto` llegue a 4,5:1 encima (en pasos de
+/// 0,05). Con acentos claros (One Dark Pro, Nord…) la mezcla completa dejaría el texto ilegible.
+fn tinte_legible(bg: crate::temas::Rgb, tinte: crate::temas::Rgb, max: f64, texto: crate::temas::Rgb) -> Color {
+    use crate::temas::{contraste, mezclar, CONTRASTE_TEXTO};
+    let mut t = max;
+    loop {
+        let m = mezclar(bg, tinte, t);
+        if contraste(texto, m) >= CONTRASTE_TEXTO || t <= 0.0 {
+            return c_rgb(m);
+        }
+        t = (t - 0.05).max(0.0);
+    }
 }
 
 fn c8(r: u8, g: u8, b: u8) -> Color {
@@ -70,6 +88,8 @@ impl Paleta {
             term_bg: c_rgb(term.fondo),
             term_cursor: c_rgb(term.cursor),
             ansi: std::array::from_fn(|i| c_rgb(term.ansi[i])),
+            seleccion_terminal: tinte_legible(term.fondo, k.acento, 0.35, term.texto),
+            coincidencia: tinte_legible(term.fondo, term.ansi[3], 0.40, term.texto),
         }
     }
 }
@@ -110,9 +130,9 @@ pub fn seleccion() -> Color { paleta().seleccion }
 /// Texto sobre el acento (el botón primario y el relleno del acento).
 pub fn sobre_acento() -> Color { paleta().sobre_acento }
 /// Selección del terminal: el acento mezclado con el fondo del terminal (legible en claro y en oscuro).
-pub fn seleccion_terminal() -> Color { mezcla(paleta().term_bg, paleta().acento, 0.35) }
+pub fn seleccion_terminal() -> Color { paleta().seleccion_terminal }
 /// Coincidencias de la búsqueda (⌘F): el amarillo de la paleta ANSI sobre el fondo del terminal.
-pub fn coincidencia() -> Color { mezcla(paleta().term_bg, paleta().ansi[3], 0.40) }
+pub fn coincidencia() -> Color { paleta().coincidencia }
 /// La coincidencia actual: el acento, con su texto en `sobre_acento` (como en el resto de la interfaz).
 pub fn coincidencia_actual() -> Color { paleta().acento }
 /// Color de marca de cada programa de agente (la insignia). Fijos: son la marca, no el tema.
@@ -132,9 +152,10 @@ pub fn texto_suave() -> Color { paleta().apagado }
 pub fn apagado() -> Color { paleta().apagado }
 pub fn acento() -> Color { paleta().acento }
 /// Relleno del cursor de bloque: el acento sólido. El carácter que tapa se dibuja en el color de fondo (ver `main.rs`).
-pub fn cursor() -> Color { paleta().acento }
+/// Cursor del terminal: el del tema (en los de galgo, y al elegir acento, es el acento).
+pub fn cursor() -> Color { paleta().term_cursor }
 /// Cursor de un panel sin foco: más tenue.
-pub fn cursor_inactivo() -> Color { Color { a: 0.22, ..paleta().acento } }
+pub fn cursor_inactivo() -> Color { Color { a: 0.22, ..paleta().term_cursor } }
 pub fn trabajando() -> Color { paleta().trabajando }
 pub fn bloqueado() -> Color { paleta().bloqueado }
 pub fn hecho() -> Color { paleta().hecho }

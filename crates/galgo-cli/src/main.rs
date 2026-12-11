@@ -7,6 +7,7 @@ mod opencode;
 mod pi;
 mod skill;
 mod statusline;
+mod tema;
 mod usage_cmd;
 
 use anyhow::{bail, Result};
@@ -33,6 +34,22 @@ enum ServicioCmd {
     Desinstalar,
     /// Si está instalado, cargado y si el daemon responde.
     Estado,
+}
+
+#[derive(Subcommand)]
+enum TemaCmd {
+    /// Convierte un tema de Ghostty, iTerm2 (.itermcolors) o Alacritty (.toml/.yml) en un tema de galgo
+    /// (~/.galgo/temas/<id>.toml). Miles de temas en https://iterm2colorschemes.com (descarga el de tu terminal).
+    Importar {
+        /// Archivo del tema.
+        archivo: std::path::PathBuf,
+        /// Nombre visible (y de él, el id del archivo). Por defecto, el nombre del archivo.
+        #[arg(long)]
+        nombre: Option<String>,
+        /// Sobrescribe un tema con el mismo id.
+        #[arg(long)]
+        forzar: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -131,6 +148,11 @@ enum Cmd {
     Servicio {
         #[command(subcommand)]
         accion: ServicioCmd,
+    },
+    /// Temas de galgo: `galgo tema importar <archivo>`.
+    Tema {
+        #[command(subcommand)]
+        accion: TemaCmd,
     },
     /// Qué agentes están instalados según el PATH del daemon.
     Programas,
@@ -479,6 +501,10 @@ fn run() -> Result<()> {
         Cmd::Env { action } => return env::run(action),
         Cmd::Usage(args) => return usage_cmd::run(args, cli.json),
         Cmd::Servicio { accion } => return servicio(accion),
+        Cmd::Tema { accion: TemaCmd::Importar { archivo, nombre, forzar } } => {
+            println!("{}", tema::importar(archivo, nombre.as_deref(), *forzar)?);
+            return Ok(());
+        }
         _ => {}
     }
     let req = match &cli.cmd {
@@ -570,7 +596,7 @@ fn run() -> Result<()> {
             };
             Request::Worktree { pane: pane.clone(), action, confirm }
         }
-        Cmd::Hook { .. } | Cmd::Envolver { .. } | Cmd::PanelAgente { .. } | Cmd::Statusline { .. } | Cmd::Hooks { .. } | Cmd::Env { .. } | Cmd::Skill { .. } | Cmd::Usage(_) | Cmd::Servicio { .. } => unreachable!("se atienden antes"),
+        Cmd::Hook { .. } | Cmd::Envolver { .. } | Cmd::PanelAgente { .. } | Cmd::Statusline { .. } | Cmd::Hooks { .. } | Cmd::Env { .. } | Cmd::Skill { .. } | Cmd::Usage(_) | Cmd::Servicio { .. } | Cmd::Tema { .. } => unreachable!("se atienden antes"),
     };
 
     // `stop` no necesita arrancar un daemon que no existe.

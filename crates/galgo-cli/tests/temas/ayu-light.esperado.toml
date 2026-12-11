@@ -1,0 +1,42 @@
+# Importado con `galgo tema importar` de «Ayu Light.itermcolors» (iTerm2). Los colores de la interfaz se derivan del tema de
+# terminal (docs/temas.md, «Importar un tema»).
+# Ajustado al contraste: colores.apagado #8b8f92 → #646769
+# Ajustado al contraste: colores.acento #ffaa33 → #b37724
+# Ajustado al contraste: colores.trabajando #46ba94 → #379375
+# Ajustado al contraste: colores.bloqueado #eca944 → #ac7b32
+# Ajustado al contraste: colores.hecho #6cbf43 → #539334
+# Ajustado al contraste: colores.fallido #ea6c6d → #d06061
+# Ajustado al contraste: colores.libre #8b8f92 → #808486
+# Ajustado al contraste: terminal.ansi[7] #bababa → #717171
+# Ajustado al contraste: terminal.ansi[15] #d1d1d1 → #717171
+# Ajustado al contraste: terminal.cursor #ffaa33 → #9c681f
+nombre = "Ayu Light"
+claro = true
+
+[colores]
+fondo = "#e4e5e6"
+marco = "#eeeff0"
+lateral = "#eeeff0"
+superficie = "#f8f9fa"
+elevada = "#fcfdfd"
+seleccion = "#e5e7e8"
+borde = "#dcdedf"
+control = "#93969a"
+texto = "#5c6166"
+apagado = "#646769"
+acento = "#b37724"
+sobre_acento = "#17130e"
+trabajando = "#379375"
+bloqueado = "#ac7b32"
+hecho = "#539334"
+fallido = "#d06061"
+libre = "#808486"
+
+[terminal]
+fondo = "#f8f9fa"
+texto = "#5c6166"
+cursor = "#9c681f"
+ansi = [
+  "#000000", "#ea6c6d", "#6cbf43", "#eca944", "#3199e1", "#9e75c7", "#46ba94", "#717171",
+  "#686868", "#f07171", "#86b300", "#f2ae49", "#399ee6", "#a37acc", "#4cbf99", "#717171",
+]

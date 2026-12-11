@@ -13,6 +13,13 @@ pub fn build_actual() -> &'static str {
 
 /// Versión del protocolo CLI/GUI ↔ daemon. Sube **solo** con un cambio incompatible: un cliente que ya no se entiende
 /// con un daemon anterior. Un cambio compatible (un campo con `serde(default)`, una petición nueva que un daemon viejo
+/// Ids de los temas que trae la GUI (`temas::incluidos()`, en su orden; la GUI lo comprueba en un test). La CLI los
+/// usa para avisar si un tema importado sustituye a uno de ellos.
+pub const TEMAS_INCLUIDOS: [&str; 15] = [
+    "calido-ambar", "grafito", "medianoche", "arena", "one-dark-pro", "dracula", "tokyo-night", "catppuccin-mocha", "nord",
+    "gruvbox-dark", "solarized-dark", "github-dark", "rose-pine", "catppuccin-latte", "solarized-light",
+];
+
 /// rechaza sin romper nada) no la cambia, y entonces actualizar la app no obliga a reiniciar las terminales.
 pub const PROTOCOLO: u32 = 1;
 

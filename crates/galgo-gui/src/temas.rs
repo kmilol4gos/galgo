@@ -181,9 +181,10 @@ impl Tema {
             None => Rgb::desde_texto(acento_o_hex)?,
         };
         let mut t = self.clone();
+        let color = alejar(color, &[t.colores.superficie, t.colores.lateral, t.colores.seleccion], CONTRASTE_GRAFICO);
         t.colores.acento = color;
         t.colores.sobre_acento = texto_sobre(color);
-        t.terminal.cursor = color;
+        t.terminal.cursor = alejar(color, &[t.terminal.fondo], CONTRASTE_TEXTO);
         Some(t)
     }
 
@@ -191,7 +192,8 @@ impl Tema {
     ///
     /// Texto (≥ 4,5): `texto` y `apagado` sobre `fondo`, `marco`, `lateral`, `superficie`, `elevada` y `seleccion`;
     /// `sobre_acento` sobre `acento`; texto del terminal y ANSI 7 y 15 sobre el fondo del terminal.
-    /// Gráfico (≥ 3): el acento y los cinco estados sobre `superficie` y `lateral`.
+    /// Gráfico (≥ 3): el acento y los cinco estados sobre `superficie`, `lateral` y `seleccion`. El cursor sobre el fondo del
+    /// terminal pide 4,5: el de bloque tapa una letra que se dibuja con ese fondo.
     pub fn fallos_contraste(&self) -> Vec<(String, f64)> {
         let c = &self.colores;
         let mut fallos = Vec::new();
@@ -213,9 +215,10 @@ impl Tema {
         for i in [7usize, 15] {
             exigir(format!("terminal.ansi[{i}]/terminal.fondo"), tm.ansi[i], tm.fondo, CONTRASTE_TEXTO);
         }
-        exigir("terminal.cursor/terminal.fondo".into(), tm.cursor, tm.fondo, CONTRASTE_GRAFICO);
+        // El cursor de bloque tapa una letra que se dibuja con el fondo del terminal: contraste de texto.
+        exigir("terminal.cursor/terminal.fondo".into(), tm.cursor, tm.fondo, CONTRASTE_TEXTO);
         for (ng, g) in [("acento", c.acento), ("trabajando", c.trabajando), ("bloqueado", c.bloqueado), ("hecho", c.hecho), ("fallido", c.fallido), ("libre", c.libre)] {
-            for (nf, f) in [("superficie", c.superficie), ("lateral", c.lateral)] {
+            for (nf, f) in [("superficie", c.superficie), ("lateral", c.lateral), ("seleccion", c.seleccion)] {
                 exigir(format!("{ng}/{nf}"), g, f, CONTRASTE_GRAFICO);
             }
         }
@@ -224,6 +227,68 @@ impl Tema {
 
     pub fn cumple_contraste(&self) -> bool {
         self.fallos_contraste().is_empty()
+    }
+
+    /// Ajusta lo mínimo los colores que no llegan al contraste del contrato (los mismos pares que `fallos_contraste`):
+    /// cada uno se mezcla hacia el blanco o el negro (lo que antes lo resuelva) en pasos del 1 % hasta cumplir. Devuelve
+    /// lo que cambió, como `(campo, antes, después)`. Lo usan los temas incluidos (colores oficiales que no llegan) y los
+    /// importados.
+    pub fn ajustar_contraste(&mut self) -> Vec<(String, Rgb, Rgb)> {
+        let mut cambios = Vec::new();
+        fn fijar(cambios: &mut Vec<(String, Rgb, Rgb)>, que: &str, color: &mut Rgb, fondos: &[Rgb], min: f64) {
+            let nuevo = alejar(*color, fondos, min);
+            if nuevo != *color {
+                cambios.push((que.to_string(), *color, nuevo));
+                *color = nuevo;
+            }
+        }
+        let c = &mut self.colores;
+        let fondos = [c.fondo, c.marco, c.lateral, c.superficie, c.elevada, c.seleccion];
+        fijar(&mut cambios, "colores.texto", &mut c.texto, &fondos, CONTRASTE_TEXTO);
+        fijar(&mut cambios, "colores.apagado", &mut c.apagado, &fondos, CONTRASTE_TEXTO);
+        let graficos = [c.superficie, c.lateral, c.seleccion];
+        fijar(&mut cambios, "colores.acento", &mut c.acento, &graficos, CONTRASTE_GRAFICO);
+        fijar(&mut cambios, "colores.trabajando", &mut c.trabajando, &graficos, CONTRASTE_GRAFICO);
+        fijar(&mut cambios, "colores.bloqueado", &mut c.bloqueado, &graficos, CONTRASTE_GRAFICO);
+        fijar(&mut cambios, "colores.hecho", &mut c.hecho, &graficos, CONTRASTE_GRAFICO);
+        fijar(&mut cambios, "colores.fallido", &mut c.fallido, &graficos, CONTRASTE_GRAFICO);
+        fijar(&mut cambios, "colores.libre", &mut c.libre, &graficos, CONTRASTE_GRAFICO);
+        if contraste(c.sobre_acento, c.acento) + 1e-9 < CONTRASTE_TEXTO {
+            let antes = c.sobre_acento;
+            c.sobre_acento = alejar(texto_sobre(c.acento), &[c.acento], CONTRASTE_TEXTO);
+            cambios.push(("colores.sobre_acento".into(), antes, c.sobre_acento));
+        }
+        let t = &mut self.terminal;
+        let fondo = [t.fondo];
+        fijar(&mut cambios, "terminal.texto", &mut t.texto, &fondo, CONTRASTE_TEXTO);
+        fijar(&mut cambios, "terminal.ansi[7]", &mut t.ansi[7], &fondo, CONTRASTE_TEXTO);
+        fijar(&mut cambios, "terminal.ansi[15]", &mut t.ansi[15], &fondo, CONTRASTE_TEXTO);
+        fijar(&mut cambios, "terminal.cursor", &mut t.cursor, &fondo, CONTRASTE_TEXTO);
+        cambios
+    }
+}
+
+/// Mezcla de dos colores en sRGB: `t = 0` es `a`, `t = 1` es `b`.
+pub fn mezclar(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round().clamp(0.0, 255.0) as u8;
+    Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+/// `color` tal cual si llega a `min` sobre todos los `fondos`; si no, lo menos mezclado hacia el blanco o el negro que
+/// llegue (en pasos del 1 %). Si ninguno llega, el extremo con más contraste.
+pub fn alejar(color: Rgb, fondos: &[Rgb], min: f64) -> Rgb {
+    let cumple = |c: Rgb| fondos.iter().all(|f| contraste(c, *f) + 1e-9 >= min);
+    if cumple(color) {
+        return color;
+    }
+    let paso = |destino: Rgb| (1..=100).map(|i| (i, mezclar(color, destino, i as f64 / 100.0))).find(|(_, c)| cumple(*c));
+    match (paso(Rgb(255, 255, 255)), paso(Rgb(0, 0, 0))) {
+        (Some((a, ca)), Some((b, cb))) => if a <= b { ca } else { cb },
+        (Some((_, c)), None) | (None, Some((_, c))) => c,
+        (None, None) => {
+            let peor = |c: Rgb| fondos.iter().map(|f| contraste(c, *f)).fold(f64::MAX, f64::min);
+            if peor(Rgb(255, 255, 255)) >= peor(Rgb(0, 0, 0)) { Rgb(255, 255, 255) } else { Rgb(0, 0, 0) }
+        }
     }
 }
 
@@ -383,9 +448,120 @@ fn arena() -> Tema {
     }
 }
 
-/// Los temas que vienen con galgo, el de por defecto primero.
+/// Un tema popular con sus colores oficiales, en el orden de `Colores` (`sobre_acento` se calcula) y la paleta ANSI 0-15.
+#[allow(clippy::too_many_arguments)]
+fn popular(id: &str, nombre: &str, claro: bool, ui: [u32; 16], terminal: [u32; 3], ansi: [u32; 16]) -> Tema {
+    let [fondo, marco, lateral, superficie, elevada, seleccion, borde, control, texto, apagado, acento, trabajando, bloqueado, hecho, fallido, libre] = ui.map(h);
+    Tema {
+        id: id.into(),
+        nombre: nombre.into(),
+        claro,
+        colores: Colores {
+            fondo, marco, lateral, superficie, elevada, seleccion, borde, control, texto, apagado, acento,
+            sobre_acento: texto_sobre(acento),
+            trabajando, bloqueado, hecho, fallido, libre,
+        },
+        terminal: ColoresTerminal { fondo: h(terminal[0]), texto: h(terminal[1]), cursor: h(terminal[2]), ansi: ansi.map(h) },
+    }
+}
+
+/// Temas populares con sus colores OFICIALES, sin ajustar (`incluidos` los ajusta al contraste del contrato; lo que
+/// cambia está anotado en `docs/temas.md`). Interfaz: los tonos del tema de VS Code de cada proyecto (o de su paleta y
+/// guía de estilo); terminal: su tema de terminal oficial. Orden de `ui`: fondo, marco, lateral, superficie, elevada,
+/// seleccion, borde, control, texto, apagado, acento, trabajando, bloqueado, hecho, fallido, libre.
+/// Fuentes (diciembre de 2026):
+/// - One Dark Pro: extensión `zhuangtongfa.material-theme` 3.20.7, `themes/OneDark-Pro.json` (UI y `terminal.ansi*`).
+/// - Dracula: extensión `dracula-theme.theme-dracula` 2.25.1, `theme/dracula.json`.
+/// - Tokyo Night: `enkia/tokyo-night-vscode-theme`, `themes/tokyo-night-color-theme.json`.
+/// - Catppuccin Mocha y Latte: `catppuccin/palette` (`palette.json`) con la guía de estilo; terminal de
+///   `catppuccin/ghostty`.
+/// - Nord: `nordtheme/visual-studio-code`, `themes/nord-color-theme.json`.
+/// - Gruvbox Dark: `morhetz/gruvbox`, `colors/gruvbox.vim` (paleta); terminal de `morhetz/gruvbox-contrib`
+///   (`xresources/gruvbox-dark.xresources`).
+/// - Solarized Dark y Light: `altercation/solarized` (README: los 16 colores y su asignación ANSI).
+/// - GitHub Dark: extensión `GitHub.github-vscode-theme` 6.6.1, `themes/dark-default.json` (GitHub Dark Default).
+/// - Rosé Pine: `rose-pine/vscode` (`themes/rose-pine-color-theme.json`); terminal de `rose-pine/ghostty`.
+/// Colores con transparencia (selecciones de VS Code) van ya compuestos sobre su fondo.
+pub fn populares_oficiales() -> Vec<Tema> {
+    vec![
+        popular(
+            "one-dark-pro", "One Dark Pro", false,
+            [0x21252b, 0x21252b, 0x21252b, 0x282c34, 0x21252b, 0x2c313a, 0x3e4452, 0x9da5b4, 0xabb2bf, 0x9da5b4, 0x61afef, 0x4cd1e0, 0xf0a45d, 0xa5e075, 0xff616e, 0x9da5b4],
+            [0x282c34, 0xabb2bf, 0x528bff],
+            [0x3f4451, 0xe05561, 0x8cc265, 0xd18f52, 0x4aa5f0, 0xc162de, 0x42b3c2, 0xd7dae0, 0x4f5666, 0xff616e, 0xa5e075, 0xf0a45d, 0x4dc4ff, 0xde73ff, 0x4cd1e0, 0xe6e6e6],
+        ),
+        popular(
+            "dracula", "Dracula", false,
+            [0x191a21, 0x21222c, 0x21222c, 0x282a36, 0x343746, 0x44475a, 0x44475a, 0x6272a4, 0xf8f8f2, 0x6272a4, 0xbd93f9, 0x8be9fd, 0xf1fa8c, 0x50fa7b, 0xff5555, 0x6272a4],
+            [0x282a36, 0xf8f8f2, 0xf8f8f2],
+            [0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2, 0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff],
+        ),
+        popular(
+            "tokyo-night", "Tokyo Night", false,
+            [0x16161e, 0x16161e, 0x16161e, 0x1a1b26, 0x16161e, 0x202330, 0x101014, 0x787c99, 0xa9b1d6, 0x787c99, 0x7aa2f7, 0x7dcfff, 0xe0af68, 0x73daca, 0xf7768e, 0x787c99],
+            [0x16161e, 0x787c99, 0xc0caf5],
+            [0x363b54, 0xf7768e, 0x73daca, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0x787c99, 0x363b54, 0xf7768e, 0x73daca, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xacb0d0],
+        ),
+        popular(
+            "catppuccin-mocha", "Catppuccin Mocha", false,
+            [0x11111b, 0x181825, 0x181825, 0x1e1e2e, 0x313244, 0x45475a, 0x313244, 0x9399b2, 0xcdd6f4, 0xa6adc8, 0xcba6f7, 0x89dceb, 0xf9e2af, 0xa6e3a1, 0xf38ba8, 0x9399b2],
+            [0x1e1e2e, 0xcdd6f4, 0xf5e0dc],
+            [0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8, 0x585b70, 0xf37799, 0x89d88b, 0xebd391, 0x74a8fc, 0xf2aede, 0x6bd7ca, 0xbac2de],
+        ),
+        popular(
+            "nord", "Nord", false,
+            [0x2e3440, 0x2e3440, 0x2e3440, 0x2e3440, 0x3b4252, 0x434c5e, 0x3b4252, 0x81a1c1, 0xd8dee9, 0xc7cdd8, 0x88c0d0, 0x8fbcbb, 0xebcb8b, 0xa3be8c, 0xbf616a, 0xc7cdd8],
+            [0x2e3440, 0xd8dee9, 0xd8dee9],
+            [0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0, 0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4],
+        ),
+        popular(
+            "gruvbox-dark", "Gruvbox Dark", false,
+            [0x1d2021, 0x1d2021, 0x282828, 0x282828, 0x3c3836, 0x504945, 0x3c3836, 0x928374, 0xebdbb2, 0xa89984, 0xfe8019, 0x8ec07c, 0xfabd2f, 0xb8bb26, 0xfb4934, 0x928374],
+            [0x282828, 0xebdbb2, 0xebdbb2],
+            [0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984, 0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2],
+        ),
+        popular(
+            "solarized-dark", "Solarized Dark", false,
+            [0x002b36, 0x002b36, 0x073642, 0x002b36, 0x073642, 0x073642, 0x586e75, 0x586e75, 0x93a1a1, 0x839496, 0x268bd2, 0x2aa198, 0xb58900, 0x859900, 0xdc322f, 0x839496],
+            [0x002b36, 0x839496, 0x93a1a1],
+            [0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3],
+        ),
+        popular(
+            "github-dark", "GitHub Dark", false,
+            [0x010409, 0x0d1117, 0x010409, 0x0d1117, 0x010409, 0x1a1e24, 0x3d444d, 0x9198a1, 0xf0f6fc, 0x9198a1, 0x4493f8, 0x56d4dd, 0xe3b341, 0x56d364, 0xff7b72, 0x9198a1],
+            [0x0d1117, 0xf0f6fc, 0x4493f8],
+            [0x656c76, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbe8fff, 0x39c5cf, 0xd1d7e0, 0x9198a1, 0xffa198, 0x56d364, 0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xf0f6fc],
+        ),
+        popular(
+            "rose-pine", "Rosé Pine", false,
+            [0x191724, 0x191724, 0x191724, 0x191724, 0x1f1d2e, 0x403d52, 0x26233a, 0x908caa, 0xe0def4, 0x908caa, 0xebbcba, 0x9ccfd8, 0xf6c177, 0x31748f, 0xeb6f92, 0x908caa],
+            [0x191724, 0xe0def4, 0xe0def4],
+            [0x26233a, 0xeb6f92, 0x31748f, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xebbcba, 0xe0def4, 0x6e6a86, 0xeb6f92, 0x31748f, 0xf6c177, 0x9ccfd8, 0xc4a7e7, 0xebbcba, 0xe0def4],
+        ),
+        popular(
+            "catppuccin-latte", "Catppuccin Latte", true,
+            [0xdce0e8, 0xe6e9ef, 0xe6e9ef, 0xeff1f5, 0xeff1f5, 0xccd0da, 0xbcc0cc, 0x7c7f93, 0x4c4f69, 0x6c6f85, 0x8839ef, 0x209fb5, 0xdf8e1d, 0x40a02b, 0xd20f39, 0x7c7f93],
+            [0xeff1f5, 0x4c4f69, 0xdc8a78],
+            [0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be, 0x6c6f85, 0xde293e, 0x49af3d, 0xeea02d, 0x456eff, 0xfe85d8, 0x2d9fa8, 0xbcc0cc],
+        ),
+        popular(
+            "solarized-light", "Solarized Light", true,
+            [0xeee8d5, 0xeee8d5, 0xfdf6e3, 0xfdf6e3, 0xfdf6e3, 0xeee8d5, 0x93a1a1, 0x93a1a1, 0x586e75, 0x657b83, 0x268bd2, 0x2aa198, 0xb58900, 0x859900, 0xdc322f, 0x657b83],
+            [0xfdf6e3, 0x657b83, 0x586e75],
+            [0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3],
+        ),
+    ]
+}
+
+/// Los temas que vienen con galgo: los cuatro de galgo (el de por defecto primero) y los populares, ajustados al
+/// contraste del contrato.
 pub fn incluidos() -> Vec<Tema> {
-    vec![calido_ambar(), grafito(), medianoche(), arena()]
+    let mut temas = vec![calido_ambar(), grafito(), medianoche(), arena()];
+    temas.extend(populares_oficiales().into_iter().map(|mut t| {
+        t.ajustar_contraste();
+        t
+    }));
+    temas
 }
 
 /// El tema por defecto (cálido ámbar).
@@ -404,7 +580,7 @@ pub fn carpeta_del_usuario() -> Option<PathBuf> {
 }
 
 /// Todos los temas disponibles: los incluidos más los del usuario (un tema del usuario con el id de uno incluido
-/// no lo reemplaza: se ignora con aviso). Se llama una vez al arrancar, no en cada vista.
+/// lo sustituye, con un aviso). Se llama al arrancar y al abrir Ajustes > Temas, no en cada vista.
 pub fn disponibles() -> (Vec<Tema>, Vec<Aviso>) {
     match carpeta_del_usuario() {
         Some(c) => cargar_carpeta(&c),
@@ -514,7 +690,9 @@ pub fn desde_texto(id: &str, texto: &str, ruta: Option<&Path>, base: impl Fn(&st
 }
 
 /// Temas incluidos más los de `carpeta/*.toml`, en orden: incluidos primero, luego los del usuario por id.
-/// Un archivo roto o con id de un tema incluido se ignora con un aviso; los demás se cargan igual.
+/// Un archivo roto se ignora con un aviso; los demás se cargan igual. Un tema del usuario con el id de uno incluido lo
+/// sustituye en su sitio (con un aviso): quien ya tenía, p. ej., `dracula.toml` antes de que Dracula viniera de serie
+/// sigue viendo el suyo, y su `base = "dracula"` resuelve al incluido.
 /// Un tema del usuario puede tomar como `base` otro tema del usuario ya cargado (por orden alfabético) o uno incluido.
 pub fn cargar_carpeta(carpeta: &Path) -> (Vec<Tema>, Vec<Aviso>) {
     let mut temas = incluidos();
@@ -531,8 +709,10 @@ pub fn cargar_carpeta(carpeta: &Path) -> (Vec<Tema>, Vec<Aviso>) {
     for ruta in archivos {
         let id = ruta.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if temas.iter().any(|t| t.id == id) {
-            avisos.push(Aviso::nuevo(Some(&ruta), format!("tema ignorado: «{id}» ya es un tema de galgo; cambia el nombre del archivo")));
-            continue;
+            avisos.push(Aviso::nuevo(
+                Some(&ruta),
+                format!("tu tema «{id}» sustituye al incluido del mismo nombre; renombra el archivo para tener los dos"),
+            ));
         }
         let texto = match std::fs::read_to_string(&ruta) {
             Ok(t) => t,
@@ -545,7 +725,10 @@ pub fn cargar_carpeta(carpeta: &Path) -> (Vec<Tema>, Vec<Aviso>) {
         match desde_texto(&id, &texto, Some(&ruta), |b| ya.iter().find(|t| t.id == b).cloned()) {
             Ok((t, mut a)) => {
                 avisos.append(&mut a);
-                temas.push(t);
+                match temas.iter_mut().find(|x| x.id == t.id) {
+                    Some(incluido) => *incluido = t,
+                    None => temas.push(t),
+                }
             }
             Err(a) => avisos.push(a),
         }
@@ -595,7 +778,7 @@ mod tests {
     #[test]
     fn incluidos_cumplen_contraste_wcag() {
         let temas = incluidos();
-        assert_eq!(temas.len(), 4);
+        assert_eq!(temas.len(), 15);
         for t in &temas {
             let f = t.fallos_contraste();
             assert!(f.is_empty(), "{}: {f:?}", t.id);
@@ -630,7 +813,8 @@ mod tests {
         let mut ids: Vec<_> = temas.iter().map(|t| t.id.as_str()).collect();
         ids.dedup();
         assert_eq!(ids.len(), temas.len());
-        assert_eq!(temas.iter().filter(|t| t.claro).map(|t| t.id.as_str()).collect::<Vec<_>>(), ["arena"]);
+        assert_eq!(temas.iter().filter(|t| t.claro).map(|t| t.id.as_str()).collect::<Vec<_>>(), ["arena", "catppuccin-latte", "solarized-light"]);
+        assert_eq!(&ids[..4], ["calido-ambar", "grafito", "medianoche", "arena"], "los de galgo siguen primero");
     }
 
     #[test]
@@ -638,7 +822,9 @@ mod tests {
         let t = por_defecto();
         let c = t.con_acento("#3366ff").unwrap();
         assert_eq!(c.colores.acento, Rgb::hex(0x3366ff));
-        assert_eq!(c.terminal.cursor, Rgb::hex(0x3366ff));
+        // El cursor toma el acento, aclarado lo justo para que la letra que tapa se lea (4,5:1 sobre el terminal).
+        assert!(contraste(c.terminal.cursor, c.terminal.fondo) >= CONTRASTE_TEXTO);
+        assert_eq!(c.terminal.cursor, alejar(Rgb::hex(0x3366ff), &[t.terminal.fondo], CONTRASTE_TEXTO));
         assert!(contraste(c.colores.sobre_acento, c.colores.acento) >= CONTRASTE_TEXTO);
         assert!(t.con_acento("fucsia").is_none());
         let claro = arena().con_acento("azul").unwrap();
@@ -706,18 +892,90 @@ mod tests {
         let d = carpeta();
         std::fs::write(d.join("bueno.toml"), "nombre = \"Bueno\"\nbase = \"arena\"\n").unwrap();
         std::fs::write(d.join("roto.toml"), "[colores\ntexto = ").unwrap();
-        std::fs::write(d.join("grafito.toml"), "nombre = \"Impostor\"\n").unwrap();
+        std::fs::write(d.join("grafito.toml"), "nombre = \"Mi grafito\"\nbase = \"grafito\"\n[colores]\nlateral = \"#202125\"\n").unwrap();
         std::fs::write(d.join("hijo.toml"), "base = \"bueno\"\n[colores]\nacento = \"#7d520f\"\n").unwrap();
         std::fs::write(d.join("notas.txt"), "no es un tema").unwrap();
         let (temas, avisos) = cargar_carpeta(&d);
         let ids: Vec<_> = temas.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["calido-ambar", "grafito", "medianoche", "arena", "bueno", "hijo"]);
-        assert!(temas[4].claro);
-        assert_eq!(temas[5].colores.texto, arena().colores.texto);
-        assert_eq!(temas.iter().find(|t| t.id == "grafito").unwrap().nombre, "Grafito");
+        let n = incluidos().len();
+        assert_eq!(ids.len(), n + 2);
+        assert_eq!(&ids[n..], ["bueno", "hijo"]);
+        assert!(temas[n].claro);
+        assert_eq!(temas[n + 1].colores.texto, arena().colores.texto);
+        // El grafito.toml del usuario sustituye al incluido en su sitio, sin perderse; su base resuelve al incluido.
+        let g = temas.iter().find(|t| t.id == "grafito").unwrap();
+        assert_eq!((g.nombre.as_str(), g.colores.lateral, g.colores.texto), ("Mi grafito", Rgb::hex(0x202125), grafito().colores.texto));
+        assert_eq!(ids[1], "grafito");
         assert_eq!(avisos.len(), 2, "{avisos:?}");
         assert!(avisos.iter().any(|a| a.archivo.as_deref() == Some(&d.join("roto.toml")) && a.mensaje.contains("dañado")));
-        assert!(avisos.iter().any(|a| a.archivo.as_deref() == Some(&d.join("grafito.toml"))));
+        assert!(avisos.iter().any(|a| a.archivo.as_deref() == Some(&d.join("grafito.toml")) && a.mensaje.contains("sustituye")));
+    }
+
+    /// Quien ya tenía un `dracula.toml` propio antes de que Dracula viniera de serie no pierde su tema: sigue siendo el
+    /// que se elige con `nombre = "dracula"`.
+    #[test]
+    fn un_tema_del_usuario_con_el_id_de_uno_nuevo_no_se_pierde() {
+        let d = carpeta();
+        std::fs::write(d.join("dracula.toml"), "nombre = \"Mi Dracula\"\n[colores]\nacento = \"#ff79c6\"\n").unwrap();
+        let (temas, avisos) = cargar_carpeta(&d);
+        assert_eq!(temas.iter().filter(|t| t.id == "dracula").count(), 1);
+        let t = elegir(&temas, "dracula", None);
+        assert_eq!((t.nombre.as_str(), t.colores.acento), ("Mi Dracula", Rgb::hex(0xff79c6)));
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+    }
+
+    #[test]
+    fn alejar_es_minimo_y_cumple() {
+        let fondo = Rgb::hex(0x282a36);
+        let c = alejar(Rgb::hex(0x6272a4), &[fondo], CONTRASTE_TEXTO);
+        assert!(contraste(c, fondo) >= CONTRASTE_TEXTO);
+        // Un paso menos ya no llega: es el mínimo.
+        let antes = (1..=100).map(|i| mezclar(Rgb::hex(0x6272a4), Rgb(255, 255, 255), i as f64 / 100.0)).position(|x| x == c).unwrap();
+        if antes > 0 {
+            let previo = mezclar(Rgb::hex(0x6272a4), Rgb(255, 255, 255), antes as f64 / 100.0);
+            assert!(contraste(previo, fondo) < CONTRASTE_TEXTO);
+        }
+        assert_eq!(alejar(Rgb::hex(0xf8f8f2), &[fondo], CONTRASTE_TEXTO), Rgb::hex(0xf8f8f2), "lo que ya cumple no cambia");
+    }
+
+    /// Los temas que escribe `galgo tema importar` (salidas de referencia de sus tests) cargan sin un solo aviso: la
+    /// derivación de la CLI y el contrato de la GUI dicen lo mismo.
+    #[test]
+    fn los_temas_importados_por_la_cli_cargan_sin_avisos() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../galgo-cli/tests/temas");
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let ruta = e.unwrap().path();
+            let Some(nombre) = ruta.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".esperado.toml")) else { continue };
+            let texto = std::fs::read_to_string(&ruta).unwrap();
+            let (t, avisos) = desde_texto(nombre, &texto, Some(&ruta), |_| None).unwrap();
+            assert!(avisos.is_empty(), "{nombre}: {avisos:?}");
+            assert!(t.cumple_contraste());
+            n += 1;
+        }
+        assert!(n >= 4, "faltan salidas de referencia en {}", dir.display());
+    }
+
+    #[test]
+    fn la_cli_conoce_los_ids_de_los_incluidos() {
+        let ids: Vec<String> = incluidos().into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, galgo_proto::TEMAS_INCLUIDOS.map(String::from));
+    }
+
+    /// Cada color oficial que galgo ajusta al contraste está anotado en docs/temas.md con su valor antes y después.
+    #[test]
+    fn los_ajustes_de_los_populares_estan_documentados() {
+        let doc = include_str!("../../../docs/temas.md");
+        let mut faltan = Vec::new();
+        for mut t in populares_oficiales() {
+            for (campo, antes, despues) in t.ajustar_contraste() {
+                let linea = format!("| `{}` | `{campo}` | `{}` | `{}` |", t.id, antes.a_texto(), despues.a_texto());
+                if !doc.contains(&linea) {
+                    faltan.push(linea);
+                }
+            }
+        }
+        assert!(faltan.is_empty(), "faltan en docs/temas.md:\n{}", faltan.join("\n"));
     }
 
     #[test]
