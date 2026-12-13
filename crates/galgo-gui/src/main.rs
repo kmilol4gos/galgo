@@ -21,6 +21,7 @@ mod git_estado;
 mod layout;
 mod palette;
 mod proyecto;
+mod pestanas;
 mod proyecto_nuevo;
 mod medidas;
 mod nuevo_proyecto_ui;
@@ -588,6 +589,11 @@ struct App {
     ultima_seccion_ajustes: Option<settings::Section>,
     /// Último clic en el nombre de una píldora: para detectar el doble clic.
     pill_click: Option<(String, std::time::Instant)>,
+    /// Barra de pestañas: la que está bajo el puntero (muestra su ×), el último clic (para el doble clic que renombra) y
+    /// la que se arrastra para reordenar.
+    pestana_hover: Option<u32>,
+    pestana_click: Option<(u32, std::time::Instant)>,
+    arrastre_pestana: Option<u32>,
     /// Pastilla de proyecto bajo el puntero (muestra su × en el hueco fijo).
     pill_hover: Option<String>,
     /// Fracción de líneas de la rueda que aún no suma un paso completo.
@@ -791,6 +797,14 @@ enum Message {
     /// «+ terminal» (⌘⇧A): otra terminal en el proyecto activo, en su carpeta.
     NuevaTerminalActiva,
     PillHover(Option<String>),
+    /// Clic en una pestaña de la barra (clave, índice, panel): la elige; un segundo clic seguido la renombra; mantener y
+    /// mover la arrastra.
+    PestanaPulsada(String, usize, u32),
+    PestanaHover(Option<u32>),
+    /// Arrastrando una pestaña, el puntero entra en otra: la arrastrada pasa a su sitio.
+    PestanaSobre(u32),
+    /// ⌘1…⌘9: la pestaña n del espacio visible (⌘9, la última).
+    IrAPestana(usize),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
     RenombrarProyecto(String),
     /// Menús: «+ Agregar» (bajo el proyecto activo, en la barra lateral). Abrir, cerrar, moverse, elegir y arrancar un agente.
@@ -1021,7 +1035,7 @@ struct PaletteItem {
 /// Todos los resultados posibles: workspaces, paneles y comandos. Se filtran con la búsqueda.
 fn palette_items(app: &App) -> Vec<PaletteItem> {
     let mut items = Vec::new();
-    for ws in sidebar::workspaces(&app.panes) {
+    for ws in sidebar::workspaces(&app.panes, &es_proyecto(app)) {
         let label = ws.label.clone().unwrap_or_else(|| "sin proyecto".into());
         let key = ws.label.clone().unwrap_or_default();
         items.push(PaletteItem { label: format!("Proyecto · {label}"), detail: format!("{} panel(es)", ws.panes.len()), message: Message::SelectWorkspace(key) });
@@ -1070,9 +1084,9 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Equipo: Claude manager + PI worker", "", Message::TeamRequested(TeamSource::Preset(1))),
         ("Equipo: opencode + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(2))),
         ("Equipo: jefe + worker", "", Message::LaunchDuo),
-        ("Nueva pestaña en este proyecto", "Cmd+T", Message::NewTab),
-        ("Ir al proyecto 1 (barra lateral)", "Cmd+1 … Cmd+9", Message::SelectProyecto(0)),
-        ("Ir a la pestaña 1 del proyecto", "Opt+1 … Opt+9", Message::SelectRowAtAlt(0)),
+        ("Nueva pestaña", "Cmd+T", Message::NewTab),
+        ("Ir al proyecto 1 (barra lateral)", "Opt+1 … Opt+9", Message::SelectProyecto(0)),
+        ("Ir a la pestaña 1", "Cmd+1 … Cmd+9", Message::IrAPestana(0)),
         ("Lanzar agente…", "Cmd+Shift+L", Message::OpenLauncher),
         ("Cerrar panel", "Cmd+W", Message::CloseFocused),
         ("Siguiente que necesita atención", "Cmd+Shift+U", Message::NextAttention),
@@ -1234,9 +1248,20 @@ fn next_attention(panes: &[PaneInfo], selected: Option<u32>, unread: impl Fn(u32
 
 /// Lo que heredan los paneles nuevos del panel enfocado: su workspace y su carpeta.
 fn focus_context(app: &App) -> (Option<String>, Option<String>) {
+    // Solo un proyecto creado a propósito se hereda: el workspace que el daemon dedujo de git no hace proyecto.
     app.selected
         .and_then(|id| app.panes.iter().find(|p| p.id == id))
-        .map_or((None, None), |p| (p.workspace.clone(), p.cwd.clone()))
+        .map_or((None, None), |p| (p.workspace.clone().filter(|w| app.explicit.contains_key(w)), p.cwd.clone()))
+}
+
+/// ⌘T: una pestaña nueva en el espacio del panel enfocado (su proyecto, o Terminales), en la carpeta de ese panel (o ~).
+/// Al instante, sin preguntar, y sin crear proyecto: fuera de un proyecto la terminal es suelta (`suelto`).
+fn peticion_pestana(app: &App) -> Request {
+    let (workspace, cwd) = focus_context(app);
+    let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
+    let name = launch::free_name("shell", &names(app));
+    let cwd = cwd.filter(|c| Path::new(c).is_dir()).unwrap_or_else(|| carpeta_nueva(app, &workspace, None));
+    launch::shell_request(&name, &login_shell(), &cwd, workspace, rows, cols)
 }
 
 /// Tamaño con el que nace un panel nuevo: el de su sitio final. Si va a un proyecto, la columna de ese proyecto; si no, la
@@ -1742,7 +1767,7 @@ impl Entrada {
 
 /// Nombre del proyecto en la posición `pos` de la barra lateral.
 fn nombre_proyecto_en_barra(app: &App, pos: u32) -> Option<String> {
-    sidebar::tree(&app.panes).into_iter().nth(pos as usize).map(|p| p.name)
+    sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().nth(pos as usize).map(|p| p.name)
 }
 
 /// Carpeta de un proyecto: la que se le fijó, o la del primer panel que la tiene.
@@ -1750,7 +1775,7 @@ fn ruta_de_proyecto(app: &App, nombre: &str) -> Option<String> {
     if let Some(ruta) = app.explicit.get(nombre) {
         return Some(ruta.clone());
     }
-    sidebar::tree(&app.panes).into_iter().find(|p| p.name == nombre)?.workspaces.iter().flat_map(|w| w.panes.iter()).find_map(|p| p.cwd.clone())
+    sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().find(|p| p.name == nombre)?.workspaces.iter().flat_map(|w| w.panes.iter()).find_map(|p| p.cwd.clone())
 }
 
 /// Carpeta de un proyecto, o la de casa si no tiene ninguna (para abrir una terminal igualmente).
@@ -1765,13 +1790,16 @@ pub fn proyecto_abierto(app: &App, nombre: &str) -> bool {
         return *abierto;
     }
     let activo = proyecto_de_foco(app).as_deref() == Some(nombre);
-    let necesitan = sidebar::tree(&app.panes).into_iter().find(|p| p.name == nombre).map_or(0, |p| p.workspaces.iter().flat_map(|w| w.panes.iter()).filter(|p| p.status == Status::Blocked).count());
+    let necesitan = sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().find(|p| p.name == nombre).map_or(0, |p| p.workspaces.iter().flat_map(|w| w.panes.iter()).filter(|p| p.status == Status::Blocked).count());
     activo || necesitan > 0
 }
 
 /// Proyecto del panel enfocado, tal como lo marca la barra lateral (la primera parte de su workspace).
 pub fn proyecto_de_foco(app: &App) -> Option<String> {
-    app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string)
+    // El nombre con que la barra lateral muestra el espacio del panel enfocado: su proyecto, o «Terminales».
+    let p = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id))?;
+    let clave = clave_de(app, p);
+    Some(if clave.is_empty() { sidebar::TERMINALES.to_string() } else { sidebar::split_label(Some(&clave)).0 })
 }
 
 /// Guarda los proyectos desplegados o plegados por el usuario (gui-prefs.json).
@@ -2472,12 +2500,34 @@ fn focus_key(app: &App) -> Option<String> {
     app.selected.and_then(|id| app.layouts.key_of(id))
 }
 
+/// ¿Es `workspace` un proyecto que la persona creó (⌘N, un equipo, uno guardado)? Lo demás son terminales sueltas.
+pub fn es_proyecto(app: &App) -> impl Fn(&str) -> bool + '_ {
+    move |w: &str| app.explicit.contains_key(w)
+}
+
+/// Clave del proyecto que la barra lateral llama `nombre` («nexo» para «nexo» o «nexo/main»). `None` en Terminales.
+pub fn clave_de_proyecto(app: &App, nombre: &str) -> Option<String> {
+    if app.explicit.contains_key(nombre) {
+        return Some(nombre.to_string());
+    }
+    app.explicit.keys().find(|k| sidebar::split_label(Some(k)).0 == nombre).cloned()
+}
+
+/// Clave de layout de un panel: la de su equipo, la de su proyecto, o «» (Terminales). No depende de la carpeta ni del
+/// workspace que el daemon deduce de git: abrir una terminal o hacer `cd` no crea ni mueve proyectos.
+pub fn clave_de(app: &App, p: &PaneInfo) -> String {
+    if let Some(g) = app.grupo_de_equipo.get(&p.name) {
+        return g.clone();
+    }
+    p.workspace.clone().filter(|w| app.explicit.contains_key(w)).unwrap_or_default()
+}
+
 /// Pares (id, clave de workspace) de todos los paneles, para alinear el layout.
 /// Como `pane_keys`, con el nombre de cada panel: para recuperar su orden tras un reinicio.
 fn pane_nombres(app: &App) -> Vec<(u32, String, String)> {
     app.panes
         .iter()
-        .map(|p| (p.id, app.grupo_de_equipo.get(&p.name).cloned().or_else(|| p.workspace.clone()).unwrap_or_default(), p.name.clone()))
+        .map(|p| (p.id, clave_de(app, p), p.name.clone()))
         .collect()
 }
 
@@ -3329,7 +3379,7 @@ fn resize_if_needed(app: &mut App) {
 
 /// Panel que enfoca un workspace por su clave: el de su pestaña activa, o el primero (B4).
 fn workspace_focus(app: &App, key: &str) -> Option<u32> {
-    let ws = sidebar::workspaces(&app.panes).into_iter().find(|w| w.label.clone().unwrap_or_default() == key)?;
+    let ws = sidebar::workspaces(&app.panes, &es_proyecto(app)).into_iter().find(|w| w.label.clone().unwrap_or_default() == key)?;
     let activo = app.layouts.active_tab(key).map(|t| t.focus).filter(|f| ws.panes.iter().any(|p| p.id == *f));
     activo.or_else(|| ws.panes.first().map(|p| p.id))
 }
@@ -3383,6 +3433,10 @@ fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
 pub const TEXTO_PERSONA_NO_RECONOCIDA: &str = "galgo no reconoce esta ventana como la persona: reinicia galgo desde la app para que el daemon la acepte";
 
 fn update(app: &mut App, message: Message) -> Task<Message> {
+    // Soltar el botón termina el arrastre de una pestaña, caiga donde caiga.
+    if matches!(message, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)))) {
+        app.arrastre_pestana = None;
+    }
     let t = std::time::Instant::now();
     let task = update_medido(app, message);
     medir::update_hecho(t);
@@ -3443,6 +3497,18 @@ fn intentar_restaurar(app: &mut App) -> Task<Message> {
     let ids: std::collections::HashMap<String, u32> = app.panes.iter().map(|p| (p.name.clone(), p.id)).collect();
     let r = workspace::restore(&v, &|n| ids.get(n).copied());
     app.explicit = r.explicit;
+    // Migración a las pestañas: lo guardado por una versión anterior no lleva «pestanas». Sus grupos automáticos (el
+    // workspace que git o la CLI dieron a sus paneles) siguen siendo proyectos, con el mismo nombre y orden: nadie los
+    // pierde. Desde ahora, solo se crean a propósito.
+    if v.get("pestanas").is_none() {
+        let automaticos: Vec<(String, String)> = r
+            .by_key
+            .keys()
+            .filter(|k| !k.is_empty() && !app.explicit.contains_key(*k))
+            .filter_map(|k| app.panes.iter().find(|p| p.workspace.as_deref() == Some(k.as_str())).map(|p| (k.clone(), p.cwd.clone().unwrap_or_else(home_dir))))
+            .collect();
+        app.explicit.extend(automaticos);
+    }
     app.layouts.cargar(r.by_key);
     // El panel que tenía el foco vuelve a tenerlo (si ya está; si no, el primero, como siempre).
     // Solo un panel vivo: un fantasma (terminado) no se enfoca al volver; el foco inicial elige uno vivo.
@@ -3483,6 +3549,8 @@ fn persist_workspaces(app: &mut App) {
             .map(|(n, (cwd, ws))| (n.clone(), serde_json::json!({ "cwd": cwd, "workspace": ws })))
             .collect();
         obj.insert("panes".into(), serde_json::Value::Object(panes));
+        // Guardado con pestañas: la migración de grupos automáticos a proyectos ya no se repite.
+        obj.insert("pestanas".into(), serde_json::json!(1));
         // El panel con foco: tras un reinicio es el que queda seleccionado (y así, su pestaña, la activa).
         obj.insert("foco".into(), serde_json::json!(app.selected.and_then(|id| nombres.get(&id).cloned())));
     }
@@ -3710,7 +3778,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RielPasaPrimero => {
-            app.riel_pasa = sidebar::tree(&app.panes).first().map(|p| p.name.clone());
+            let primero = sidebar::tree(&app.panes, &es_proyecto(app)).first().map(|p| p.name.clone());
+            app.riel_pasa = primero;
             Task::none()
         }
         Message::RielMenu(nombre) => {
@@ -3718,7 +3787,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RielMenuPrimero => {
-            app.riel_menu = sidebar::tree(&app.panes).first().map(|p| p.name.clone());
+            let primero = sidebar::tree(&app.panes, &es_proyecto(app)).first().map(|p| p.name.clone());
+            app.riel_menu = primero;
             Task::none()
         }
         Message::RielCerrar(nombre) => {
@@ -4120,11 +4190,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::PreguntasLeidas(Err(_)) => Task::none(),
         Message::TickList => Task::none(),
         Message::NewTab => {
-            let (workspace, cwd) = focus_context(app);
-            let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
-            let name = launch::free_name("shell", &names(app));
-            let cwd = carpeta_nueva(app, &workspace, cwd);
-            let req = launch::shell_request(&name, &login_shell(), &cwd, workspace, rows, cols);
+            let req = peticion_pestana(app);
             spawn_task(app, req)
         }
         Message::PaneLaunched(Ok(data)) => {
@@ -4230,7 +4296,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::NextAttention => {
             // B7: en el orden de la barra lateral, como Cmd+1..9 y la paleta.
-            let ordenados: Vec<PaneInfo> = sidebar::workspaces(&app.panes).into_iter().flat_map(|w| w.panes.into_iter().cloned()).collect();
+            let ordenados: Vec<PaneInfo> = sidebar::workspaces(&app.panes, &es_proyecto(app)).into_iter().flat_map(|w| w.panes.into_iter().cloned()).collect();
             let next = next_attention(&ordenados, app.selected, |id| app.attention.is_unread(id));
             match next {
                 Some(id) => select(app, id),
@@ -4449,7 +4515,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SelectProyecto(i) => {
-            let primero = sidebar::tree(&app.panes).get(i).and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id);
+            let primero = sidebar::tree(&app.panes, &es_proyecto(app)).get(i).and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id);
             match primero {
                 Some(id) => select(app, id),
                 None => Task::none(),
@@ -5203,6 +5269,39 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Select(id) => {
             select(app, id)
         }
+        Message::PestanaPulsada(key, i, id) => {
+            let doble = app.pestana_click.is_some_and(|(p, t)| p == id && t.elapsed() < std::time::Duration::from_millis(450));
+            if doble {
+                app.pestana_click = None;
+                app.arrastre_pestana = None;
+                return update(app, Message::RenombrarPapel(id));
+            }
+            app.pestana_click = Some((id, std::time::Instant::now()));
+            app.arrastre_pestana = Some(id);
+            update(app, Message::SelectTabIn(key, i))
+        }
+        Message::PestanaHover(id) => {
+            app.pestana_hover = id;
+            Task::none()
+        }
+        Message::PestanaSobre(sobre) => {
+            if let Some(arrastrada) = app.arrastre_pestana.filter(|a| *a != sobre) {
+                if let Some(key) = app.layouts.key_of(arrastrada) {
+                    app.layouts.llevar_pestana(&key, arrastrada, sobre);
+                    persist_workspaces(app);
+                }
+            }
+            app.pestana_hover = Some(sobre);
+            Task::none()
+        }
+        Message::IrAPestana(n) => {
+            let pestanas = pestanas::del_espacio(app);
+            let i = if n >= 8 { pestanas.len().saturating_sub(1) } else { n };
+            match pestanas.get(i) {
+                Some(&(i, _)) => update(app, Message::SelectTabIn(pestanas::espacio(app), i)),
+                None => Task::none(),
+            }
+        }
         Message::PillHover(k) => {
             app.pill_hover = k;
             Task::none()
@@ -5234,7 +5333,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::AbrirTerminalEn(nombre, ruta) => {
             app.menu = None;
-            spawn_shell_en(app, ruta, Some(nombre))
+            // En «Terminales» (o un nombre que no es proyecto) la terminal es suelta: no crea un proyecto con ese nombre.
+            let grupo = clave_de_proyecto(app, &nombre);
+            spawn_shell_en(app, ruta, grupo)
         }
         Message::MostrarEnFinder(ruta) => {
             app.menu = None;
@@ -5485,11 +5586,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     return update(app, Message::AbrirMenu(Menu::Contexto(id)));
                 }
             }
-            // ⌥1…⌥9: pestaña n de la fila (la fila del proyecto). Solo Opción, sin ⌘.
+            // ⌥1…⌥9: proyecto n de la barra lateral (las pestañas van con ⌘1…⌘9). Solo Opción, sin ⌘.
             if modifiers.alt() && !modifiers.command() && !modifiers.control() && app.settings.is_none() && !app.launcher && !overlay_owns_keyboard(app) {
                 if let Key::Character(c) = &key {
                     if let Ok(n @ 1..=9) = c.as_str().parse::<usize>() {
-                        return update(app, Message::SelectRowAtAlt(n - 1));
+                        return update(app, Message::SelectProyecto(n - 1));
                     }
                 }
             }
@@ -7523,10 +7624,10 @@ mod tests {
             p.workspace = Some("nexo".into());
             p
         };
-        let _ = update(&mut app, Message::Panes(Ok(vec![en_nexo(1, "shell"), en_nexo(2, "claude")])));
-        app.layouts.new_tab("nexo", 1);
-        app.layouts.split(1, true, 2);
         app.explicit.insert("nexo".into(), "/tmp/nexo".into());
+        let _ = update(&mut app, Message::Panes(Ok(vec![en_nexo(1, "shell"), en_nexo(2, "claude")])));
+        app.layouts.by_key.get_mut("nexo").unwrap().tabs.retain(|t| t.focus != 2);
+        app.layouts.split(1, true, 2);
         let _ = update(&mut app, Message::Echo);
         let guardado = prefs::get(&prefs_path, "workspaces").expect("el estado se guarda");
         assert!(guardado.to_string().contains("\"explicit\":true"), "{guardado}");
@@ -7557,6 +7658,7 @@ mod tests {
         jefe.workspace = Some("ws".into());
         app.panes = vec![jefe];
         app.roles.insert("jefe".into(), "manager".into());
+        app.explicit.insert("ws".into(), "/tmp".into());
         app.layouts.sync_nombrado(&pane_nombres(&app));
         app.selected = Some(1);
         let _ = update(&mut app, Message::OpenAgentForm);
@@ -7947,7 +8049,13 @@ mod tests {
         let mut p = pane_info(1, "claude", Status::Idle);
         p.workspace = Some("repo/main".into());
         p.cwd = Some("/Users/x/repo".into());
-        let app = App { panes: vec![p], selected: Some(1), ..Default::default() };
+        let mut app = App { panes: vec![p], selected: Some(1), ..Default::default() };
+        // Un workspace que nadie creó (el que el daemon dedujo de git) no se hereda: el agente es una terminal suelta.
+        match context_request(&app, launch::Agent::Claude) {
+            galgo_proto::Request::Spawn { workspace, suelto, .. } => assert!(workspace.is_none() && suelto),
+            other => panic!("{other:?}"),
+        }
+        app.explicit.insert("repo/main".into(), "/Users/x/repo".into());
         match context_request(&app, launch::Agent::Claude) {
             galgo_proto::Request::Spawn { name, cmd, cwd, workspace, .. } => {
                 assert_eq!(name, "claude-2", "claude ya existe");
@@ -8278,10 +8386,10 @@ mod tests {
         let json = serde_json::to_value(p2).unwrap();
         let _ = update(&mut app, Message::PaneLaunched(Ok(json)));
         assert!(app.pending_split.is_empty());
-        let tab = app.layouts.active_tab("repo/main").expect("la pestaña del workspace");
+        let tab = app.layouts.active_tab("").expect("la pestaña del workspace");
         assert_eq!(tab.root.ids(), vec![1, 2], "lado a lado en la misma pestaña");
         assert_eq!(tab.focus, 2, "el panel nuevo tiene el foco");
-        assert_eq!(app.layouts.by_key["repo/main"].tabs.len(), 1, "no crea una pestaña extra");
+        assert_eq!(app.layouts.by_key[""].tabs.len(), 1, "no crea una pestaña extra");
     }
 
     /// E: si el lanzamiento falla, el split pendiente se descarta: el siguiente panel no se coloca mal.
@@ -8318,8 +8426,8 @@ mod tests {
         let mut p2 = pane_info(2, "w", Status::Idle);
         p2.workspace = Some("boda".into());
         let mut app = App { panes: vec![p1, p2], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
-        app.layouts.sync_nombrado(&pane_nombres(&app));
         app.explicit.insert("boda".into(), "/tmp/boda".into());
+        app.layouts.sync_nombrado(&pane_nombres(&app));
         assert_eq!(proyecto::activa(&app).as_deref(), Some("boda"));
         let o = focus_origin(&app);
         assert_eq!(o, proyecto::origen(&app, "boda"));
@@ -8478,7 +8586,7 @@ mod tests {
             .collect();
         let _ = update(&mut app, Message::Panes(Ok(panes)));
         let sel = app.selected.expect("hay selección");
-        let visibles = app.layouts.active_tab("w").expect("pestaña activa").root.ids();
+        let visibles = app.layouts.active_tab("").expect("pestaña activa").root.ids();
         assert!(visibles.contains(&sel), "seleccionado {sel}, visibles {visibles:?}");
     }
 
@@ -8500,7 +8608,7 @@ mod tests {
         panes.push(externo);
         let _ = update(&mut app, Message::Panes(Ok(panes)));
         assert_eq!(app.selected, Some(1), "el foco no se mueve");
-        let visibles = app.layouts.active_tab("w").expect("pestaña activa").root.ids();
+        let visibles = app.layouts.active_tab("").expect("pestaña activa").root.ids();
         assert!(visibles.contains(&1), "el seleccionado sigue visible: {visibles:?}");
         assert!(!visibles.contains(&4), "el externo está en otra pestaña");
     }
@@ -8515,6 +8623,8 @@ mod tests {
         let mut dos = pane_info(2, "dos", Status::Idle);
         dos.workspace = Some("r/main".into());
         let mut app = App { panes: vec![otro, uno, dos], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("otro/main".into(), "/tmp".into());
+        app.explicit.insert("r/main".into(), "/tmp".into());
         app.layouts.sync_nombrado(&pane_nombres(&app));
         app.layouts.split(1, true, 2);
         app.layouts.sync_nombrado(&pane_nombres(&app));
@@ -8870,6 +8980,7 @@ mod tests {
         let mut p = crate::tests::pane_info(1, "jefe", Status::Idle);
         p.workspace = Some("proj/main".into());
         let mut app = App { window: (1100.0, 700.0), panes: vec![p], selected: Some(1), ..Default::default() };
+        app.explicit.insert("proj/main".into(), "/tmp".into());
         app.layouts.sync_nombrado(&pane_nombres(&app));
         let json = serde_json::json!([{"workspace": "proj/main", "vuelta": 30, "limite": 30, "en_pausa": true, "jefe": "jefe", "turno": []}]);
         let _ = update(&mut app, Message::VueltasLeidas(Ok(json)));
@@ -9155,7 +9266,7 @@ mod tests {
         let mut app = App { panes, window: (1100.0, 700.0), ..Default::default() };
         app.layouts.sync_nombrado(&pane_nombres(&app));
         let _ = update(&mut app, Message::Select(3));
-        assert_eq!(app.layouts.active_tab("w").unwrap().focus, 3);
+        assert_eq!(app.layouts.active_tab("").unwrap().focus, 3);
         let _ = update(&mut app, Message::SelectRowAt(0));
         assert_eq!(app.selected, Some(1), "Cmd+1 va a la primera pestaña de la fila, aunque sea de otro workspace");
     }
@@ -9177,7 +9288,7 @@ mod tests {
         derecha.workspace = Some("r/main".into());
         let _ = update(&mut app, Message::PaneLaunched(Ok(serde_json::to_value(derecha).unwrap())));
         let area = terminal_area_for(&app);
-        let rects = app.layouts.active_tab("r/main").unwrap().root.rects(area);
+        let rects = app.layouts.active_tab("").unwrap().root.rects(area);
         let r = |id: u32| rects.iter().find(|(p, _)| *p == id).unwrap().1;
         assert!(r(2).x > r(1).x && (r(2).y - r(1).y).abs() < 1.0, "2 a la derecha de 1");
         assert!(r(3).y > r(1).y && (r(3).x - r(1).x).abs() < 1.0, "3 debajo de 1");
@@ -9213,6 +9324,8 @@ mod tests {
         let mut a = pane_info(2, "a", Status::Blocked);
         a.workspace = Some("a/main".into());
         let mut app = App { panes: vec![z, a], window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("z/main".into(), "/tmp".into());
+        app.explicit.insert("a/main".into(), "/tmp".into());
         let _ = update(&mut app, Message::NextAttention);
         assert_eq!(app.selected, Some(2), "la barra pone a/main antes que z/main");
     }
@@ -9825,6 +9938,171 @@ mod capas_tests {
 }
 
 #[cfg(test)]
+mod pestanas_tests {
+    use super::*;
+    use crate::tests::pane_info;
+
+    fn en(id: u32, nombre: &str, ws: Option<&str>, cwd: &str) -> PaneInfo {
+        let mut p = pane_info(id, nombre, Status::Idle);
+        p.workspace = ws.map(str::to_string);
+        p.cwd = Some(cwd.into());
+        p
+    }
+
+    fn llega(app: &mut App, p: PaneInfo) {
+        let _ = update(app, Message::PaneLaunched(Ok(serde_json::to_value(p).unwrap())));
+    }
+
+    /// ⌘T desde una terminal suelta (aunque esté en un repo) pide otra suelta, en su carpeta; desde un proyecto, otra
+    /// del proyecto. Ninguna crea un proyecto: la barra lateral sigue con los mismos grupos.
+    #[test]
+    fn cmd_t_no_crea_proyecto() {
+        let tmp = std::env::temp_dir();
+        let carpeta = tmp.to_string_lossy().into_owned();
+        // El daemon le dedujo «repo/main» (un daemon anterior lo hace aunque se pida suelta): no es un proyecto.
+        let mut app = App { panes: vec![en(1, "shell", Some("repo/main"), &carpeta)], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        match peticion_pestana(&app) {
+            Request::Spawn { workspace, suelto, cwd, .. } => {
+                assert_eq!(workspace, None);
+                assert!(suelto, "suelta: el daemon no le deduce workspace");
+                assert_eq!(cwd.as_deref(), Some(carpeta.as_str()), "en la carpeta del panel enfocado");
+            }
+            otra => panic!("{otra:?}"),
+        }
+        let _ = update(&mut app, Message::NewTab);
+        llega(&mut app, en(2, "shell-2", Some("repo/main"), &carpeta));
+        assert_eq!(app.selected, Some(2), "la pestaña nueva queda enfocada");
+        assert_eq!(app.layouts.by_key[""].tabs.len(), 2, "dos pestañas en Terminales");
+        assert!(app.explicit.is_empty(), "ningún proyecto nuevo");
+        let arbol = sidebar::tree(&app.panes, &es_proyecto(&app));
+        assert_eq!(arbol.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [sidebar::TERMINALES]);
+        // Dentro de un proyecto, ⌘T es otra pestaña del proyecto.
+        app.explicit.insert("boda".into(), carpeta.clone());
+        app.panes.push(en(3, "jefe", Some("boda"), &carpeta));
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let _ = update(&mut app, Message::Select(3));
+        match peticion_pestana(&app) {
+            Request::Spawn { workspace, suelto, .. } => assert!(workspace.as_deref() == Some("boda") && !suelto),
+            otra => panic!("{otra:?}"),
+        }
+        assert_eq!(app.explicit.len(), 1);
+    }
+
+    /// Hacer `cd` dentro de una pestaña no la mueve ni crea grupos: ni en el layout ni en la barra lateral.
+    #[test]
+    fn cd_no_mueve_la_pestana() {
+        let mut app = App { panes: vec![en(1, "shell", None, "/tmp"), en(2, "shell-2", None, "/tmp")], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
+        let todos = app.panes.clone();
+        let _ = update(&mut app, Message::Panes(Ok(todos)));
+        let antes = app.layouts.by_key[""].tabs.iter().map(|t| t.focus).collect::<Vec<_>>();
+        let mut despues = app.panes.clone();
+        despues[0].cwd = Some("/Users/x/Development/nexo".into());
+        despues[1].cwd = Some("/var/log".into());
+        let _ = update(&mut app, Message::Panes(Ok(despues)));
+        assert_eq!(app.layouts.by_key.keys().collect::<Vec<_>>(), [""], "una sola clave: Terminales");
+        assert_eq!(app.layouts.by_key[""].tabs.iter().map(|t| t.focus).collect::<Vec<_>>(), antes, "mismo orden");
+        assert_eq!(sidebar::tree(&app.panes, &es_proyecto(&app)).len(), 1, "un solo grupo en la barra lateral");
+    }
+
+    /// Títulos: proceso y carpeta abreviada con ~ para una terminal; el nombre para un agente; el que le dio la persona.
+    #[test]
+    fn titulos_de_pestana() {
+        let home = home_dir();
+        let mut shell = en(1, "shell", None, &format!("{home}/.config/rex"));
+        shell.programa = Some("zsh".into());
+        let mut app = App::default();
+        assert_eq!(pestanas::titulo(&app, &shell), "zsh ~/.config/rex");
+        shell.programa = Some("vim".into());
+        assert_eq!(pestanas::titulo(&app, &shell), "vim ~/.config/rex", "el proceso en primer plano");
+        let mut agente = en(2, "revisor", None, "/tmp");
+        agente.agent = true;
+        agente.programa = Some("claude".into());
+        assert_eq!(pestanas::titulo(&app, &agente), "revisor");
+        assert_eq!(pestanas::titulo_corto(&app, &shell), "rex", "estrecha: la última carpeta");
+        app.roles.insert("shell".into(), "servidor".into());
+        assert_eq!(pestanas::titulo(&app, &shell), "servidor", "renombrada");
+    }
+
+    /// Cambiar (⌘1…⌘9, ⌘9 la última, ⌘] ⌘[), reordenar y cerrar pestañas, siempre dentro del espacio visible.
+    #[test]
+    fn cambiar_reordenar_y_cerrar() {
+        let panes: Vec<PaneInfo> = (1..=4).map(|i| en(i, &format!("s{i}"), None, "/tmp")).collect();
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::Panes(Ok(panes.clone())));
+        let _ = update(&mut app, Message::Select(1));
+        let _ = update(&mut app, Message::IrAPestana(2));
+        assert_eq!(app.selected, Some(3), "⌘3");
+        let _ = update(&mut app, Message::IrAPestana(8));
+        assert_eq!(app.selected, Some(4), "⌘9 es la última");
+        let _ = update(&mut app, Message::NextTab(1));
+        assert_eq!(app.selected, Some(1), "⌘] da la vuelta");
+        let _ = update(&mut app, Message::NextTab(-1));
+        assert_eq!(app.selected, Some(4), "⌘[");
+        // Arrastrar la 4 sobre la 1: pasa a ser la primera, y sigue activa.
+        let _ = update(&mut app, Message::PestanaPulsada(String::new(), 3, 4));
+        let _ = update(&mut app, Message::PestanaSobre(1));
+        assert_eq!(pestanas::del_espacio(&app).iter().map(|(_, id)| *id).collect::<Vec<_>>(), [4, 1, 2, 3]);
+        assert_eq!(app.layouts.by_key[""].active, 0);
+        let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))));
+        assert!(app.arrastre_pestana.is_none(), "soltar termina el arrastre");
+        // Cerrar una pestaña con un shell libre no pregunta; el daemon la quita y la barra se queda con tres.
+        let _ = update(&mut app, Message::CloseTabIn(String::new(), 1));
+        assert_eq!(app.selected, Some(1));
+        let quedan: Vec<PaneInfo> = panes.into_iter().filter(|p| p.id != 1).collect();
+        let _ = update(&mut app, Message::Panes(Ok(quedan)));
+        assert_eq!(pestanas::del_espacio(&app).len(), 3);
+    }
+
+    /// Doble clic en una pestaña la renombra (el nombre se escribe en la pastilla).
+    #[test]
+    fn doble_clic_renombra() {
+        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
+        let _ = update(&mut app, Message::Panes(Ok(vec![en(1, "s1", None, "/tmp")])));
+        let _ = update(&mut app, Message::PestanaPulsada(String::new(), 0, 1));
+        assert!(app.papel_en_edicion.is_none());
+        let _ = update(&mut app, Message::PestanaPulsada(String::new(), 0, 1));
+        assert_eq!(app.papel_en_edicion.as_ref().map(|(id, _)| *id), Some(1));
+    }
+
+    /// Migración: lo guardado por la versión anterior (sin «pestanas») conserva sus grupos automáticos como proyectos,
+    /// con su orden; lo guardado ya con pestañas no vuelve a promover nada.
+    #[test]
+    fn los_proyectos_automaticos_no_se_pierden() {
+        for (marca, promovido) in [(false, true), (true, false)] {
+            let dir = std::env::temp_dir().join(format!("galgo-migra-{}-{marca}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let prefs_path = dir.join("gui-prefs.json");
+            let _ = std::fs::remove_file(&prefs_path);
+            let mut v = serde_json::json!({ "workspaces": [
+                { "key": "", "explicit": false, "folder": null, "active": 0, "tabs": [{ "focus": "s", "tree": { "leaf": "s" }, "orden": 0 }] },
+                { "key": "nexo/main", "explicit": false, "folder": null, "active": 1, "tabs": [
+                    { "focus": "a", "tree": { "leaf": "a" }, "orden": 1 }, { "focus": "b", "tree": { "leaf": "b" }, "orden": 2 }] }
+            ], "panes": {} });
+            if marca {
+                v["pestanas"] = serde_json::json!(1);
+            }
+            prefs::set(&prefs_path, "workspaces", v).unwrap();
+            let mut app = App { prefs_path: Some(prefs_path), ..Default::default() };
+            let panes = vec![en(1, "s", None, "/tmp"), en(2, "a", Some("nexo/main"), "/tmp/nexo"), en(3, "b", Some("nexo/main"), "/tmp/nexo")];
+            let _ = update(&mut app, Message::Panes(Ok(panes)));
+            assert_eq!(app.explicit.contains_key("nexo/main"), promovido);
+            if promovido {
+                assert_eq!(app.explicit["nexo/main"], "/tmp/nexo");
+                let ws = &app.layouts.by_key["nexo/main"];
+                assert_eq!(ws.tabs.iter().map(|t| t.focus).collect::<Vec<_>>(), [2, 3], "mismo orden");
+                assert_eq!(ws.active, 1, "la misma pestaña activa");
+                let nombres: Vec<String> = sidebar::tree(&app.panes, &es_proyecto(&app)).into_iter().map(|p| p.name).collect();
+                assert_eq!(nombres, ["nexo", sidebar::TERMINALES]);
+            } else {
+                assert_eq!(app.layouts.by_key[""].tabs.len(), 3, "sin migración, todo es Terminales");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[cfg(test)]
 mod r14_b_tests {
     use super::*;
 
@@ -9836,6 +10114,8 @@ mod r14_b_tests {
     #[test]
     fn r14_sesion_se_elige_por_clave() {
         let mut app = App { panes: vec![pane(1, "repo/main"), pane(2, "otro/dev")], window: (1100.0, 700.0), ..Default::default() };
+        app.explicit.insert("repo/main".into(), "/tmp".into());
+        app.explicit.insert("otro/dev".into(), "/tmp".into());
         app.layouts.sync_nombrado(&pane_nombres(&app));
         let _ = update(&mut app, Message::SelectWorkspace("repo/main".into()));
         assert_eq!(app.selected, Some(1));

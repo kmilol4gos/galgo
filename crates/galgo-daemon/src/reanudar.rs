@@ -77,6 +77,7 @@ pub async fn reanudar_tras_reinicio(d: Arc<Daemon>, lista: Vec<Pendiente>) {
             orquestador: false,
             propuesta: None,
             claude_argv: None,
+            suelto: false,
         };
         match d.dispatch(spawn, None).await {
             // La GUI pudo abrir antes la shell del panel (relanza los de su disposición): se retoma en esa.

@@ -37,7 +37,7 @@ Nunca se inventa un estado: sin hooks, «sin datos».
 
 ## Teclado
 
-- ⌘1…⌘9: proyecto n-ésimo de la barra lateral (maqueta v2). ⌥1…⌥9: pestaña n-ésima de la fila (antes ⌘n).
+- ⌘1…⌘9: pestaña n-ésima de la barra de arriba (⌘9 la última), como en Rex y Safari. ⌥1…⌥9: proyecto n-ésimo de la barra lateral. Ver docs/pestanas.md.
 - ⌘⇧N: nuevo proyecto (escribe el nombre en la barra). ⌘⇧A: menú «+ Agregar». Mayús+F10: menú contextual del panel enfocado.
 - ⌘J: ir a quien te espera (rota si hay varios).
 - Ctrl+Tab: volver al agente anterior. No usar ⌘0 (restablece el zoom).

@@ -2937,7 +2937,7 @@ impl Daemon {
     async fn handle(self: &Arc<Self>, sender: Option<u32>, req: Request) -> Result<Value> {
         self.autorizar(sender, &req)?;
         match req {
-            Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador, propuesta, claude_argv } => {
+            Request::Spawn { name, cmd, cwd, manager, inject, rows, cols, workspace, worktree, orquestador, propuesta, claude_argv, suelto } => {
                 let lanzador_creado = sender.and_then(|s| self.state.lock().unwrap().panes.get(&s).map(|p| p.creado_por_propuesta)).unwrap_or(false);
                 let rama = worktree.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
                 let (cwd, workspace) = match rama {
@@ -2958,6 +2958,8 @@ impl Daemon {
                         // git puede tardar (red, disco lento): la consulta va fuera del hilo de peticiones y con tiempo límite.
                         let workspace = match workspace.filter(|w| !w.trim().is_empty()) {
                             Some(w) => Some(w),
+                            // Una terminal suelta no se mete sola en el workspace de su repo.
+                            None if suelto => None,
                             None => {
                                 let dir = cwd.clone();
                                 tokio::task::spawn_blocking(move || workspace_for(dir.as_deref())).await?
@@ -6358,6 +6360,7 @@ mod orquestador_tests {
         let lanza = Request::Spawn {
             name: "nuevo".into(), cmd: vec!["bash".into()], cwd: None, manager: None, inject: false, rows: 24, cols: 80,
             workspace: None, worktree: None, orquestador: true, propuesta: None, claude_argv: None,
+            suelto: false,
         };
         assert!(r.block_on(d.handle(Some(4), lanza)).is_err(), "un agente orquestado no lanza paneles");
         assert!(r.block_on(d.handle(Some(1), Request::Shutdown)).is_err(), "un panel no detiene el daemon");
@@ -7384,8 +7387,34 @@ mod crear_equipo_tests {
         let lanza = Request::Spawn {
             name: nombre.into(), cmd, cwd: Some(dir.to_string_lossy().into_owned()), manager: None, inject: false, rows: 24, cols: 80,
             workspace: Some("plataforma".into()), worktree: None, orquestador: false, propuesta: None, claude_argv: None,
+            suelto: false,
         };
         r.block_on(d.handle(desde, lanza)).unwrap()["id"].as_u64().unwrap() as u32
+    }
+
+    /// Una terminal suelta (⌘T de la GUI fuera de un proyecto) abierta dentro de un repo no recibe el workspace del repo;
+    /// sin `suelto`, como siempre, se deduce «<repo>/<rama>».
+    #[test]
+    fn una_terminal_suelta_no_toma_el_workspace_del_repo() {
+        let r = rt();
+        let repo = std::env::temp_dir().join(format!("galgo-suelta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let d = daemon_con(State { epoch: 3, ..State::default() });
+        let lanza = |nombre: &str, suelto: bool| Request::Spawn {
+            name: nombre.into(), cmd: vec!["sleep".into(), "30".into()], cwd: Some(repo.to_string_lossy().into_owned()), manager: None,
+            inject: false, rows: 24, cols: 80, workspace: None, worktree: None, orquestador: false, propuesta: None, claude_argv: None,
+            suelto,
+        };
+        let suelta = r.block_on(d.handle(None, lanza("suelta", true))).unwrap();
+        let deducida = r.block_on(d.handle(None, lanza("deducida", false))).unwrap();
+        assert!(suelta["workspace"].is_null(), "{suelta}");
+        assert!(deducida["workspace"].as_str().is_some_and(|w| w.starts_with(&repo.file_name().unwrap().to_string_lossy().to_string())), "{deducida}");
+        for v in [suelta, deducida] {
+            let _ = r.block_on(d.handle(None, Request::Kill { pane: v["id"].to_string(), remove: true, descartar: true }));
+        }
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// A1 con el comando real de la GUI (`en_shell`, el mismo que usa `launch.rs`): un agente dentro de un zsh sale y

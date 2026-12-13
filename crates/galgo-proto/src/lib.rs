@@ -248,6 +248,10 @@ pub enum Request {
         /// Argumentos de arranque de Claude (sin el shell que lo envuelve): para retomar la sesión con los mismos.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_argv: Option<Vec<String>>,
+        /// Terminal suelta (la ⌘T de la GUI fuera de un proyecto): sin `workspace`, el daemon no lo deduce del repo git.
+        /// Así abrir una terminal en un repo no crea ni elige un proyecto. Un daemon antiguo lo ignora (deduce, como antes).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suelto: bool,
     },
     /// Un agente propone crear otros (y, si hace falta, un proyecto). Solo lo aprueba la persona: queda pendiente hasta
     /// `DecidirPropuesta` (desde fuera de galgo) y el resultado vuelve al proponente como un mensaje.

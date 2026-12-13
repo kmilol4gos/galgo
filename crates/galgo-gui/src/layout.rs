@@ -264,6 +264,7 @@ impl Layouts {
             ws.active = ws.active.min(ws.tabs.len().saturating_sub(1));
         }
         self.by_key.retain(|_, ws| !ws.tabs.is_empty());
+        self.reubicar(panes);
         for (id, key, nombre) in panes {
             let known = self.by_key.values().any(|ws| ws.tabs.iter().any(|t| t.root.ids().contains(id)));
             if known {
@@ -290,6 +291,51 @@ impl Layouts {
                 }
             }
         }
+    }
+
+    /// Una pestaña cuyos paneles tienen todos otra clave (su proyecto se creó, se cerró o se movió) pasa, con su orden,
+    /// al final de esa clave. Lo visible en el destino no cambia; en el origen, la activa se queda en su sitio.
+    fn reubicar(&mut self, panes: &[(u32, String, String)]) {
+        let clave = |id: u32| panes.iter().find(|(p, _, _)| *p == id).map(|(_, k, _)| k.clone());
+        let mut mover = Vec::new();
+        for (key, ws) in &self.by_key {
+            for (i, tab) in ws.tabs.iter().enumerate() {
+                let claves: Vec<Option<String>> = tab.root.ids().into_iter().map(clave).collect();
+                if let Some(Some(destino)) = claves.first() {
+                    if destino != key && claves.iter().all(|c| c.as_ref() == Some(destino)) {
+                        mover.push((key.clone(), i, destino.clone()));
+                    }
+                }
+            }
+        }
+        // De atrás adelante: quitar una pestaña no cambia el índice de las anteriores.
+        for (origen, i, destino) in mover.into_iter().rev() {
+            let Some(ws) = self.by_key.get_mut(&origen) else { continue };
+            let tab = ws.tabs.remove(i);
+            if ws.active > i {
+                ws.active -= 1;
+            }
+            ws.active = ws.active.min(ws.tabs.len().saturating_sub(1));
+            if ws.tabs.is_empty() {
+                self.by_key.remove(&origen);
+            }
+            self.by_key.entry(destino).or_default().tabs.push(tab);
+        }
+    }
+
+    /// Lleva la pestaña del panel `de` al sitio de la del panel `a`, dentro del espacio `key` (arrastrar para reordenar).
+    /// La activa sigue siendo la misma pestaña.
+    pub fn llevar_pestana(&mut self, key: &str, de: u32, a: u32) {
+        let Some(ws) = self.by_key.get_mut(key) else { return };
+        let pos = |id: u32| ws.tabs.iter().position(|t| t.root.ids().contains(&id));
+        let (Some(i), Some(j)) = (pos(de), pos(a)) else { return };
+        if i == j {
+            return;
+        }
+        let activa = ws.tabs[ws.active].focus;
+        let tab = ws.tabs.remove(i);
+        ws.tabs.insert(j, tab);
+        ws.active = ws.tabs.iter().position(|t| t.focus == activa).unwrap_or(0);
     }
 
     /// Pestaña nueva con el panel `id`. G1: solo se activa si el workspace no tenía pestañas; un panel que llega de
@@ -433,6 +479,21 @@ impl Layouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Si la clave de un panel cambia (su proyecto se cerró: vuelve a Terminales), su pestaña se va con él, con su orden.
+    #[test]
+    fn una_pestana_sigue_la_clave_de_sus_paneles() {
+        let mut l = Layouts::default();
+        let con = |v: &[(u32, &str)]| v.iter().map(|(id, k)| (*id, k.to_string(), format!("p{id}"))).collect::<Vec<_>>();
+        l.sync_nombrado(&con(&[(1, ""), (2, "nexo"), (3, "nexo")]));
+        assert_eq!(l.by_key["nexo"].tabs.len(), 2);
+        l.sync_nombrado(&con(&[(1, ""), (2, ""), (3, "nexo")]));
+        assert_eq!(l.by_key[""].tabs.iter().map(|t| t.focus).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(l.by_key["nexo"].tabs.len(), 1);
+        l.sync_nombrado(&con(&[(1, ""), (2, ""), (3, "")]));
+        assert!(!l.by_key.contains_key("nexo"), "un proyecto sin pestañas no se queda");
+        assert_eq!(l.en_orden().len(), 3, "ninguna pestaña se pierde");
+    }
 
     /// Mover una pestaña la quita de su proyecto y la deja, activa, en el de destino, con sus paneles y su orden.
     #[test]

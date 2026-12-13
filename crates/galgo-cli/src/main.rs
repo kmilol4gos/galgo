@@ -528,6 +528,7 @@ fn run() -> Result<()> {
             orquestador: *orquestador,
             propuesta: None,
             claude_argv: (*orquestador).then(|| cmd_final.clone()),
+            suelto: false,
         }
         }
         Cmd::Ls { .. } => Request::List,

@@ -23,7 +23,7 @@ const LINEAS_MINI: usize = 8;
 
 /// Las tarjetas del panorama, en el orden de la barra (un proyecto por tarjeta).
 pub fn tarjetas(app: &App) -> Vec<Tarjeta> {
-    sidebar::tree(&app.panes)
+    sidebar::tree(&app.panes, &es_proyecto(app))
         .into_iter()
         .map(|project| {
             let paneles: Vec<&PaneInfo> = project.workspaces.iter().flat_map(|w| w.panes.iter()).copied().collect();

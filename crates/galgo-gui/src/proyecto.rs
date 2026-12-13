@@ -282,9 +282,10 @@ pub fn atajo(app: &App, key: &Key, mods: iced::keyboard::Modifiers) -> Option<Me
             if letra == "a" && mods.shift() && !mods.alt() && activa(app).is_some() {
                 return Some(Message::NuevaTerminalActiva);
             }
-            // ⌘1…⌘9: proyecto n-ésimo de la barra lateral (con o sin proyecto activo).
+            // ⌘1…⌘9: pestaña n del espacio visible (⌘9, la última), como en cualquier terminal o navegador. Los proyectos
+            // de la barra lateral van con ⌥1…⌥9.
             let n: usize = letra.parse().ok()?;
-            (!mods.alt() && (1..=9).contains(&n)).then_some(Message::SelectProyecto(n - 1))
+            (!mods.alt() && (1..=9).contains(&n)).then_some(Message::IrAPestana(n - 1))
         }
         Key::Named(Named::ArrowLeft) if mods.alt() => Some(Message::ProyectoVecino(-1)),
         Key::Named(Named::ArrowRight) if mods.alt() => Some(Message::ProyectoVecino(1)),
@@ -458,9 +459,9 @@ mod tests {
         app.panes.push(p);
     }
 
-    /// ⌘n elige el proyecto n-ésimo de la barra lateral (con o sin proyecto activo). Ya no elige agente.
+    /// Pestañas: ⌘n elige la pestaña n del espacio visible (con o sin proyecto activo); los proyectos van con ⌥n.
     #[test]
-    fn cmd_numero_elige_proyecto_de_la_barra() {
+    fn cmd_numero_elige_pestana() {
         use iced::keyboard::Modifiers;
         let mut app = App::default();
         app.explicit.insert("plataforma".into(), "/tmp/p".into());
@@ -470,10 +471,10 @@ mod tests {
         app.layouts.new_tab("plataforma", 1);
         app.layouts.new_tab("plataforma", 2);
         let tecla = Key::Character("2".into());
-        assert!(matches!(atajo(&app, &tecla, Modifiers::COMMAND), Some(Message::SelectProyecto(1))), "⌘2 es el proyecto 2");
+        assert!(matches!(atajo(&app, &tecla, Modifiers::COMMAND), Some(Message::IrAPestana(1))), "⌘2 es la pestaña 2");
         let sin = App::default();
-        assert!(matches!(atajo(&sin, &tecla, Modifiers::COMMAND), Some(Message::SelectProyecto(1))), "también sin proyecto activo"); 
-        assert!(atajo(&app, &tecla, Modifiers::ALT).is_none(), "⌥2 (sin ⌘) lo atiende la ventana: pestaña 2"); 
+        assert!(matches!(atajo(&sin, &tecla, Modifiers::COMMAND), Some(Message::IrAPestana(1))), "también sin proyecto activo");
+        assert!(atajo(&app, &tecla, Modifiers::ALT).is_none(), "⌥2 (sin ⌘) lo atiende la ventana: proyecto 2");
     }
 
     /// ⌘J salta a quien espera y rota entre varios; Ctrl+Tab vuelve al panel anterior.

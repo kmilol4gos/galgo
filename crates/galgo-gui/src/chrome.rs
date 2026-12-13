@@ -57,11 +57,18 @@ fn icon_button<'a>(icon: Element<'a, Message>, tip: &'a str, message: Message) -
 
 /// Ruta con `~` en lugar del directorio de inicio.
 pub fn tilde(path: &str) -> String {
+    // El cwd que da el daemon es la ruta real: con un HOME que pasa por un enlace (/tmp → /private/tmp), también vale la real.
+    static REAL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let home = home_dir();
-    match path.strip_prefix(home.as_str()) {
-        Some(rest) if home.len() > 1 && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
-        _ => path.to_string(),
+    let real = REAL.get_or_init(|| std::fs::canonicalize(home_dir()).ok().map(|p| p.to_string_lossy().into_owned()).filter(|r| *r != home_dir()));
+    for h in std::iter::once(home.as_str()).chain(real.as_deref()) {
+        if let Some(rest) = path.strip_prefix(h) {
+            if h.len() > 1 && (rest.is_empty() || rest.starts_with('/')) {
+                return format!("~{rest}");
+            }
+        }
     }
+    path.to_string()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -90,7 +97,7 @@ fn punto_de_proyecto(project: &sidebar::Project<'_>) -> Option<iced::Color> {
 fn rail_view(app: &App) -> Element<'_, Message> {
     let seleccionado = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
     let mut col = column![].spacing(8).align_x(Alignment::Center);
-    for project in sidebar::tree(&app.panes) {
+    for project in sidebar::tree(&app.panes, &es_proyecto(app)) {
         let inicial = project.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
         let primero = project.workspaces.first().and_then(|w| w.panes.first()).map(|p| p.id);
         let activo = seleccionado.as_deref() == Some(project.name.as_str());
@@ -275,14 +282,14 @@ pub fn texto_de_agente(app: &App, p: &PaneInfo) -> (String, Color) {
 /// abajo. El borde derecho se arrastra para ensancharla o estrecharla (180–360 px). ⌘B la esconde.
 fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     let foco = app.selected;
-    let proyecto_foco = foco.and_then(|id| app.panes.iter().find(|p| p.id == id)).and_then(|p| p.workspace.as_deref()).and_then(|w| w.split('/').next()).map(str::to_string);
+    let proyecto_foco = crate::proyecto_de_foco(app);
     let peso = |w: iced::font::Weight| iced::Font { weight: w, ..theme::UI_FONT };
     // El título va con su sangría de la maqueta (4 px arriba, 12 a los lados, 8 abajo).
     let titulo = container(text("PROYECTOS").size(11.0).font(peso(iced::font::Weight::Semibold)).color(theme::apagado())).padding(iced::Padding { top: 4.0, right: 12.0, bottom: 8.0, left: 12.0 });
     let mut lista = column![titulo].spacing(1);
     lista = lista.push(Space::with_height(4.0));
     let mut indice = 0usize;
-    for (pos, project) in sidebar::tree(&app.panes).into_iter().enumerate() {
+    for (pos, project) in sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().enumerate() {
         let agentes: Vec<&PaneInfo> = project.workspaces.iter().flat_map(|w| w.panes.iter().copied()).collect();
         let necesitan = agentes.iter().filter(|p| p.status == Status::Blocked).count();
         let trabajando = agentes.iter().any(|p| p.status == Status::Working);
@@ -591,16 +598,10 @@ pub fn proyecto_de_clave(key: &str) -> &str {
     key.split('/').next().unwrap_or(key)
 }
 
-/// Las pestañas que se muestran y numeran (⌥1…⌥9): solo las del proyecto enfocado, en su orden. Sin proyecto enfocado,
-/// todas. Así la tira no mezcla proyectos ni se desborda con los de otros.
+/// Las pestañas que se muestran y numeran (⌘1…⌘9): las del espacio del panel enfocado (su proyecto, o Terminales).
 pub fn pestanas_visibles(app: &App) -> Vec<(String, usize)> {
-    let proyecto = focus_key(app).map(|k| proyecto_de_clave(&k).to_string());
-    app.layouts
-        .en_orden()
-        .into_iter()
-        .filter(|(k, _)| proyecto.as_deref().is_none_or(|p| proyecto_de_clave(k) == p))
-        .map(|(k, i)| (k.clone(), i))
-        .collect()
+    let key = crate::pestanas::espacio(app);
+    crate::pestanas::del_espacio(app).into_iter().map(|(i, _)| (key.clone(), i)).collect()
 }
 
 fn items_de_pestanas(app: &App) -> Vec<Item<'_>> {
@@ -1060,36 +1061,28 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
     column![theme::rule(false), container(bar).width(Length::Fill).height(Length::Fixed(STATUS_H - 1.0)).style(theme::surface(theme::fondo()))].into()
 }
 
-/// Barra superior de Calma (44 px): los semáforos, el proyecto, el agente enfocado y ⌘K a la derecha. Los chips del
-/// equipo no van aquí: solo el proyecto y el agente enfocado.
+/// Barra superior de Calma (44 px): los semáforos, las pestañas del espacio visible (como Rex) y ⌘K a la derecha. Dentro
+/// de un proyecto, su nombre va delante de sus pestañas; en «Terminales», nada: solo pestañas.
 pub fn top_bar(app: &App) -> Element<'_, Message> {
-    let proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
-    let pane = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id));
-    let mut bar = row![
-        mouse_area(Space::with_width(52.0)).on_press(Message::DragWindow),
-        text(proyecto).size(theme::BODY_SIZE).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::UI_FONT }).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None),
-    ]
-    .spacing(16)
-    .align_y(Alignment::Center);
-    if let Some(p) = pane {
+    let mut bar = row![mouse_area(Space::with_width(68.0)).on_press(Message::DragWindow)].spacing(10).align_y(Alignment::Center);
+    if let Some(key) = focus_key(app).filter(|k| app.explicit.contains_key(k)) {
+        let visible = app.alias.get(&key).cloned().unwrap_or_else(|| sidebar::split_label(Some(&key)).0);
         bar = bar
-            .push(container(Space::new(Length::Fixed(1.0), Length::Fixed(16.0))).style(theme::surface(theme::borde())))
-            .push(dot(theme::status_color(p.status), 7.0))
-            .push(text(sidebar::recortar(&p.name, 24)).size(theme::BODY_SIZE).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None))
-            .push(text(sidebar::provider(p)).size(theme::SMALL_SIZE).color(theme::apagado()));
+            .push(text(sidebar::recortar(&visible, 18)).size(theme::BODY_SIZE).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::UI_FONT }).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None))
+            .push(container(Space::new(Length::Fixed(1.0), Length::Fixed(16.0))).style(theme::surface(theme::borde())));
     }
-    bar = bar.push(mouse_area(Space::with_width(Length::Fill)).on_press(Message::DragWindow));
+    bar = bar.push(crate::pestanas::barra(app));
     let buscar = theme::btn(
         container(row![text("Buscar o ejecutar").size(theme::SMALL_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘K")].spacing(8).align_y(Alignment::Center))
             .padding(iced::Padding { top: 0.0, right: 8.0, bottom: 0.0, left: 12.0 })
-            .width(Length::Fixed(220.0))
+            .width(Length::Fixed(200.0))
             .height(Length::Fixed(28.0))
             .align_y(Alignment::Center)
             .style(|_| container::Style { background: Some(Background::Color(theme::superficie())), border: Border { radius: 6.0.into(), ..Default::default() }, ..Default::default() }),
     )
     .padding(0)
     .on_press(Message::OpenPalette);
-    bar = bar.push(buscar);
+    bar = bar.push(Space::with_width(Length::Fixed(6.0))).push(buscar);
     let barra = container(bar).width(Length::Fill).height(Length::Fixed(TABS_H - 1.0)).padding(iced::Padding { top: 0.0, right: 16.0, bottom: 0.0, left: 16.0 }).align_y(Alignment::Center).style(theme::surface(theme::marco()));
     column![barra, theme::rule(false)].into()
 }
@@ -1560,7 +1553,7 @@ mod barra_tests {
 mod barra_tests_f8 {
     use super::*;
 
-    /// UX 8: la tira y ⌥N solo tienen las pestañas del proyecto enfocado; sin proyecto enfocado, todas.
+    /// UX 8: la tira y ⌘N solo tienen las pestañas del proyecto enfocado; sin foco, las de Terminales.
     #[test]
     fn la_tira_muestra_solo_las_pestanas_del_proyecto_enfocado() {
         let mut a = crate::tests::pane_info(1, "agente-nexo", Status::Idle);
@@ -1570,12 +1563,14 @@ mod barra_tests_f8 {
         b.workspace = Some("otro".into());
         b.agent = true;
         let mut app = App { panes: vec![a, b], selected: Some(1), ..Default::default() };
+        app.explicit.insert("nexo".into(), "/tmp".into());
+        app.explicit.insert("otro".into(), "/tmp".into());
         app.layouts.sync_nombrado(&crate::pane_nombres(&app));
         let visibles = pestanas_visibles(&app);
         assert!(!visibles.is_empty());
         assert!(visibles.iter().all(|(k, _)| proyecto_de_clave(k) == "nexo"), "solo nexo: {visibles:?}");
         app.selected = None;
-        assert!(pestanas_visibles(&app).len() >= visibles.len(), "sin proyecto enfocado, todas");
+        assert!(pestanas_visibles(&app).is_empty(), "sin foco, el espacio es Terminales, que aquí está vacío");
     }
 
     /// UX 8: una terminal (shell) se nombra «terminal · nombre», sale en AGENTES y su programa es «Terminal».

@@ -142,10 +142,11 @@ La ventana tiene la barra lateral (proyectos, workspaces y paneles, con «Te nec
 |---|---|
 | Paleta de comandos | `Cmd+K` o `Cmd+Shift+P`; busca workspaces, paneles y acciones. |
 | Nuevo workspace / abrir carpeta | `Cmd+N` (recientes con búsqueda) / `Cmd+O` (selector de carpeta). |
-| Nueva pestaña · cerrar panel | `Cmd+T` · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
+| Nueva pestaña · cerrar panel | `Cmd+T` (al instante, en la carpeta del panel enfocado; no crea proyecto) · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
 | Cerrar el proyecto enfocado | `Cmd+Shift+W` (pide confirmación si hay paneles vivos). |
 | Lanzar agente | `Cmd+Shift+L`, luego `1`-`5` (Claude, Codex, PI, opencode, shell). |
-| Workspace n · pestaña anterior/siguiente | `Cmd+1`…`Cmd+9` · `Cmd+[` / `Cmd+]`. |
+| Pestaña n · anterior/siguiente | `Cmd+1`…`Cmd+9` (`Cmd+9` la última) · `Cmd+[` / `Cmd+]`. Clic cambia, × o clic central cierra, arrastrar reordena, doble clic renombra. |
+| Proyecto n de la barra lateral | `Opt+1`…`Opt+9`. |
 | Dividir · mover el foco | `Cmd+D` (derecha), `Cmd+Shift+D` (abajo) · `Cmd+Opt+flechas`. |
 | Redimensionar un split | Arrastra el divisor. |
 | Maximizar el panel de un split | `Cmd+Shift+Enter` (otra vez, o enfocar otro panel, lo devuelve). |

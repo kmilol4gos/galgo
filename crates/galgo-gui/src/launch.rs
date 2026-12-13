@@ -71,8 +71,10 @@ impl Agent {
     }
 }
 
-/// `Spawn` de un proceso en `cwd`, dentro de `workspace` si lo hay (si no, lo deduce el daemon del repo git).
+/// `Spawn` de un proceso en `cwd`, dentro del proyecto `workspace` si lo hay. Sin proyecto es una terminal suelta: el
+/// daemon no le deduce un workspace del repo git (abrir una terminal en un repo no crea ni elige proyecto).
 pub fn spawn_request(name: &str, cmd: Vec<String>, cwd: &str, workspace: Option<String>, rows: u16, cols: u16) -> Request {
+    let suelto = workspace.is_none();
     Request::Spawn {
         name: name.to_string(),
         cmd,
@@ -84,6 +86,7 @@ pub fn spawn_request(name: &str, cmd: Vec<String>, cwd: &str, workspace: Option<
         workspace,
         worktree: None,
         orquestador: false, propuesta: None, claude_argv: None,
+        suelto,
     }
 }
 
@@ -312,6 +315,7 @@ pub fn agent_request(
         workspace,
         worktree,
         orquestador: false, propuesta: None, claude_argv: None,
+        suelto: false,
     }
 }
 
@@ -344,6 +348,7 @@ pub fn duo_request(
         workspace: Some(workspace.to_string()),
         worktree: None,
         orquestador: true, propuesta: None, claude_argv: Some(argv_copia),
+        suelto: false,
     })
 }
 
