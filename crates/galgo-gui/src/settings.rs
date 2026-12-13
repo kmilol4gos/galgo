@@ -65,11 +65,11 @@ pub fn install_args(agent: &str, apply: bool) -> Vec<String> {
 
 /// Atajos de la ventana, tal como se muestran en la sección Shortcuts.
 pub const SHORTCUTS: [(&str, &str); 15] = [
-    ("Cmd+N", "Nuevo proyecto"),
-    ("Cmd+T", "Nueva pestaña en el proyecto"),
-    ("Cmd+W", "Cerrar el panel enfocado"),
-    ("Cmd+1 … Cmd+9", "Ir al proyecto n (barra lateral)"),
-    ("Opt+1 … Opt+9", "Ir a la pestaña n del proyecto"),
+    ("Cmd+T", "Terminal nueva en una pestaña (no crea proyecto)"),
+    ("Cmd+Shift+N", "Nuevo proyecto"),
+    ("Cmd+W", "Cerrar el panel enfocado (la pestaña si tiene uno)"),
+    ("Cmd+1 … Cmd+9", "Ir a la pestaña n (Cmd+9: la última)"),
+    ("Opt+1 … Opt+9", "Ir al proyecto n (barra lateral)"),
     ("Cmd+Shift+U", "Siguiente panel que necesita atención"),
     ("Cmd+Shift+L", "Lanzar agente"),
     ("Cmd+K  ·  Cmd+Shift+P", "Paleta de comandos"),
@@ -166,7 +166,8 @@ mod tests {
 
     #[test]
     fn atajos_incluyen_los_basicos() {
-        assert!(SHORTCUTS.iter().any(|(k, _)| *k == "Cmd+N"));
+        assert!(SHORTCUTS.iter().any(|(k, _)| *k == "Cmd+T"));
+        assert!(SHORTCUTS.iter().any(|(k, _)| *k == "Cmd+Shift+N"));
         assert!(SHORTCUTS.iter().any(|(k, _)| *k == "Cmd+,"));
     }
 

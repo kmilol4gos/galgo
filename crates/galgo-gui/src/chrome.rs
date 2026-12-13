@@ -368,7 +368,7 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
         }
     }
     let nuevo = theme::btn(
-        row![text("+ Nuevo proyecto").size(theme::BODY_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘N")].align_y(Alignment::Center),
+        row![text("+ Nuevo proyecto").size(theme::BODY_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘⇧N")].align_y(Alignment::Center),
     )
     .padding([0, 12])
     .height(Length::Fixed(32.0))
