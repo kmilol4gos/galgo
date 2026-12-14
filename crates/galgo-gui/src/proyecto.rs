@@ -546,15 +546,15 @@ mod tests {
         otro.workspace = Some("optica".into());
         app.panes.push(otro);
         app.selected = Some(1);
-        assert!(crate::proyecto_abierto(&app, "plataforma"), "el activo nace desplegado");
-        assert!(!crate::proyecto_abierto(&app, "optica"), "el que no está activo nace plegado");
+        assert!(crate::proyecto_abierto(&app, "plataforma"), "nace desplegado");
+        assert!(crate::proyecto_abierto(&app, "optica"), "también el que no está activo: la barra densa los muestra todos");
         let _ = crate::update(&mut app, Message::BarraClicProyecto("optica".into(), 2));
-        assert!(crate::proyecto_abierto(&app, "optica"), "el clic despliega y enfoca");
+        assert!(!crate::proyecto_abierto(&app, "optica"), "el clic lo pliega y lo enfoca");
         assert_eq!(app.selected, Some(2));
         assert!(crate::proyecto_abierto(&app, "plataforma"), "plataforma se queda desplegada al perder el foco");
         let _ = crate::update(&mut app, Message::BarraClicProyecto("plataforma".into(), 1));
-        assert!(!crate::proyecto_abierto(&app, "plataforma"), "volver a tocarlo lo pliega");
-        assert!(crate::proyecto_abierto(&app, "optica"), "optica sigue desplegado: varios a la vez");
+        assert!(!crate::proyecto_abierto(&app, "plataforma"), "tocarlo lo pliega");
+        assert!(!crate::proyecto_abierto(&app, "optica"), "optica sigue plegado: cada uno como lo dejas");
         app.pill_click = None; // que no cuente como doble clic (ese renombra)
         let _ = crate::update(&mut app, Message::BarraClicProyecto("plataforma".into(), 1));
         assert!(crate::proyecto_abierto(&app, "plataforma"), "y otra vez lo despliega");

@@ -14,6 +14,7 @@ mod fuentes;
 mod temas;
 mod attention;
 mod cajas;
+mod barra;
 mod chrome;
 mod launch;
 mod fonts;
@@ -1783,15 +1784,14 @@ fn ruta_o_casa(app: &App, nombre: &str) -> String {
     ruta_de_proyecto(app, nombre).unwrap_or_else(home_dir)
 }
 
-/// Si un proyecto de la barra lateral está desplegado: lo que el usuario dijo con un clic manda; si no, por defecto se
-/// despliegan el activo y los que te necesitan.
+/// Si un proyecto de la barra lateral está desplegado: lo que el usuario dijo con un clic manda; si no, desplegado.
 pub fn proyecto_abierto(app: &App, nombre: &str) -> bool {
     if let Some(abierto) = app.abiertos.get(nombre) {
         return *abierto;
     }
-    let activo = proyecto_de_foco(app).as_deref() == Some(nombre);
-    let necesitan = sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().find(|p| p.name == nombre).map_or(0, |p| p.workspaces.iter().flat_map(|w| w.panes.iter()).filter(|p| p.status == Status::Blocked).count());
-    activo || necesitan > 0
+    // Por defecto, desplegado: la barra densa muestra a todos de un vistazo; plegar es una elección de la persona.
+    let _ = nombre;
+    true
 }
 
 /// Proyecto del panel enfocado, tal como lo marca la barra lateral (la primera parte de su workspace).
@@ -9835,12 +9835,10 @@ mod atencion_tests {
         app.attention.observe(&[working.clone()], None);
         working.status = Status::Done;
         app.attention.observe(&[working.clone()], None);
-        let (texto, _) = chrome::texto_de_agente(&app, &working);
-        assert!(texto.contains("sin leer"), "{texto}");
+        assert_eq!(barra::estado(&app, &working), barra::Estado::SinLeer);
         assert_eq!(app.attention.count(&[working.clone()]), 1, "la barra de sesiones cuenta el panel");
         app.attention.mark_read(1);
-        let (texto, _) = chrome::texto_de_agente(&app, &working);
-        assert!(!texto.contains("sin leer"), "{texto}");
+        assert_ne!(barra::estado(&app, &working), barra::Estado::SinLeer);
     }
 }
 
