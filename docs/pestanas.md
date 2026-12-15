@@ -1,4 +1,43 @@
-# Pestañas como Rex: ⌘T no crea proyectos
+# Pestañas como Rex: una sola fila, ⌘T no crea proyectos
+
+## Pestañas globales (diciembre 2026)
+
+Antes cada proyecto tenía su propia fila de pestañas y elegir otro proyecto en la barra lateral cambiaba la fila; ⌘T
+abría la pestaña en el proyecto del panel enfocado. Ahora, como en Rex:
+
+- **Una sola fila para toda la ventana** (clave de layout `""` para todo). Elegir un proyecto o un agente en la barra
+  lateral no cambia la fila: enfoca la pestaña de ese agente. La barra lateral es solo una vista que agrupa.
+- **⌘T y «+»**: pestaña nueva al final, enfocada, **sin proyecto** (aunque el foco esté en un agente de un proyecto),
+  en la carpeta del panel enfocado o ~. Aparece en «Terminales». La fila se desplaza para mostrarla.
+- Los agentes que crea un proyecto (orquestación, «+ terminal», ⌘⇧N) también son pestañas de la fila; solo llevan la
+  etiqueta del proyecto. En la pestaña, una **barrita del color del proyecto** (el mismo color que su cabecera en la
+  barra lateral; los colores salen de la paleta ANSI del tema) y la insignia de programa + estado de la barra lateral.
+  Al pasar el puntero, la × ocupa el sitio de la insignia (el título no pierde ancho).
+- ⌘D divide dentro de la pestaña; ⌘W cierra el panel y la pestaña si era el último. **⌘1…⌘9** van a la pestaña n de
+  la fila global (⌘9 la última); ⌘[ ⌘] anterior/siguiente.
+- **⌥1…⌥9 se mantiene**: primera pestaña del proyecto n de la barra lateral. No confunde (⌘ = posición en la fila,
+  ⌥ = proyecto) y es la única forma de saltar a un proyecto sin ratón.
+- Las acciones de proyecto (⌘⇧W cerrar proyecto, ⌘⇧A agregar agente, retomar, equipo) usan el proyecto del panel
+  enfocado (`proyecto::activa` / `ws_de_foco`). Ya no hay vista especial de proyecto.
+- **Muchas pestañas (20+)**: se encogen como en Safari hasta 120 px (título corto, la última carpeta o el nombre,
+  legible) y, si aun así no caben, «‹ n» / «n ›» a los lados dicen cuántas quedan fuera; un clic va a la vecina oculta,
+  y la activa siempre está a la vista (por eso una pestaña nueva se ve al instante). Elegido frente a un scroll
+  horizontal libre porque en una barra de título no hay rueda horizontal cómoda en un ratón normal, el scroll puede
+  dejar la activa fuera de la vista, y los contadores dicen cuánto hay sin ocupar espacio; ⌘1…9, ⌘[ ⌘] y la barra
+  lateral llegan a cualquiera.
+- **Migración**: al restaurar, las filas guardadas por proyecto (versiones anteriores) se unen en la fila global sin
+  perder ninguna (`Layouts::unir_en_global`): primero las de cada proyecto, en el orden de la barra lateral, y al final
+  las de Terminales; la que tenía el foco queda activa. Los proyectos, que ya no tienen fila propia, se guardan aparte
+  (sin pestañas) en gui-prefs, para que no se pierdan al reiniciar.
+
+Pruebas: `pestanas_tests::cmd_t_no_crea_proyecto`, `la_fila_no_cambia_al_elegir_proyecto`,
+`los_proyectos_automaticos_no_se_pierden`, `layout::tests::las_pestanas_por_proyecto_pasan_a_la_fila_global`,
+`workspace::tests_m3::un_proyecto_sin_fila_propia_se_guarda`. Recorrido y capturas:
+`scripts/capturas-globales.sh <salida>` (18 agentes en 5 proyectos con la disposición antigua por proyecto; vuelca la
+fila a cada paso).
+
+Lo que sigue describe el paso anterior (⌘T sin crear proyectos); donde diga «espacio del panel enfocado», hoy es la
+fila global.
 
 ## Qué pasaba
 

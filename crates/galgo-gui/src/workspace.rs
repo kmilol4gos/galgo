@@ -139,6 +139,13 @@ pub fn snapshot(
             "tabs": tabs,
         }));
     }
+    // Pestañas globales: los proyectos ya no tienen fila propia (sus pestañas van en la clave ""), así que cada proyecto
+    // creado a propósito se guarda aparte, sin pestañas; si no, se perdería al reiniciar.
+    for (key, folder) in explicit {
+        if !by_key.get(key).is_some_and(|ws| !ws.tabs.is_empty()) {
+            out.push(json!({ "key": key, "explicit": true, "folder": folder, "active": 0, "tabs": [] }));
+        }
+    }
     json!({ "workspaces": out })
 }
 
@@ -179,13 +186,14 @@ pub fn restore(v: &Value, id_de: &dyn Fn(&str) -> Option<u32>) -> Restored {
             sin_orden += 1;
             tabs.push(Tab { root, focus, orden });
         }
+        // Un proyecto se restaura aunque no traiga pestañas (las suyas van en la fila global).
+        if let Some(folder) = ws.get("folder").and_then(Value::as_str).filter(|_| ws.get("explicit").and_then(Value::as_bool) == Some(true)) {
+            out.explicit.insert(key.to_string(), folder.to_string());
+        }
         if tabs.is_empty() {
             continue;
         }
         let active = (ws.get("active").and_then(Value::as_u64).unwrap_or(0) as usize).min(tabs.len() - 1);
-        if let Some(folder) = ws.get("folder").and_then(Value::as_str).filter(|_| ws.get("explicit").and_then(Value::as_bool) == Some(true)) {
-            out.explicit.insert(key.to_string(), folder.to_string());
-        }
         out.by_key.insert(key.to_string(), WsTabs { tabs, active });
     }
     out
@@ -194,6 +202,18 @@ pub fn restore(v: &Value, id_de: &dyn Fn(&str) -> Option<u32>) -> Restored {
 #[cfg(test)]
 mod tests_m3 {
     use super::*;
+
+    /// Pestañas globales: un proyecto sin fila propia se guarda (sin pestañas) y vuelve al restaurar.
+    #[test]
+    fn un_proyecto_sin_fila_propia_se_guarda() {
+        let mut by_key = BTreeMap::new();
+        by_key.insert(String::new(), WsTabs { tabs: vec![Tab { root: Node::Leaf(1), focus: 1, orden: 0 }], active: 0 });
+        let explicit: BTreeMap<String, String> = [("nexo".to_string(), "/tmp/nexo".to_string())].into_iter().collect();
+        let v = snapshot(&by_key, &explicit, &|id| Some(format!("p{id}")));
+        let r = restore(&v, &|n| (n == "p1").then_some(1));
+        assert_eq!(r.explicit.get("nexo").map(String::as_str), Some("/tmp/nexo"));
+        assert_eq!(r.by_key.keys().collect::<Vec<_>>(), [""]);
+    }
 
     #[test]
     fn nombres_y_metadatos_de_una_disposicion() {

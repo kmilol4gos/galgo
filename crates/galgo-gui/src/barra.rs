@@ -109,6 +109,21 @@ pub fn glifo(programa: &str) -> (&'static str, Option<Color>) {
     }
 }
 
+/// Color de un proyecto: uno de los ANSI de color del tema (rojo…cian), fijo por nombre. Tiñe sus pestañas en la fila
+/// global y su cabecera en la barra lateral, para ver de un vistazo qué pestañas son de qué proyecto.
+pub fn color_proyecto(nombre: &str) -> Color {
+    let h = nombre.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    theme::paleta().ansi[1 + (h % 6) as usize]
+}
+
+/// Marca del proyecto: una barrita vertical de su color.
+pub fn marca_proyecto<'a>(nombre: &str, alto: f32) -> Element<'a, Message> {
+    let c = color_proyecto(nombre);
+    container(Space::new(Length::Fixed(3.0), Length::Fixed(alto)))
+        .style(move |_| container::Style { background: Some(Background::Color(c)), border: Border { radius: 1.5.into(), ..Default::default() }, ..Default::default() })
+        .into()
+}
+
 /// Insignia redonda del programa (`lado` px) con la marca del estado en la esquina inferior derecha.
 pub fn insignia<'a>(prog: &str, est: Estado, lado: f32) -> Element<'a, Message> {
     let (g, marca) = glifo(prog);
@@ -252,7 +267,8 @@ pub fn cabecera<'a>(app: &'a App, nombre: &str, pos: usize, agentes: &[&PaneInfo
             .wrapping(iced::widget::text::Wrapping::None)
             .into(),
     };
-    let mut fila = row![flecha, etiqueta, text(agentes.len().to_string()).size(11.0).color(theme::apagado()), Space::with_width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+    let marca: Element<'a, Message> = if nombre == sidebar::TERMINALES { Space::with_width(Length::Fixed(3.0)).into() } else { marca_proyecto(nombre, 12.0) };
+    let mut fila = row![flecha, marca, etiqueta, text(agentes.len().to_string()).size(11.0).color(theme::apagado()), Space::with_width(Length::Fill)].spacing(6).align_y(Alignment::Center);
     if necesitan > 0 {
         let aviso = container(text(format!("! {necesitan}")).size(10.5).color(theme::lateral()).font(iced::Font { weight: iced::font::Weight::Bold, ..theme::UI_FONT }))
             .padding([1, 6])

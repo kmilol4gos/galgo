@@ -26,6 +26,9 @@
 //!   panel 3                 enfoca el panel 3 (en orden de id, desde 0)
 //!   enfocar hist            enfoca el panel de ese nombre (lo espera hasta 10 s si aún no aparece)
 //!   panico                  la GUI cae a propósito (prueba del hook de pánico)
+//!   fila                    escribe en el registro la fila de pestañas («fila: a b [c] d», entre corchetes la enfocada)
+//!   barra-agente rev        clic en la fila del agente `rev` de la barra lateral
+//!   arrastrar-pestana a b   arrastra la pestaña de `a` sobre la de `b` (reordenar)
 
 use crate::{settings, Menu, Message};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
@@ -82,6 +85,12 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "desplazar" => Task::done(Message::MedirDesplazar(resto.trim().parse().unwrap_or(5.0))),
         "panel" => Task::done(Message::MedirPanel(resto.trim().parse().unwrap_or(0))),
         "enfocar" => Task::done(Message::MedirEnfocar(resto.trim().to_string(), 50)),
+        "fila" => Task::done(Message::PruebasFila),
+        "barra-agente" => Task::done(Message::PruebasBarraAgente(resto.trim().to_string())),
+        "arrastrar-pestana" => match resto.split_once(' ') {
+            Some((a, b)) => Task::done(Message::PruebasArrastrarPestana(a.trim().to_string(), b.trim().to_string())),
+            None => Task::none(),
+        },
         "ventana" => {
             let mut n = resto.split_whitespace().filter_map(|v| v.parse::<f32>().ok());
             match (n.next(), n.next()) {

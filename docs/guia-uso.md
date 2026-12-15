@@ -136,13 +136,13 @@ galgo env list
 
 ## 6. Atajos y límites de la GUI
 
-La ventana tiene la barra lateral (proyectos, workspaces y paneles, con «Te necesitan» arriba y las cuotas abajo), las pestañas del workspace arriba y una barra de estado abajo (panel, carpeta, tamaño, errores, uso y la confirmación al cerrar). Paleta, lanzador, nuevo workspace y formulario flotan sobre el terminal; `Esc` o un clic fuera los cierra.
+La ventana tiene la barra lateral (proyectos, workspaces y paneles, con «Te necesitan» arriba y las cuotas abajo), una sola fila de pestañas arriba (todas, de todos los proyectos; la barra lateral solo las agrupa) y una barra de estado abajo (panel, carpeta, tamaño, errores, uso y la confirmación al cerrar). Paleta, lanzador, nuevo workspace y formulario flotan sobre el terminal; `Esc` o un clic fuera los cierra.
 
 | Acción | Cómo |
 |---|---|
 | Paleta de comandos | `Cmd+K` o `Cmd+Shift+P`; busca workspaces, paneles y acciones. |
 | Nuevo workspace / abrir carpeta | `Cmd+N` (recientes con búsqueda) / `Cmd+O` (selector de carpeta). |
-| Nueva pestaña · cerrar panel | `Cmd+T` (al instante, en la carpeta del panel enfocado; no crea proyecto) · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
+| Nueva pestaña · cerrar panel | `Cmd+T` (al instante, al final de la fila, sin proyecto, en la carpeta del panel enfocado) · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
 | Cerrar el proyecto enfocado | `Cmd+Shift+W` (pide confirmación si hay paneles vivos). |
 | Lanzar agente | `Cmd+Shift+L`, luego `1`-`5` (Claude, Codex, PI, opencode, shell). |
 | Pestaña n · anterior/siguiente | `Cmd+1`…`Cmd+9` (`Cmd+9` la última) · `Cmd+[` / `Cmd+]`. Clic cambia, × o clic central cierra, arrastrar reordena, doble clic renombra. |

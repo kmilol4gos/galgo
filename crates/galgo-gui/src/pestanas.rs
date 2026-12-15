@@ -13,15 +13,15 @@ use iced::{Alignment, Background, Border, Color, Length};
 /// Alto de una pastilla (la franja mide `TABS_H`).
 const ALTO: f32 = 28.0;
 /// Ancho de una pastilla: el que reparte el hueco, entre estos límites.
-pub const ANCHO_MIN: f32 = 96.0;
+pub const ANCHO_MIN: f32 = 120.0;
 pub const ANCHO_MAX: f32 = 230.0;
 const SEP: f32 = 4.0;
-/// Lo que ocupa una pastilla además del título: márgenes, icono, × y punto.
-const FIJO: f32 = 10.0 + 18.0 + 8.0 + 16.0 + 10.0;
-/// Por debajo de este ancho la pastilla va sin icono y con el título corto (la carpeta, o el nombre).
+/// Lo que ocupa una pastilla además del título: márgenes, marca del proyecto e insignia (la × va en su sitio).
+const FIJO: f32 = 8.0 + 3.0 + 7.0 + 18.0 + 7.0 + 6.0;
+/// Por debajo de este ancho la pastilla lleva el título corto (la última carpeta, o el nombre).
 const ESTRECHA: f32 = 150.0;
 /// Ancho medio de un carácter del título (SF Pro a 12,5 px).
-const ANCHO_CHAR: f32 = 6.6;
+const ANCHO_CHAR: f32 = 5.9;
 
 /// Clave del espacio que se ve: la del panel enfocado, o «Terminales» («») sin foco.
 pub fn espacio(app: &App) -> String {
@@ -135,7 +135,7 @@ fn icono<'a>() -> Element<'a, Message> {
 fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho: f32) -> Element<'a, Message> {
     let pane = app.panes.iter().find(|p| p.id == id);
     let estrecha = ancho < ESTRECHA;
-    let max = ((ancho - FIJO + if estrecha { 26.0 } else { 0.0 }) / ANCHO_CHAR).max(3.0) as usize;
+    let max = ((ancho - FIJO) / ANCHO_CHAR).max(3.0) as usize;
     let encima = app.pestana_hover == Some(id);
     let editando = app.papel_en_edicion.as_ref().filter(|(e, _)| *e == id).map(|(_, t)| t.clone());
     let (nombre, color) = match (&editando, pane) {
@@ -146,23 +146,25 @@ fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho:
         }
         (None, None) => ("…".into(), theme::apagado()),
     };
-    let mut fila = row![].spacing(8).align_y(Alignment::Center);
-    if !estrecha {
-        fila = fila.push(icono());
+    let mut fila = row![].spacing(7).align_y(Alignment::Center);
+    // Pestañas globales: la de un agente de un proyecto lleva la marca de color de su proyecto (como en la barra
+    // lateral); su programa y estado, en la misma insignia que la barra lateral.
+    match pane.and_then(|p| p.workspace.as_deref()).filter(|w| app.explicit.contains_key(*w)) {
+        Some(w) => fila = fila.push(crate::barra::marca_proyecto(&sidebar::split_label(Some(w)).0, 14.0)),
+        None => fila = fila.push(Space::with_width(Length::Fixed(3.0))),
     }
-    fila = fila.push(text(nombre).size(12.5).color(color).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill));
-    if let Some(p) = pane.filter(|p| es_agente(p)) {
-        fila = fila.push(chrome::dot(theme::status_color(p.status), 6.0));
-    }
-    // La × solo al pasar el puntero (o en la activa), en un hueco fijo: el título no se mueve.
-    let cruz: Element<'a, Message> = if encima {
-        mouse_area(container(text("×").size(13.0).color(theme::apagado())).width(Length::Fixed(14.0)).center_x(Length::Fixed(14.0)))
+    // Al pasar el puntero, la × ocupa el sitio de la insignia (como Safari con el icono): el título no pierde ancho.
+    fila = fila.push(if encima {
+        mouse_area(container(text("×").size(14.0).color(theme::texto_suave())).width(Length::Fixed(18.0)).height(Length::Fixed(18.0)).center_x(Length::Fixed(18.0)).center_y(Length::Fixed(18.0)))
             .on_press(Message::CloseTabIn(key.to_string(), i))
             .into()
     } else {
-        Space::with_width(Length::Fixed(14.0)).into()
-    };
-    fila = fila.push(cruz);
+        match pane {
+            Some(p) => crate::barra::insignia(&crate::barra::programa(p), crate::barra::estado(app, p), 15.0),
+            None => icono(),
+        }
+    });
+    fila = fila.push(text(nombre).size(12.5).color(color).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill));
     let fondo = if activa {
         Some(Background::Color(theme::superficie()))
     } else if encima {
@@ -200,14 +202,22 @@ fn fila(app: &App, hueco: f32) -> Element<'_, Message> {
     let anchos = vec![ancho; pestanas.len()];
     let (inicio, fin) = chrome::ventana_visible(&anchos, activa_i.min(pestanas.len().saturating_sub(1)), hueco - mas).unwrap_or((0, pestanas.len()));
     let mut r = row![].spacing(SEP).align_y(Alignment::Center);
+    // Con más pestañas de las que caben: «‹ n» y «n ›» dicen cuántas quedan fuera a cada lado; un clic va a la vecina
+    // oculta (la fila se desplaza para mostrarla), igual que ⌘[ ⌘].
+    let flecha = |t: String, destino: usize| -> Element<'_, Message> {
+        let key = key.clone();
+        mouse_area(container(text(t).size(theme::SMALL_SIZE).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None)).padding([4, 4]))
+            .on_press(Message::SelectTabIn(key.clone(), destino))
+            .into()
+    };
     if inicio > 0 {
-        r = r.push(text(format!("‹ {inicio}")).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
+        r = r.push(flecha(format!("‹ {inicio}"), inicio - 1));
     }
     for &(i, id) in &pestanas[inicio..fin] {
         r = r.push(pastilla(app, &key, i, id, i == activa_i && app.selected.is_some(), ancho));
     }
     if fin < pestanas.len() {
-        r = r.push(text(format!("{} ›", pestanas.len() - fin)).size(theme::SMALL_SIZE).color(theme::apagado()).wrapping(iced::widget::text::Wrapping::None));
+        r = r.push(flecha(format!("{} ›", pestanas.len() - fin), fin));
     }
     let nueva = theme::btn(container(text("+").size(16.0).color(theme::apagado())).width(Length::Fixed(26.0)).height(Length::Fixed(ALTO)).center_x(Length::Fixed(26.0)).center_y(Length::Fixed(ALTO)))
         .padding(0)

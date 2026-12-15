@@ -412,6 +412,29 @@ impl Layouts {
         }
     }
 
+    /// Pestañas globales: junta las pestañas de todas las claves en la única fila (clave ""), sin perder ninguna: primero
+    /// las de cada proyecto en el orden de la barra lateral (alfabético, como el `BTreeMap`), y al final las de
+    /// Terminales; dentro de cada una, en su orden. La activa la decide después el foco restaurado.
+    pub fn unir_en_global(&mut self) {
+        if self.by_key.keys().all(|k| k.is_empty()) {
+            return;
+        }
+        let mut todo = std::mem::take(&mut self.by_key);
+        let terminales = todo.remove("");
+        let mut fila = WsTabs::default();
+        for (_, ws) in todo {
+            fila.tabs.extend(ws.tabs);
+        }
+        if let Some(ws) = terminales {
+            fila.tabs.extend(ws.tabs);
+        }
+        for (i, t) in fila.tabs.iter_mut().enumerate() {
+            t.orden = i as u64;
+        }
+        self.siguiente = self.siguiente.max(fila.tabs.len() as u64);
+        self.by_key.insert(String::new(), fila);
+    }
+
     /// Divide la hoja con foco `focus` y pone `new` a su lado (o debajo). El nuevo panel toma el foco.
     pub fn split(&mut self, focus: u32, vertical: bool, new: u32) -> bool {
         for ws in self.by_key.values_mut() {
@@ -478,6 +501,21 @@ impl Layouts {
 
 #[cfg(test)]
 mod tests {
+    /// Migración a pestañas globales: ninguna se pierde, por proyecto en el orden de la barra lateral y Terminales al
+    /// final, cada grupo en su orden.
+    #[test]
+    fn las_pestanas_por_proyecto_pasan_a_la_fila_global() {
+        let mut l = Layouts::default();
+        let ws = |ids: &[u32]| WsTabs { tabs: ids.iter().map(|&i| Tab { root: Node::Leaf(i), focus: i, orden: 100 - i as u64 }).collect(), active: 0 };
+        l.cargar([("".to_string(), ws(&[1, 2])), ("nexo".to_string(), ws(&[5, 3])), ("inventia".to_string(), ws(&[7]))].into_iter().collect());
+        l.unir_en_global();
+        assert_eq!(l.by_key.keys().collect::<Vec<_>>(), [""]);
+        assert_eq!(l.by_key[""].tabs.iter().map(|t| t.focus).collect::<Vec<_>>(), [7, 5, 3, 1, 2]);
+        assert_eq!(l.by_key[""].tabs.iter().map(|t| t.orden).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        l.unir_en_global();
+        assert_eq!(l.by_key[""].tabs.len(), 5, "otra vez no cambia nada");
+    }
+
     use super::*;
 
     /// Si la clave de un panel cambia (su proyecto se cerró: vuelve a Terminales), su pestaña se va con él, con su orden.
