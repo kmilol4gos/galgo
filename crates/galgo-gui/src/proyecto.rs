@@ -167,13 +167,24 @@ pub fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
 }
 
 /// Aviso de una línea: solo de quien te espera, si no es el panel que se ve. Con varios, el primero y «+N».
-pub fn aviso(app: &App, key: &str) -> Option<Element<'static, Message>> {
-    let otros = aviso_otros(app, key);
-    match (aviso_visible(app, key), otros) {
-        (Some(n), Some(o)) => Some(column![n, o].spacing(0).into()),
+/// Avisos del workspace que se ve en galgo, para la barra inferior: van en su propio sitio (no encima de la terminal)
+/// y no cambian el tamaño de la terminal al aparecer o irse.
+pub fn aviso(app: &App) -> Option<Element<'static, Message>> {
+    if crate::en_aparte(app) {
+        return None;
+    }
+    let key = crate::focus_key(app).filter(|k| !k.is_empty())?;
+    let otros = aviso_otros(app, &key);
+    match (aviso_visible(app, &key), otros) {
+        (Some(n), Some(o)) => Some(row![n, text("·").size(theme::SMALL_SIZE).color(theme::apagado()), o].spacing(10).align_y(Alignment::Center).into()),
         (Some(n), None) => Some(n),
         (None, o) => o,
     }
+}
+
+/// ¿Hay algún aviso que enseñar en la barra inferior?
+pub fn hay_aviso(app: &App) -> bool {
+    !crate::en_aparte(app) && crate::focus_key(app).filter(|k| !k.is_empty()).is_some_and(|k| paneles_de(app, &k).iter().any(|p| marca(p, app.attention.is_unread(p.id)) == Marca::Espera))
 }
 
 /// El panel que se ve está bloqueado en un diálogo: se avisa encima de la terminal, con lo que hay que hacer. El aviso
@@ -189,21 +200,13 @@ fn aviso_visible(app: &App, key: &str) -> Option<Element<'static, Message>> {
         a => a,
     };
     let linea = row![
-        text(format!("{agente} te está preguntando algo.")).size(theme::BODY_SIZE).color(theme::texto()),
-        text("Responde aquí abajo con ↑ ↓ y Enter.").size(theme::BODY_SIZE).color(theme::texto_suave()),
+        chrome::dot(theme::bloqueado(), 7.0),
+        text(format!("{agente} te está preguntando algo.")).size(theme::SMALL_SIZE).color(theme::bloqueado()).wrapping(iced::widget::text::Wrapping::None),
+        text("Responde en la terminal con ↑ ↓ y Enter.").size(theme::SMALL_SIZE).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center);
-    Some(
-        container(linea)
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                border: iced::Border { color: theme::bloqueado(), width: 1.0, radius: theme::RADIUS.into() },
-                ..Default::default()
-            })
-            .into(),
-    )
+    Some(linea.into())
 }
 
 /// Los paneles de este proyecto que esperan una decisión y no se ven: se nombran con un clic para ir a ellos.
@@ -218,10 +221,10 @@ fn aviso_otros(app: &App, key: &str) -> Option<Element<'static, Message>> {
     if resto > 0 {
         texto.push_str(&format!("  +{resto}"));
     }
-    let linea = row![chrome::dot(theme::bloqueado(), 7.0), text(texto).size(theme::BODY_SIZE).color(theme::texto_suave())]
+    let linea = row![chrome::dot(theme::bloqueado(), 7.0), text(texto).size(theme::SMALL_SIZE).color(theme::texto_suave()).wrapping(iced::widget::text::Wrapping::None)]
         .spacing(8)
         .align_y(Alignment::Center);
-    Some(mouse_area(container(linea).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 0.0, right: 0.0 }).width(Length::Fill)).on_press(Message::Select(primero.id)).into())
+    Some(mouse_area(linea).on_press(Message::Select(primero.id)).into())
 }
 
 /// Alto de la cabecera de la vista (aviso y pista), para dimensionar la terminal.
@@ -367,16 +370,8 @@ pub fn vista<'a>(app: &'a App, key: &str) -> Element<'a, Message> {
         None => Space::with_height(0.0).into(),
     };
     pila = pila.push(pie);
+    // Los avisos van en la barra inferior (`aviso`): nada se dibuja encima de la terminal.
     let columna: Element<'a, Message> = container(pila).max_width(ancho_columna()).height(Length::Fill).into();
-    // Los avisos se superponen sobre la terminal: no empujan nada.
-    let columna: Element<'a, Message> = match aviso(app, key) {
-        Some(a) => iced::widget::stack(vec![
-            columna,
-            container(a).width(Length::Fill).height(Length::Fill).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }).into(),
-        ])
-        .into(),
-        None => columna,
-    };
     container(columna)
         .width(Length::Fill)
         .height(Length::Fill)

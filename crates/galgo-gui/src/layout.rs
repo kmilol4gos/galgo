@@ -69,6 +69,19 @@ impl Node {
         }
     }
 
+    /// En el split cuyas hojas son exactamente `x` e `y`, intercambia los lados (para poner el nuevo delante).
+    pub fn invertir(&mut self, x: u32, y: u32) {
+        if let Node::Split { a, b, .. } = self {
+            let par = matches!((&**a, &**b), (Node::Leaf(p), Node::Leaf(q)) if (*p == x && *q == y) || (*p == y && *q == x));
+            if par {
+                std::mem::swap(a, b);
+            } else {
+                a.invertir(x, y);
+                b.invertir(x, y);
+            }
+        }
+    }
+
     /// Quita la hoja `id`. Un split que se queda con una sola hoja se colapsa a esa hoja. `None` si no queda nada.
     pub fn without(self, id: u32) -> Option<Node> {
         match self {
@@ -458,6 +471,59 @@ impl Layouts {
         false
     }
 
+    /// Saca el panel `id` de un split: queda solo, en una pestaña nueva del mismo workspace (la del split sigue con
+    /// los demás). Sin split, no hace nada.
+    pub fn separar(&mut self, id: u32) {
+        let Some(key) = self.key_of(id) else { return };
+        let Some(ws) = self.by_key.get_mut(&key) else { return };
+        let Some(i) = ws.tabs.iter().position(|t| t.root.ids().contains(&id)) else { return };
+        if ws.tabs[i].root.ids().len() < 2 {
+            return;
+        }
+        let tab = &mut ws.tabs[i];
+        if let Some(r) = tab.root.clone().without(id) {
+            tab.root = r;
+        }
+        if tab.focus == id {
+            tab.focus = tab.root.ids()[0];
+        }
+        self.push_tab(&key, Node::Leaf(id), id);
+    }
+
+    /// Coloca el panel `id` en un split junto a `junto` (los dos del mismo workspace): a la izquierda/derecha
+    /// (`vertical`) o arriba/abajo, delante (`antes`) o detrás. Sale de donde estaba (su pestaña desaparece si se queda
+    /// vacía) y toma el foco. `false` si no se pudo.
+    pub fn colocar(&mut self, id: u32, junto: u32, vertical: bool, antes: bool) -> bool {
+        let (Some(k1), Some(k2)) = (self.key_of(id), self.key_of(junto)) else { return false };
+        if id == junto || k1 != k2 {
+            return false;
+        }
+        let Some(ws) = self.by_key.get_mut(&k1) else { return false };
+        let Some(i) = ws.tabs.iter().position(|t| t.root.ids().contains(&id)) else { return false };
+        match ws.tabs[i].root.clone().without(id) {
+            Some(r) => {
+                if ws.tabs[i].focus == id {
+                    ws.tabs[i].focus = r.ids()[0];
+                }
+                ws.tabs[i].root = r;
+            }
+            None => {
+                ws.tabs.remove(i);
+            }
+        }
+        let Some(j) = ws.tabs.iter().position(|t| t.root.ids().contains(&junto)) else { return false };
+        let tab = &mut ws.tabs[j];
+        if !tab.root.split_leaf(junto, vertical, id) {
+            return false;
+        }
+        if antes {
+            tab.root.invertir(junto, id);
+        }
+        tab.focus = id;
+        ws.active = j;
+        true
+    }
+
     /// Lleva el foco a `id`: activa su pestaña y le da el foco dentro de ella.
     pub fn focus(&mut self, id: u32) {
         for ws in self.by_key.values_mut() {
@@ -702,4 +768,25 @@ mod tests {
         assert_eq!(ratio_of(&n, &[]), Some(RATIO_MIN), "con límite");
         assert!(!n.set_ratio(&[false], 0.5), "el lado a es una hoja");
     }
+    /// Colocar un panel en un split junto a otro (delante o detrás) y separarlo de nuevo.
+    #[test]
+    fn colocar_y_separar() {
+        let mut l = Layouts::default();
+        for id in [1, 2, 3] {
+            l.new_tab("w", id);
+        }
+        assert!(l.colocar(3, 1, true, true), "3 a la izquierda de 1");
+        assert_eq!(l.by_key["w"].tabs.len(), 2, "la pestaña de 3 desaparece");
+        assert_eq!(l.tab_de(1), [3, 1]);
+        assert_eq!(l.active_tab("w").unwrap().focus, 3);
+        assert!(l.colocar(2, 1, false, false), "2 debajo de 1");
+        assert_eq!(l.tab_de(2), [3, 1, 2]);
+        assert!(!l.colocar(2, 2, true, false), "junto a sí mismo, no");
+        l.separar(1);
+        assert_eq!(l.tab_de(1), [1]);
+        assert_eq!(l.tab_de(3), [3, 2]);
+        l.new_tab("otro", 9);
+        assert!(!l.colocar(9, 1, true, false), "de otro workspace, no");
+    }
+
 }

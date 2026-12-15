@@ -148,7 +148,7 @@ Arriba, la fila de pestañas de la ventana: la primera, «◆ galgo», tiene la 
 | Pestaña n · anterior/siguiente | `Cmd+1`…`Cmd+9` (`Cmd+1` galgo, `Cmd+9` la última) · `Cmd+[` / `Cmd+]`. Clic cambia, × o clic central cierra, arrastrar reordena, doble clic renombra. |
 | Workspace n de la barra lateral | `Opt+1`…`Opt+9`. |
 | Al agente que te necesita | `Cmd+Shift+J` (galgo, su workspace y su panel; otra vez vuelve). `Cmd+Shift+I` abre «Quién me necesita». |
-| Mover un panel | Clic derecho: «Llevar a un workspace» (pestaña aparte) o «Sacar a pestaña» (agente de galgo); o arrastrarlo en la barra lateral, a la fila de arriba o desde la fila a un workspace. El proceso sigue vivo. `Esc` cancela el arrastre. |
+| Mover un panel | Clic derecho: «Llevar a un workspace» (pestaña aparte) o «Sacar a pestaña» (agente de galgo); o arrastrarlo en la barra lateral, a la fila de arriba, desde la fila a un workspace, o sobre el área de paneles (queda en un split junto al panel de debajo). El proceso sigue vivo. `Esc` cancela el arrastre. |
 | Dividir · mover el foco | `Cmd+D` (derecha), `Cmd+Shift+D` (abajo) · `Cmd+Opt+flechas`. |
 | Redimensionar un split | Arrastra el divisor. |
 | Maximizar el panel de un split | `Cmd+Shift+Enter` (otra vez, o enfocar otro panel, lo devuelve). |

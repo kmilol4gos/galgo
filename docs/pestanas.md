@@ -18,8 +18,13 @@ para orquestar agentes.
   workspace y no salen en la barra lateral. **Se quitó el grupo «Terminales»** de la barra lateral: las terminales
   sueltas son ahora estas pestañas.
 - **Varias «pestañas» dentro de un workspace**: no hay segunda fila. Cada workspace es una lista en la barra lateral
-  (como herdr) y se ve un panel a la vez; así nada compite con la fila de arriba, y la barra lateral ya dice el estado
-  de cada uno, cosa que una fila de pestañas no cabría.
+  (como herdr); así nada compite con la fila de arriba, y la barra lateral ya dice el estado de cada agente, cosa que
+  una fila de pestañas no cabría.
+- **Splits dentro de un workspace**: un agente solo se ve en su columna centrada; con ⌘D (o ⌘⇧D), o soltando un agente
+  sobre el área de paneles, el workspace muestra el split con todos a la vez (cada panel con su cabecera; ⌘W cierra
+  uno, ⌘⌥flechas mueve el foco). Elegir en la barra lateral un agente que está en un split lo enfoca sin deshacerlo;
+  elegir uno que está solo lo muestra en columna, y volver al del split lo muestra entero. Mover a otro workspace o
+  sacar a pestaña un agente de un split lo saca solo: los demás se quedan.
 - **⌘T / «+»**: pestaña aparte nueva al final, enfocada, vacía, en la carpeta del panel enfocado (o ~). Siempre,
   también desde galgo. Título estilo Rex («zsh ~/ruta», recortado por la izquierda).
 - **Atajos**: ⌘1 = galgo, ⌘2… las aparte (⌘9 la última), ⌘[ ⌘] anterior/siguiente (dan la vuelta). Dentro de galgo,
@@ -34,8 +39,12 @@ para orquestar agentes.
   inserción) o soltarlo en otro workspace (cabecera realzada); a la fila de arriba = «Sacar a pestaña» (aparece el
   hueco «Sacar a pestaña»); una pestaña aparte arrastrada fuera de la fila hasta un workspace = «Llevar a». Fantasma
   bajo el puntero con el destino («→ nexo», «→ pestaña aparte»), umbral de 5 px para no confundir con un clic, Esc
-  cancela. El orden dentro del workspace se guarda (pref `orden_agentes`). **No se hizo** soltar sobre el área de
-  paneles para hacer un split: dentro de galgo se ve un panel a la vez, no hay splits donde colocarlo.
+  cancela. El orden dentro del workspace se guarda (pref `orden_agentes`). Un agente soltado **sobre el área de
+  paneles** queda en un split junto al panel de debajo, del lado más cercano (izquierda, derecha, arriba, abajo; la
+  mitad donde caería se realza); si era de otro workspace o una pestaña aparte, primero se mueve (el proceso sigue).
+- **Aviso «te está preguntando algo»**: va en la barra inferior, en su propio sitio, junto con «X necesita tu
+  decisión +n» (clic va a él). Nada se dibuja encima de la terminal y la terminal no cambia de tamaño cuando aparece o
+  se va (redibujaría el diálogo del agente). Si la barra inferior está oculta, se muestra mientras haya aviso.
 - **Reabrir y recordar**: ⌘⇧T reabre la última aparte cerrada (shell nueva en su carpeta). Las aparte (orden,
   carpeta, splits) vuelven al cerrar y abrir galgo, como los workspaces.
 - **Agentes lanzados a mano**: si en una aparte se lanza claude/opencode/pi/codex, la pestaña lleva su insignia y
@@ -48,7 +57,8 @@ para orquestar agentes.
 
 Pruebas: `aparte_tests::*` (⌘T desde galgo y desde una aparte, la fila no cambia al elegir workspace, sin workspaces
 no hay galgo, ⌘⇧J ida y vuelta, sacar/llevar conserva el panel, ⌘⇧T, oferta una vez, migración, las aparte vuelven
-al reiniciar, arrastres) y `mover_de_proyecto_cambia_el_workspace` en el daemon. Recorrido y capturas:
+al reiniciar, arrastres, splits dentro de un workspace, soltar sobre un panel, aviso en la barra inferior) y
+`layout::tests::colocar_y_separar` y `mover_de_proyecto_cambia_el_workspace` en el daemon. Recorrido y capturas:
 `scripts/capturas-aparte.sh <salida>`.
 
 ## Historia: pestañas globales (reemplazado)

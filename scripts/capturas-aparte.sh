@@ -3,7 +3,7 @@
 # real; roba el foco mientras dura). 18 agentes en 5 workspaces y 2 terminales sueltas, con la disposición guardada
 # como la deja main (fila global: todo en «»): al abrir, migra (agentes a sus workspaces en galgo, sueltas a pestañas
 # aparte). Luego: ⌘T desde galgo, ⌘D/⌘W en la aparte, aviso «! 1», ⌘⇧J ida y vuelta, ⌘1/⌘]/⌥2, menús Mover/Sacar,
-# arrastres (reordenar, a otro workspace, a la fila), agente lanzado a mano en una aparte (oferta), ⌘⇧T, tema claro,
+# arrastres (reordenar, a otro workspace, a la fila, sobre un panel = split), splits en galgo (⌘D, ⌘W), agente lanzado a mano en una aparte (oferta), ⌘⇧T, tema claro,
 # ventana estrecha y reinicio de la GUI. Cada paso vuelca la fila al registro («fila: …») y el guion lo imprime.
 # Daemon con socket corto en /tmp y HOME temporal: nada toca ~/.galgo.
 #
@@ -156,6 +156,13 @@ orden "agarrar fotos"; orden "puntero 760 22"; orden "sobre fila"; foto 7-arrast
 orden "soltar"; sleep 2.5
 paso "Esc cancela un arrastre"
 orden "agarrar sii-tests"; orden "sobre proyecto inventia"; orden "tecla esc"; orden "soltar"; sleep 1
+paso "split en galgo: arrastrar planner sobre la mitad derecha de coordinador"
+orden "barra-agente coordinador"; sleep 1; orden "agarrar planner"; orden "puntero 1000 420"; orden "sobre der coordinador"; foto 7b-arrastre-split 1.5
+orden "soltar"; sleep 2.5; foto 7c-galgo-split 2
+paso "clic en planner y en coordinador en la barra lateral: los enfoca sin deshacer el split"
+orden "barra-agente planner"; orden "fila"; orden "barra-agente coordinador"; sleep 1
+paso "⌘D dentro del split (tres paneles) y ⌘W (con confirmación) lo cierra"
+orden "tecla cmd+d"; sleep 2.5; foto 7d-galgo-split-cmdd 1; orden "tecla cmd+w"; sleep 0.5; orden "tecla enter"; sleep 1.5
 paso "un agente lanzado a mano en una pestaña aparte (claude sin workspace): insignia y oferta"
 mkdir -p "$T/a/manual"; printf '#!/bin/bash\nexport ESTADO=trabaja TAREA=%q\nexec -a claude %q\n' "Revisar el README" "$T/agente" > "$T/a/manual/claude"; chmod +x "$T/a/manual/claude"
 "$G" spawn shell-9 --cwd "$D/blog" -- "$T/a/manual/claude" >/dev/null; sleep 3
@@ -163,10 +170,12 @@ orden "enfocar shell-9"; foto 8-agente-a-mano 2
 paso "⌘W y ⌘⇧T: reabrir la pestaña cerrada"
 orden "enfocar shell-2"; orden "tecla cmd+w"; sleep 2; orden "fila"; orden "tecla cmd+shift+t"; sleep 2.5
 paso "tema claro: galgo y una aparte"
-orden "tema catppuccin-latte"; orden "tecla cmd+1"; foto 9-galgo-claro 2
+orden "tema catppuccin-latte"; orden "tecla cmd+1"; orden "barra-agente inv-lent-reviewer"; foto 9-galgo-claro 2
+orden "barra-agente coordinador"; foto 9b-galgo-split-claro 1.5
 orden "enfocar servidor"; foto 10-aparte-claro 1.5
 paso "ventana estrecha (riel compacto) en galgo"
-orden "tema calido-ambar"; orden "ventana 900 900"; orden "tecla cmd+1"; foto 11-estrecha 2
+orden "tema calido-ambar"; orden "ventana 900 900"; orden "tecla cmd+1"; orden "barra-agente inv-lent-reviewer"; foto 11-estrecha 2
+orden "barra-agente coordinador"; foto 11b-estrecha-split 1.5
 orden "ventana 1200 900"; sleep 1
 paso "antes de reiniciar la GUI"
 sleep 1.5

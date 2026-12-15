@@ -561,8 +561,7 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     // Con un solo panel no hay cabecera en el marco: sus acciones de split van aquí, en la barra superior.
     let focus = focus_key(app);
     let un_panel = focus.as_ref().and_then(|k| app.layouts.active_tab(k)).is_some_and(|t| matches!(t.root, layout::Node::Leaf(_)));
-    // En un proyecto se ve un panel cada vez: dividir no mostraría nada.
-    if un_panel && crate::proyecto::activa(app).is_none() {
+    if un_panel {
         bar = bar
             .push(icon_button(split_icon(true), "Dividir a la derecha  ⌘D", Message::SplitFocused(true)))
             .push(icon_button(split_icon(false), "Dividir hacia abajo  ⌘⇧D", Message::SplitFocused(false)));
@@ -869,7 +868,10 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
     // scroll, uso). La hora y el tamaño de la terminal no van aquí.
     let pane = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id));
     let mut left = row![].spacing(8).align_y(Alignment::Center);
-    if let Some(p) = pane {
+    // Un agente de galgo te necesita: el aviso ocupa la izquierda de la barra (su sitio fijo, sin tapar la terminal).
+    if let Some(a) = crate::proyecto::aviso(app) {
+        left = left.push(a);
+    } else if let Some(p) = pane {
         left = left
             .push(dot(theme::status_color(p.status), 6.0))
             .push(text(&p.name).size(theme::SMALL_SIZE).color(theme::texto_suave()))
@@ -950,11 +952,22 @@ pub fn fantasma_arrastre<'a>(app: &'a App, base: Element<'a, Message>) -> Elemen
         Some(crate::Destino::Fila) => "→ pestaña aparte".to_string(),
         Some(crate::Destino::Proyecto(n)) => format!("→ {n}"),
         Some(crate::Destino::Antes(id)) => app.panes.iter().find(|q| q.id == *id).map(|q| format!("→ antes de {}", q.name)).unwrap_or_default(),
+        Some(crate::Destino::Panel(id, lado)) => app.panes.iter().find(|q| q.id == *id).map(|q| format!("→ {} {}", lado.texto(), q.name)).unwrap_or_default(),
         None => String::new(),
     };
+    // Sobre el área de paneles: la mitad donde quedaría, realzada.
+    let mut capas = vec![base];
+    if let Some(r) = crate::rect_destino(app) {
+        let zona = container(Space::new(Length::Fixed(r.w), Length::Fixed(r.h))).style(|_| container::Style {
+            background: Some(Background::Color(Color { a: 0.10, ..theme::acento() })),
+            border: Border { color: theme::acento(), width: 2.0, radius: 6.0.into() },
+            ..Default::default()
+        });
+        capas.push(container(zona).padding(iced::Padding { top: r.y, left: r.x, right: 0.0, bottom: 0.0 }).into());
+    }
     let mut fila = row![crate::barra::insignia(&crate::barra::programa(p), crate::barra::estado(app, p), 16.0), text(p.name.clone()).size(12.5).color(theme::texto())].spacing(7).align_y(Alignment::Center);
     if !destino.is_empty() {
-        fila = fila.push(text(destino).size(theme::SMALL_SIZE).color(theme::acento()));
+        fila = fila.push(text(destino).size(theme::SMALL_SIZE).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None));
     }
     let chip = container(fila).padding([5, 10]).style(|_| container::Style {
         background: Some(Background::Color(theme::elevada())),
@@ -962,7 +975,10 @@ pub fn fantasma_arrastre<'a>(app: &'a App, base: Element<'a, Message>) -> Elemen
         shadow: iced::Shadow { color: Color { a: 0.35, ..theme::marco() }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 12.0 },
         ..Default::default()
     });
-    iced::widget::stack(vec![base, container(chip).padding(iced::Padding { top: pt.y + 10.0, left: pt.x + 12.0, right: 0.0, bottom: 0.0 }).into()]).into()
+    // Cerca del borde derecho el fantasma se pone a la izquierda del puntero: nunca se corta.
+    let x = if pt.x + 12.0 + 380.0 > app.window.0 { (pt.x - 392.0).max(0.0) } else { pt.x + 12.0 };
+    capas.push(container(chip).padding(iced::Padding { top: pt.y + 10.0, left: x, right: 0.0, bottom: 0.0 }).into());
+    iced::widget::stack(capas).into()
 }
 
 /// Una píldora de chip: el grupo de la barra de estado sobre el fondo de la tarjeta.
