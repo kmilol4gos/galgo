@@ -34,6 +34,10 @@
 //!   agarrar rev             empieza a arrastrar el agente (o la pestaña aparte) `rev`, ya pasado el umbral
 //!   sobre agente|proyecto|fila X   el arrastre pasa por la fila del agente X, la cabecera del workspace X o la fila de arriba
 //!   soltar                  suelta el arrastre en su destino
+//!   agarrar ws:K            empieza a arrastrar la cabecera del workspace K; `sobre galgo N` lo lleva sobre la pestaña galgo N
+//!   menu-mas | menu-galgo N el menú del clic derecho en el «+» de la fila, o en la pestaña galgo N
+//!   galgo N                 clic en la pestaña galgo N (dos seguidos: renombrar); renombrar-galgo N; cerrar-galgo N (su ×)
+//!   mover-ws K N            lleva el workspace K a la pestaña galgo N
 
 use crate::{settings, Menu, Message};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
@@ -128,6 +132,15 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "buscar" => Task::done(Message::PaletteQuery(resto.to_string())),
         "agregar" | "terminal-nueva" => Task::done(Message::NuevaTerminalActiva),
         "menu-proyecto" => Task::done(Message::AbrirMenu(Menu::Proyecto(resto.trim().parse().unwrap_or(0)))),
+        "menu-mas" => Task::done(Message::AbrirMenu(Menu::Mas)),
+        "menu-galgo" => Task::done(Message::AbrirMenu(Menu::Galgo(resto.trim().parse().unwrap_or(1)))),
+        "galgo" => Task::done(Message::GalgoPulsada(resto.trim().parse().unwrap_or(1))),
+        "cerrar-galgo" => Task::done(Message::CerrarGalgo(resto.trim().parse().unwrap_or(1))),
+        "renombrar-galgo" => Task::done(Message::RenombrarGalgo(resto.trim().parse().unwrap_or(1))),
+        "mover-ws" => match resto.trim().rsplit_once(' ') {
+            Some((k, g)) => Task::done(Message::MoverWorkspaceAGalgo(k.trim().to_string(), g.trim().parse().unwrap_or(1))),
+            None => Task::none(),
+        },
         "menu-panel" => Task::done(Message::AbrirMenu(Menu::Contexto(resto.trim().parse().unwrap_or(0)))),
         // Capturas de F6: abrir Ajustes en una sección, elegir tema por id y abrir el mapa del equipo.
         "ajustes" => {

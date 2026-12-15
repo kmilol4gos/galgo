@@ -1,5 +1,61 @@
 # Pestañas: galgo y pestañas aparte (como Rex con herdr dentro)
 
+## Varias pestañas galgo (diciembre 2026)
+
+La persona: «si hago ⌘T se crea otra terminal, pero quiero allí crear otra cosa como galgo, otro apartado así».
+
+```
+● ● ●  [◆ trabajo] [◆ personal ! 1] [>_ zsh ~] [+]
+⌘T   → terminal aparte limpia (como antes)
+⌘⌥T → pestaña galgo nueva, vacía: «Crea tu primer workspace»
+Clic derecho en el «+»:  Terminal nueva ⌘T  /  Pestaña galgo nueva ⌘⌥T
+```
+
+- **Cada pestaña galgo tiene sus propios workspaces y agentes**: su barra lateral solo enseña los suyos, ⌥1…⌥9 van a
+  los workspaces de la que se ve y lo que se crea estando en ella (⌘⇧N, «Llevar a un workspace nuevo») va a ella. Un
+  workspace vive en una sola pestaña galgo (`galgos.rs`, `App::galgo_de`); el daemon no sabe nada de pestañas: solo
+  cambia dónde se ve.
+- **Fila de arriba**: primero las pestañas galgo, en su orden, y luego las aparte. ⌘1…⌘9 y ⌘[ ⌘] las recorren así.
+  Ir a una pestaña galgo vuelve a su último panel enfocado.
+- **Crear**: ⌘⌥T, «Pestaña galgo nueva» en el menú del «+» (clic derecho) o en ⌘K. Nace vacía, con un estado claro
+  («Crea tu primer workspace», botón ⌘⇧N, y cómo traer uno de otra pestaña). Nombre por defecto «galgo 2», «galgo 3»…
+  En el estado vacío no hay panel a la vista: lo que se escribe no llega a ninguno, y ⌘W cierra la pestaña.
+- **Renombrar**: doble clic en la pastilla, o clic derecho → Renombrar…, con el mismo campo que los workspaces
+  (`edicion.rs`). Vacío o repetido entre pestañas galgo: aviso y sigue editando. Icono ◆ en todas.
+- **Cerrar**: × al pasar el puntero, clic derecho → «Cerrar pestaña galgo (n vivos)» o ⌘K. Sin paneles se cierra sin
+  preguntar. Con paneles pide confirmar y dice cuántos agentes siguen vivos, qué workspaces se cierran y que para
+  conservarlos hay que moverlos antes (Enter cierra, Esc cancela). Elegido frente a «no se puede cerrar con agentes
+  vivos» porque es el mismo gesto que cerrar un proyecto con paneles vivos, que ya se conoce, y no obliga a vaciarla a
+  mano. La primera pestaña nunca se borra: si es la única y queda sin workspaces, se oculta (como antes, quien no
+  orquesta agentes ve un terminal como Rex).
+- **Con varias**: «! n» va en la pestaña galgo que tiene al agente que te necesita (no en la que miras). **⌘⇧J** va a
+  ese agente en la pestaña galgo que sea, y ⌘⇧J otra vez vuelve. «Llevar a un workspace…» (clic derecho en una aparte o
+  en un agente) lista los workspaces agrupados por pestaña galgo («Llevar a «nexo» · en «trabajo»»), y «un workspace
+  nuevo» pregunta en cuál («Llevar a un workspace nuevo en «personal»»). ⌘⇧T, sacar a pestaña y los arrastres de
+  agentes siguen igual.
+- **Mover un workspace entre pestañas galgo**: clic derecho en su cabecera → «Mover a la pestaña «X»» o «Mover a una
+  pestaña galgo nueva»; o arrastrar la cabecera y soltarla sobre la pastilla de arriba (se realza; el fantasma dice
+  «→ pestaña «X»»). Los agentes siguen igual. Si tenía el foco, la vista se queda en la pestaña de antes. Arrastrando un
+  agente, pasar por encima de otra pestaña galgo cambia la barra lateral a la de esa pestaña para soltarlo en uno de sus
+  workspaces (barato: la misma barra lateral, con otra pestaña).
+- **Recordar al reiniciar**: gui-prefs `pestanas_galgo` guarda el orden y los nombres de las pestañas, qué workspace
+  va en cuál y si la única vacía se ve. **Migración**: sin esa clave (estado de main), todo va a la primera pestaña,
+  «galgo», sin perder nada.
+
+Pruebas: `galgos::tests::*` (migración, la única vacía, quitar) y `varias_galgo_tests::*` en main.rs (⌘⌥T crea una
+vacía y ⌘T sigue creando terminal, renombrar, cerrar con y sin agentes, migración y recordar al reiniciar, ⌘⇧J entre
+pestañas, ⌘1… con galgos y aparte, «Llevar a» agrupado, arrastrar un workspace a otra pestaña, ciclo en la barra
+inferior). Recorrido y capturas: `scripts/capturas-galgos.sh <salida>`.
+
+### El título del ciclo encima de la terminal (arreglado)
+
+En la captura de la persona se leían dos textos encimados arriba del panel de un claude: la primera línea del terminal
+y «shell-4 · vuelta 1/30 · turno de programmer». Era la línea del ciclo del jefe (`aviso_ciclo`), que se apilaba sin
+fondo sobre el área del terminal cuando el proyecto enfocado iteraba. Ahora va en la barra inferior, a la derecha (con
+Seguir y Parar si está en pausa), y la barra se muestra mientras haya ciclo; nada se dibuja encima de la terminal.
+`capturas-galgos.sh` lo reproduce con un jefe y un worker reales del daemon (el worker entrega un resultado y el daemon
+cuenta la vuelta) y, con `GUI_ANTES=<galgo-gui de main>`, captura también el antes.
+
 ## Pestañas aparte (diciembre 2026, reemplaza a «pestañas globales»)
 
 La persona lo explicó así: ⌘T no debe crear nada dentro del workspace en que está, sino «una terminal nueva completa,

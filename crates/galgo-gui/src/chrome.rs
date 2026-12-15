@@ -883,12 +883,66 @@ pub fn cerrar_proyecto_panel<'a>(app: &'a App, key: &str) -> Element<'a, Message
     .into()
 }
 
+/// Cerrar una pestaña galgo con agentes vivos: cuántos siguen vivos y en qué workspaces, y que sus procesos terminan.
+pub fn cerrar_galgo_panel<'a>(app: &'a App, g: u32) -> Element<'a, Message> {
+    let nombre = crate::galgos::nombre(app, g);
+    let vivos = crate::galgos::vivos(app, g);
+    let ws: Vec<String> = crate::galgos::workspaces(app, g).into_iter().map(|k| app.alias.get(&k).cloned().unwrap_or(k)).collect();
+    let mut detalle = match vivos {
+        0 => "No queda ningún agente vivo.".to_string(),
+        1 => "1 agente sigue vivo: al cerrar, su proceso termina.".to_string(),
+        n => format!("{n} agentes siguen vivos: al cerrar, sus procesos terminan."),
+    };
+    if !ws.is_empty() {
+        detalle.push_str(&format!("\nSe cierran sus workspaces: {}.", ws.join(", ")));
+    }
+    let sin_leer = crate::galgos::paneles(app, g).iter().filter(|p| p.resultado_pendiente.is_some()).count();
+    if sin_leer > 0 {
+        detalle.push_str(&format!("\n{sin_leer} resultado(s) sin leer se descartan."));
+    }
+    detalle.push_str("\nPara conservarlos, muévelos antes a otra pestaña (clic derecho en el workspace).");
+    column![
+        text(format!("¿Cerrar la pestaña galgo «{nombre}»?")).size(15.0),
+        text(detalle).size(theme::SMALL_SIZE).color(theme::apagado()),
+        row![
+            Space::with_width(Length::Fill),
+            theme::btn(text("Cancelar  esc").size(theme::SMALL_SIZE).color(theme::apagado())).padding([4, 12]).on_press(Message::CancelarCerrarGalgo),
+            theme::btn(text("Cerrar  ⏎").size(theme::SMALL_SIZE).color(theme::fallido())).padding([4, 12]).on_press(Message::ConfirmarCerrarGalgo),
+        ]
+        .spacing(8),
+    ]
+    .spacing(10)
+    .padding(18)
+    .into()
+}
+
+/// Estado vacío de una pestaña galgo sin workspaces: qué es y cómo empezar (⌘⇧N), centrado en el área de paneles.
+pub fn galgo_vacia<'a>(app: &'a App, g: u32) -> Element<'a, Message> {
+    let nombre = crate::galgos::nombre(app, g);
+    let boton = theme::btn(row![text("Nuevo workspace").size(theme::BODY_SIZE).color(theme::texto()), theme::keycap("⌘⇧N")].spacing(10).align_y(Alignment::Center))
+        .padding([6, 14])
+        .on_press(Message::AbrirNuevoProyecto);
+    let cuerpo = column![
+        text("◆").size(28.0).color(theme::acento()).font(theme::MONO),
+        text("Crea tu primer workspace").size(18.0).color(theme::texto()),
+        text(format!("«{nombre}» es una pestaña galgo: sus workspaces y agentes viven aquí, aparte de los de las otras.")).size(theme::SMALL_SIZE).color(theme::texto_suave()),
+        text("También puedes traer uno: clic derecho en un workspace de otra pestaña → «Mover a la pestaña…», o arrastra su cabecera hasta aquí arriba.").size(theme::SMALL_SIZE).color(theme::apagado()),
+        Space::with_height(6),
+        boton,
+    ]
+    .spacing(10)
+    .align_x(Alignment::Center)
+    .max_width(460);
+    container(cuerpo).center(Length::Fill).style(theme::surface(theme::fondo())).into()
+}
+
 /// Barra inferior: el panel enfocado (estado, carpeta, tamaño), y a la derecha lo pasajero:
 /// error, historial, vista congelada y uso. Tiene altura fija: nada de esto mueve el terminal.
 pub fn status_bar(app: &App) -> Element<'_, Message> {
     // Calma (maqueta): 28 px, una línea. Izquierda: punto, agente, estado y ruta corta. Derecha: lo que avisa (error,
     // scroll, uso). La hora y el tamaño de la terminal no van aquí.
-    let pane = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id));
+    // En el estado vacío de una pestaña galgo no hay panel a la vista: la barra no habla del de otra pestaña.
+    let pane = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).filter(|_| crate::galgos::vacia_visible(app).is_none());
     let mut left = row![].spacing(8).align_y(Alignment::Center);
     // Un agente de galgo te necesita: el aviso ocupa la izquierda de la barra (su sitio fijo, sin tapar la terminal).
     if let Some(a) = crate::proyecto::aviso(app) {
@@ -903,6 +957,11 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
         }
     }
     let mut right = row![].spacing(16).align_y(Alignment::Center);
+    // La iteración del jefe («jefe · vuelta N/30 · turno de rev») va aquí, en su sitio: antes se dibujaba sobre la
+    // primera línea de la terminal y se leían dos textos encimados.
+    if let Some(ciclo) = crate::ciclo_barra(app) {
+        right = right.push(ciclo);
+    }
     if let Some(e) = &app.error {
         right = right.push(text(format!("⚠ {e}")).size(theme::SMALL_SIZE).color(theme::fallido()).wrapping(iced::widget::text::Wrapping::None));
     }
@@ -975,8 +1034,25 @@ pub fn fantasma_arrastre<'a>(app: &'a App, base: Element<'a, Message>) -> Elemen
         Some(crate::Destino::Proyecto(n)) => format!("→ {n}"),
         Some(crate::Destino::Antes(id)) => app.panes.iter().find(|q| q.id == *id).map(|q| format!("→ antes de {}", q.name)).unwrap_or_default(),
         Some(crate::Destino::Panel(id, lado)) => app.panes.iter().find(|q| q.id == *id).map(|q| format!("→ {} {}", lado.texto(), q.name)).unwrap_or_default(),
+        Some(crate::Destino::Galgo(g)) if a.ws.is_some() => format!("→ pestaña «{}»", crate::galgos::nombre(app, *g)),
+        Some(crate::Destino::Galgo(_)) => "suéltalo en un workspace de la barra lateral".to_string(),
+        None if a.ws.is_some() => "suéltalo sobre una pestaña galgo de arriba".to_string(),
         None => String::new(),
     };
+    // Un workspace arrastrado: su nombre y cuántos agentes lleva.
+    if let Some(ws) = a.ws.as_ref() {
+        let visible = app.alias.get(ws).cloned().unwrap_or_else(|| ws.clone());
+        let n = app.panes.iter().filter(|q| q.workspace.as_deref() == Some(ws.as_str())).count();
+        let fila = row![text(format!("{visible} · {n}")).size(12.5).color(theme::texto()), text(destino).size(theme::SMALL_SIZE).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None)].spacing(8).align_y(Alignment::Center);
+        let chip = container(fila).padding([5, 10]).style(|_| container::Style {
+            background: Some(Background::Color(theme::elevada())),
+            border: Border { color: theme::acento(), width: 1.0, radius: 8.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.35, ..theme::marco() }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 12.0 },
+            ..Default::default()
+        });
+        let x = if pt.x + 12.0 + 380.0 > app.window.0 { (pt.x - 392.0).max(0.0) } else { pt.x + 12.0 };
+        return iced::widget::stack(vec![base, container(chip).padding(iced::Padding { top: pt.y + 10.0, left: x, right: 0.0, bottom: 0.0 }).into()]).into();
+    }
     // Sobre el área de paneles: la mitad donde quedaría, realzada.
     let mut capas = vec![base];
     if let Some(r) = crate::rect_destino(app) {

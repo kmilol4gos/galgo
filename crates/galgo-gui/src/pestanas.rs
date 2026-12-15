@@ -207,15 +207,16 @@ fn fila(app: &App, hueco: f32) -> Element<'_, Message> {
     let key = espacio(app);
     let pestanas = del_espacio(app);
     let activa_i = app.layouts.by_key.get(&key).map_or(0, |ws| ws.active);
-    let galgo = galgo_visible(app);
-    // La pastilla galgo va fija delante; las aparte reparten el resto.
-    let mas = 30.0 + if galgo { GALGO_W + SEP } else { 0.0 } + if app.destino_arrastre == Some(Destino::Fila) { HUECO_W + SEP } else { 0.0 };
+    let galgos = crate::galgos::visibles(app);
+    // Las pastillas galgo van fijas delante; las aparte reparten el resto.
+    let ancho_galgos: f32 = galgos.iter().map(|g| ancho_galgo(app, *g) + SEP).sum();
+    let mas = 30.0 + ancho_galgos + if app.destino_arrastre == Some(Destino::Fila) { HUECO_W + SEP } else { 0.0 };
     let ancho = ancho_de(pestanas.len(), hueco - mas);
     let anchos = vec![ancho; pestanas.len()];
     let (inicio, fin) = chrome::ventana_visible(&anchos, activa_i.min(pestanas.len().saturating_sub(1)), hueco - mas).unwrap_or((0, pestanas.len()));
     let mut r = row![].spacing(SEP).align_y(Alignment::Center);
-    if galgo {
-        r = r.push(pastilla_galgo(app));
+    for g in galgos {
+        r = r.push(pastilla_galgo(app, g));
     }
     // Con más pestañas de las que caben: «‹ n» y «n ›» dicen cuántas quedan fuera a cada lado; un clic va a la vecina
     // oculta (la fila se desplaza para mostrarla), igual que ⌘[ ⌘].
@@ -247,44 +248,84 @@ fn fila(app: &App, hueco: f32) -> Element<'_, Message> {
     let nueva = theme::btn(container(text("+").size(16.0).color(theme::apagado())).width(Length::Fixed(26.0)).height(Length::Fixed(ALTO)).center_x(Length::Fixed(26.0)).center_y(Length::Fixed(ALTO)))
         .padding(0)
         .on_press(Message::NewTab);
-    r = r.push(iced::widget::tooltip(nueva, container(text("Nueva pestaña  ⌘T").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom));
+    // Clic derecho en el «+»: terminal nueva o pestaña galgo nueva.
+    let nueva = mouse_area(nueva).on_right_press(Message::AbrirMenu(crate::Menu::Mas));
+    r = r.push(iced::widget::tooltip(nueva, container(text("Terminal nueva  ⌘T\nPestaña galgo nueva  ⌘⌥T (clic derecho)").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom));
     r.into()
 }
 
-/// Ancho de la pastilla «galgo».
-const GALGO_W: f32 = 122.0;
+/// Ancho de una pastilla galgo: el de su nombre, entre estos límites.
+const GALGO_MIN: f32 = 110.0;
+const GALGO_MAX: f32 = 200.0;
 /// El hueco «Sacar a pestaña» que aparece en la fila al arrastrar un agente sobre ella.
 const HUECO_W: f32 = 124.0;
 
-/// La pastilla «galgo» (siempre la primera, sin ×): workspaces y agentes. «! n» si alguien te necesita mientras estás
-/// en una pestaña aparte (dentro de galgo ya lo dice la barra lateral).
-fn pastilla_galgo(app: &App) -> Element<'_, Message> {
-    let activa = !en_aparte(app);
-    let n = necesitan_en_galgo(app);
-    let mut fila = row![
-        text("◆").size(12.0).color(theme::acento()).font(theme::MONO),
-        text("galgo").size(12.5).color(if activa { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None),
-        Space::with_width(Length::Fill),
-    ]
-    .spacing(7)
-    .align_y(Alignment::Center);
+/// Ancho de la pastilla de la pestaña galgo `g`: ◆, su nombre y sitio para «! n».
+fn ancho_galgo(app: &App, g: u32) -> f32 {
+    let n = crate::galgos::nombre(app, g).chars().count().min(22) as f32;
+    (10.0 + 12.0 + 7.0 + n * 6.6 + 8.0 + 52.0).clamp(GALGO_MIN, GALGO_MAX)
+}
+
+/// La pastilla de una pestaña galgo (◆ y su nombre): workspaces y agentes. «! n» si alguno de los suyos te necesita y
+/// no la estás viendo. Clic la muestra, doble clic la renombra, clic derecho abre su menú y, con el puntero encima, ×
+/// la cierra (pide confirmar si tiene agentes vivos). Es destino de arrastre: un workspace soltado aquí pasa a ella.
+fn pastilla_galgo(app: &App, g: u32) -> Element<'_, Message> {
+    let activa = crate::galgos::activa(app) == Some(g) && !en_aparte(app);
+    let n = crate::galgos::necesitan(app, g);
+    let nombre = crate::galgos::nombre(app, g);
+    let ancho = ancho_galgo(app, g);
+    let clave_edicion = format!("{}{g}", crate::galgos::PREFIJO_RENOMBRAR);
+    let editando = app.renombrando.as_ref().filter(|(k, _)| *k == clave_edicion).map(|(_, t)| t.clone());
+    let encima = app.galgo_hover == Some(g);
+    let destino = app.destino_arrastre == Some(crate::Destino::Galgo(g));
+    let mut fila = row![text("◆").size(12.0).color(theme::acento()).font(theme::MONO)].spacing(7).align_y(Alignment::Center);
+    fila = fila.push(match &editando {
+        Some(t) => crate::edicion::campo(t, 12.5, ALTO - 6.0, app.seleccion_edicion, app.aviso_edicion, Message::EdicionDentro(true), Message::EdicionDentro(false)),
+        None => {
+            let max = ((ancho - 80.0) / 6.6).max(4.0) as usize;
+            text(sidebar::recortar(&nombre, max)).size(12.5).color(if activa { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None).into()
+        }
+    });
+    fila = fila.push(Space::with_width(Length::Fill));
     if n > 0 && !activa {
         fila = fila.push(
             container(text(format!("! {n}")).wrapping(iced::widget::text::Wrapping::None).size(10.5).color(theme::lateral()).font(iced::Font { weight: iced::font::Weight::Bold, ..theme::UI_FONT }))
                 .padding([1, 6])
                 .style(|_| container::Style { background: Some(Background::Color(theme::bloqueado())), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }),
         );
+    } else if encima && editando.is_none() {
+        fila = fila.push(mouse_area(container(text("×").size(14.0).color(theme::texto_suave())).width(Length::Fixed(16.0)).center_x(Length::Fixed(16.0))).on_press(Message::CerrarGalgo(g)));
     }
-    let fondo = if activa { Some(Background::Color(theme::superficie())) } else { None };
-    let borde = if activa { theme::borde() } else { Color::TRANSPARENT };
+    let fondo = if activa {
+        Some(Background::Color(theme::superficie()))
+    } else if encima || destino {
+        Some(Background::Color(theme::hover()))
+    } else {
+        None
+    };
+    let borde = if destino { theme::acento() } else if activa { theme::borde() } else { Color::TRANSPARENT };
     let caja = container(fila)
         .padding(iced::Padding { top: 0.0, right: 8.0, bottom: 0.0, left: 10.0 })
-        .width(Length::Fixed(GALGO_W))
+        .width(Length::Fixed(ancho))
         .height(Length::Fixed(ALTO))
         .center_y(Length::Fixed(ALTO))
-        .style(move |_| container::Style { background: fondo, border: Border { color: borde, width: 1.0, radius: 8.0.into() }, ..Default::default() });
-    let tip = if n > 0 { format!("Workspaces y agentes  ⌘1\n{n} te necesita{} · ⌘⇧J va", if n > 1 { "n" } else { "" }) } else { "Workspaces y agentes  ⌘1".to_string() };
-    iced::widget::tooltip(mouse_area(caja).on_press(Message::IrAGalgo), container(text(tip).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
+        .clip(true)
+        .style(move |_| container::Style { background: fondo, border: Border { color: borde, width: if destino { 1.5 } else { 1.0 }, radius: 8.0.into() }, ..Default::default() });
+    let area = mouse_area(caja)
+        .on_press(Message::GalgoPulsada(g))
+        .on_right_press(Message::AbrirMenu(crate::Menu::Galgo(g)))
+        .on_enter(Message::GalgoHover(Some(g)))
+        .on_exit(Message::GalgoHover(None));
+    if editando.is_some() || app.arrastre_agente.as_ref().is_some_and(|a| a.activo) {
+        return area.into();
+    }
+    let atajo = crate::galgos::visibles(app).iter().position(|x| *x == g).filter(|i| *i < 8).map(|i| format!("  ⌘{}", i + 1)).unwrap_or_default();
+    let mut tip = format!("◆ {nombre} · workspaces y agentes{atajo}");
+    if n > 0 {
+        tip.push_str(&format!("\n{n} te necesita{} · ⌘⇧J va", if n > 1 { "n" } else { "" }));
+    }
+    tip.push_str("\nDoble clic: renombrar · clic derecho: menú");
+    iced::widget::tooltip(area, container(text(tip).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
 }
 
 /// Las pestañas en la franja superior: ocupan el hueco que queda y arrastran la ventana por lo que no es pastilla.

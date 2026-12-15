@@ -35,6 +35,7 @@ mod prefs;
 mod fila;
 mod historia;
 mod desfase;
+mod galgos;
 mod medir;
 #[cfg(feature = "pruebas")]
 mod pruebas;
@@ -220,7 +221,7 @@ fn marco_para(app: &App) -> Marco {
     let dividida = focus_key(app).and_then(|k| app.layouts.active_tab(&k)).is_some_and(|t| matches!(t.root, layout::Node::Split { .. }));
     // Una pestaña aparte es una terminal completa: sin barra lateral.
     let lateral = app.sidebar && !en_aparte(app);
-    Marco { sidebar: lateral, rail: lateral && (app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel || app.window.0 <= RAIL_MAX_W), status: app.status || proyecto::hay_aviso(app), cabecera: dividida || maximized(app).is_some() }
+    Marco { sidebar: lateral, rail: lateral && (app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel || app.window.0 <= RAIL_MAX_W), status: app.status || proyecto::hay_aviso(app) || (!en_aparte(app) && vueltas_de_foco(app).is_some()), cabecera: dividida || maximized(app).is_some() }
 }
 
 /// Fija la geometría del marco según el estado de la app.
@@ -622,6 +623,18 @@ struct App {
     arrastre_pestana: Option<u32>,
     /// Pestañas aparte: el último panel enfocado dentro de la pestaña «galgo» (para volver a ella con ⌘1 o su pastilla).
     foco_galgo: Option<u32>,
+    /// Varias pestañas galgo (`galgos.rs`): la lista en su orden, la pestaña de cada workspace, la elegida sin panel
+    /// (estado vacío, o al pasar por encima arrastrando), si la única vacía se muestra y el último panel de cada una.
+    galgos: Vec<galgos::Galgo>,
+    galgo_de: BTreeMap<String, u32>,
+    galgo_vista: Option<u32>,
+    galgo_unica_visible: bool,
+    galgos_cargados: bool,
+    foco_por_galgo: std::collections::HashMap<u32, u32>,
+    /// Cerrar una pestaña galgo con agentes vivos: espera confirmación (Enter cierra, Esc cancela).
+    cerrar_galgo: Option<u32>,
+    /// Pastilla galgo bajo el puntero (muestra su ×).
+    galgo_hover: Option<u32>,
     /// ⌘⇧J: (de dónde, adónde) del último salto a un agente que te necesita; ⌘⇧J otra vez vuelve.
     volver_salto: Option<(u32, u32)>,
     /// ⌘⇧T: carpetas de las últimas pestañas aparte cerradas (la última al final).
@@ -873,6 +886,21 @@ enum Message {
     PestanaSobre(u32),
     /// Pestañas aparte: ir a la pestaña «galgo» (orquestación).
     IrAGalgo,
+    /// Varias pestañas galgo: ir a una (su último panel, o su estado vacío), crear una vacía (⌘⌥T), clic en su
+    /// pastilla (doble clic renombra), renombrar, cerrar (con confirmación si tiene agentes vivos) y mover workspaces.
+    IrAGalgoN(u32),
+    NuevaGalgo,
+    GalgoPulsada(u32),
+    RenombrarGalgo(u32),
+    CerrarGalgo(u32),
+    ConfirmarCerrarGalgo,
+    CancelarCerrarGalgo,
+    MoverWorkspaceAGalgo(String, u32),
+    MoverWorkspaceANuevaGalgo(String),
+    /// El puntero entra en (o sale de) la pastilla de una pestaña galgo (su ×; y destino de un arrastre).
+    GalgoHover(Option<u32>),
+    /// «Llevar a un workspace nuevo» en una pestaña galgo concreta.
+    LlevarANuevoEn(u32, u32),
     /// ⌘⇧J: al agente que te necesita (pestaña galgo, su workspace y su panel); otra vez, vuelve adonde estabas.
     SaltoAtencion,
     /// ⌘⇧T: reabre la última pestaña aparte cerrada (shell nuevo en su carpeta).
@@ -1148,6 +1176,24 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
             items.push(PaletteItem { label: format!("Mover la pestaña a «{visible}»"), detail: "proyecto".into(), message: Message::MoverPestana(k.clone()) });
         }
     }
+    // Pestañas galgo: ir a cada una, renombrarla y cerrarla; mover workspaces entre ellas.
+    for g in &app.galgos {
+        let n = galgos::paneles(app, g.id).len();
+        items.push(PaletteItem { label: format!("Ir a la pestaña galgo «{}»", g.nombre), detail: format!("pestaña galgo · {n} panel(es)"), message: Message::IrAGalgoN(g.id) });
+        items.push(PaletteItem { label: format!("Renombrar pestaña galgo «{}»", g.nombre), detail: "pestaña galgo".into(), message: Message::RenombrarGalgo(g.id) });
+        if galgos::visibles(app).contains(&g.id) {
+            items.push(PaletteItem { label: format!("Cerrar pestaña galgo «{}»", g.nombre), detail: "pestaña galgo".into(), message: Message::CerrarGalgo(g.id) });
+        }
+    }
+    if app.galgos.len() > 1 {
+        for k in app.explicit.keys() {
+            let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
+            let suya = galgos::de_workspace(app, k);
+            for g in app.galgos.iter().filter(|g| g.id != suya) {
+                items.push(PaletteItem { label: format!("Mover «{visible}» a la pestaña «{}»", g.nombre), detail: "workspace a otra pestaña galgo".into(), message: Message::MoverWorkspaceAGalgo(k.clone(), g.id) });
+            }
+        }
+    }
     for k in app.explicit.keys() {
         let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
         if let Some(ruta) = ruta_de_proyecto(app, k) {
@@ -1172,7 +1218,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     if proyecto::activa(app).is_some_and(|k| proyecto::paneles_de(app, &k).iter().any(|p| p.retomable)) {
         items.push(PaletteItem { label: "Retomar todos los agentes de este proyecto".into(), detail: "sesiones de Claude tras un reinicio".into(), message: Message::RetomarProyecto });
     }
-    let commands: [(&str, &str, Message); 37] = [
+    let commands: [(&str, &str, Message); 38] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -1183,6 +1229,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Nueva pestaña (terminal aparte)", "Cmd+T", Message::NewTab),
         ("Reabrir la pestaña cerrada", "Cmd+Shift+T", Message::ReabrirPestana),
         ("Ir a galgo (workspaces y agentes)", "Cmd+1", Message::IrAGalgo),
+        ("Pestaña galgo nueva", "Cmd+Opt+T", Message::NuevaGalgo),
         ("Ir al agente que te necesita (y volver)", "Cmd+Shift+J", Message::SaltoAtencion),
         ("Ir al workspace 1 (barra lateral)", "Opt+1 … Opt+9", Message::SelectProyecto(0)),
         ("Ir a la pestaña 1", "Cmd+1 … Cmd+9", Message::IrAPestana(0)),
@@ -1242,6 +1289,8 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
         (",", false) => Some(Message::OpenSettings),
         ("n", true) => Some(Message::OpenNewNamedWorkspace),
         ("a", true) => Some(Message::NuevaTerminalActiva),
+        // ⌘⌥T: pestaña galgo nueva, vacía. ⌘T: terminal aparte, como siempre.
+        ("t", false) if modifiers.alt() => Some(Message::NuevaGalgo),
         ("t", false) => Some(Message::NewTab),
         ("w", false) => Some(Message::CloseFocused),
         ("w", true) => Some(Message::CerrarProyectoEnfocado),
@@ -1313,6 +1362,15 @@ fn foco_inicial(panes: &[PaneInfo]) -> Option<u32> {
 /// el resto de atajos no actúa.
 fn shortcut_in_state(app: &App, key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
     let message = shortcut(key, modifiers)?;
+    // En el estado vacío de una pestaña galgo no hay panel a la vista: lo que actuaría sobre el panel enfocado (que es
+    // de otra pestaña) no hace nada, y ⌘W cierra esta pestaña galgo.
+    if let Some(g) = galgos::vacia_visible(app) {
+        return match message {
+            Message::CloseFocused => Some(Message::CerrarGalgo(g)),
+            Message::SplitFocused(_) | Message::OpenSearch | Message::ClearScreen | Message::CerrarProyectoEnfocado | Message::NuevaTerminalActiva | Message::RetomarFocused => None,
+            m => Some(m),
+        };
+    }
     if !overlay_owns_keyboard(app) {
         return Some(message);
     }
@@ -1740,6 +1798,8 @@ fn capa_modal(app: &App) -> bool {
         || app.papel_en_edicion.is_some()
         || app.nuevo_proyecto.is_some()
         || app.cerrar_proyecto.is_some()
+        || app.cerrar_galgo.is_some()
+        || galgos::vacia_visible(app).is_some()
         || app.confirm_close
         || app.palette.is_some()
         || app.settings.is_some()
@@ -1850,6 +1910,10 @@ pub enum Menu {
     Proyecto(u32),
     /// Terminal: clic derecho dentro del panel, cuando el programa no usa el ratón (o con Ctrl o Mayús).
     Terminal(u32),
+    /// Pestaña galgo: clic derecho en su pastilla (renombrar, cerrar).
+    Galgo(u32),
+    /// El «+» de la fila de arriba (clic derecho): terminal nueva o pestaña galgo nueva.
+    Mas,
 }
 
 /// Una fila de un menú: su texto, su atajo (si lo tiene), lo que ejecuta y cómo se pinta. `separador` pone una línea
@@ -1941,12 +2005,25 @@ fn items_menu(app: &App, m: Menu) -> Vec<Entrada> {
             // Pestaña aparte: «Llevar a» un workspace (o a uno nuevo con su carpeta). Panel de galgo: «Mover a» otro, o
             // «Sacar a pestaña». El proceso sigue vivo: solo cambia de sitio.
             let verbo = if aparte { "Llevar a" } else { "Mover a" };
-            for (i, k) in app.explicit.keys().filter(|k| actual.as_deref() != Some(k.as_str())).enumerate() {
-                let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
-                let e = entrada(format!("{verbo} «{visible}»"), Message::MoverPanelAProyecto(id, k.clone()));
-                items.push(if i == 0 { e.tras_linea() } else { e });
+            // Con varias pestañas galgo, los workspaces van agrupados por pestaña (cada grupo tras una línea, con el
+            // nombre de su pestaña), y «un workspace nuevo» pregunta en cuál.
+            let varias = app.galgos.len() > 1;
+            for g in app.galgos.clone() {
+                let mut primero = true;
+                for k in galgos::workspaces(app, g.id).into_iter().filter(|k| actual.as_deref() != Some(k.as_str())) {
+                    let visible = app.alias.get(&k).cloned().unwrap_or_else(|| k.clone());
+                    let etiqueta = if varias { format!("{verbo} «{visible}» · en «{}»", g.nombre) } else { format!("{verbo} «{visible}»") };
+                    let e = entrada(etiqueta, Message::MoverPanelAProyecto(id, k.clone()));
+                    items.push(if primero { e.tras_linea() } else { e });
+                    primero = false;
+                }
             }
-            if aparte {
+            if aparte && varias {
+                for (i, g) in app.galgos.clone().into_iter().enumerate() {
+                    let e = entrada(format!("Llevar a un workspace nuevo en «{}»", g.nombre), Message::LlevarANuevoEn(id, g.id));
+                    items.push(if i == 0 { e.tras_linea() } else { e });
+                }
+            } else if aparte {
                 items.push(entrada("Llevar a un workspace nuevo", Message::LlevarANuevo(id)));
             } else if actual.is_some() {
                 items.push(entrada("Sacar a pestaña", Message::SacarAPestana(id)).tras_linea());
@@ -1966,9 +2043,31 @@ fn items_menu(app: &App, m: Menu) -> Vec<Entrada> {
                 items.push(entrada("Copiar ruta", Message::CopiarTexto(ruta.clone())).tras_linea());
                 items.push(entrada("Mostrar en Finder", Message::MostrarEnFinder(ruta)));
             }
+            // Llevar el workspace entero a otra pestaña galgo (sus agentes siguen igual).
+            if let Some(key) = clave_de_proyecto(app, &nombre) {
+                let suya = galgos::de_workspace(app, &key);
+                let mut primero = true;
+                for g in app.galgos.clone().into_iter().filter(|g| g.id != suya) {
+                    let e = entrada(format!("Mover a la pestaña «{}»", g.nombre), Message::MoverWorkspaceAGalgo(key.clone(), g.id));
+                    items.push(if primero { e.tras_linea() } else { e });
+                    primero = false;
+                }
+                let e = entrada("Mover a una pestaña galgo nueva", Message::MoverWorkspaceANuevaGalgo(key));
+                items.push(if primero { e.tras_linea() } else { e });
+            }
             items.push(entrada("Cerrar proyecto", Message::CloseWorkspace(nombre)).tras_linea().peligrosa());
             items
         }
+        Menu::Galgo(g) => {
+            let vivos = galgos::vivos(app, g);
+            let cerrar = if vivos > 0 { format!("Cerrar pestaña galgo ({vivos} vivo{})", if vivos == 1 { "" } else { "s" }) } else { "Cerrar pestaña galgo".into() };
+            vec![
+                entrada("Renombrar…", Message::RenombrarGalgo(g)),
+                entrada("Pestaña galgo nueva", Message::NuevaGalgo).con_atajo("⌘⌥T").tras_linea(),
+                entrada(cerrar, Message::CerrarGalgo(g)).tras_linea().peligrosa(),
+            ]
+        }
+        Menu::Mas => vec![entrada("Terminal nueva", Message::NewTab).con_atajo("⌘T"), entrada("Pestaña galgo nueva", Message::NuevaGalgo).con_atajo("⌘⌥T")],
         Menu::Terminal(id) => {
             let mut items = Vec::new();
             if !seleccion_texto(app).is_empty() {
@@ -2551,6 +2650,24 @@ fn confirmar_papel(app: &mut App) {
 /// Guarda el nombre de un proyecto. Vacío o repetido entre los proyectos: se queda editando con el aviso.
 fn confirmar_proyecto(app: &mut App) {
     let Some((clave, texto)) = app.renombrando.clone() else { return };
+    // Una pestaña galgo: nombre no vacío y distinto de las otras pestañas galgo.
+    if let Some(g) = clave.strip_prefix(galgos::PREFIJO_RENOMBRAR).and_then(|n| n.parse::<u32>().ok()) {
+        let actual = galgos::nombre(app, g);
+        let otros: Vec<String> = app.galgos.iter().filter(|x| x.id != g).map(|x| x.nombre.clone()).collect();
+        match edicion::validar_proyecto(&texto, &actual, otros.iter().map(String::as_str)) {
+            Err(aviso) => app.aviso_edicion = Some(if aviso.starts_with("Ya hay") { "Ya hay una pestaña galgo con ese nombre" } else { aviso }),
+            Ok(nombre) => {
+                app.renombrando = None;
+                app.seleccion_edicion = false;
+                app.aviso_edicion = None;
+                if let Some(x) = app.galgos.iter_mut().find(|x| x.id == g) {
+                    x.nombre = nombre;
+                }
+                galgos::guardar(app);
+            }
+        }
+        return;
+    }
     let actual = app.alias.get(&clave).cloned().unwrap_or_else(|| clave.clone());
     let otros: Vec<String> = app
         .explicit
@@ -2802,8 +2919,13 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     if let Some(prev) = app.selected.filter(|p| *p != id) {
         app.panel_anterior = Some(prev);
     }
-    if app.panes.iter().find(|p| p.id == id).is_some_and(|p| !clave_de(app, p).is_empty()) {
+    if let Some(g) = app.panes.iter().find(|p| p.id == id).and_then(|p| galgos::de_panel(app, p)) {
         app.foco_galgo = Some(id);
+        app.foco_por_galgo.insert(g, id);
+    }
+    // Enfocar un panel deja el estado vacío de una pestaña galgo (salvo mientras se arrastra encima de otra).
+    if !galgos::arrastrando(app) {
+        app.galgo_vista = None;
     }
     app.selected = Some(id);
     app.layouts.focus(id);
@@ -2948,48 +3070,69 @@ pub fn columna(app: &App) -> Option<String> {
     proyecto::activa(app).filter(|k| !en_aparte(app) && app.layouts.active_tab(k).map_or(true, |t| t.root.ids().len() == 1 || maximized(app).is_some()))
 }
 
-/// ¿Se ve una pestaña aparte (y no la de galgo)?
-pub fn en_aparte(app: &App) -> bool {
+/// ¿El panel enfocado es de una pestaña aparte? (sin mirar si se ve una pestaña galgo vacía).
+pub fn en_aparte_foco(app: &App) -> bool {
     focus_key(app).as_deref() == Some(APARTE)
 }
 
-/// ¿Hay pestaña «galgo»? Solo si algún panel vive en un workspace: quien no orquesta agentes ve un terminal como Rex.
-pub fn galgo_visible(app: &App) -> bool {
-    app.panes.iter().any(|p| !clave_de(app, p).is_empty())
+/// ¿Se ve una pestaña aparte (y no una galgo)? Con una pestaña galgo vacía a la vista, no.
+pub fn en_aparte(app: &App) -> bool {
+    galgos::vacia_visible(app).is_none() && en_aparte_foco(app)
 }
 
-/// Árbol de la barra lateral: solo los workspaces (las pestañas aparte no salen en ella).
+/// ¿Hay alguna pestaña galgo en la fila? Quien no orquesta agentes ve un terminal como Rex.
+pub fn galgo_visible(app: &App) -> bool {
+    !galgos::visibles(app).is_empty()
+}
+
+/// Árbol de la barra lateral: los workspaces de la pestaña galgo que se ve (las aparte no salen en ella).
 pub fn arbol(app: &App) -> Vec<sidebar::Project<'_>> {
+    arbol_de(app, galgos::mostrada(app))
+}
+
+/// Árbol de los workspaces de la pestaña galgo `g`.
+pub fn arbol_de(app: &App, g: u32) -> Vec<sidebar::Project<'_>> {
+    let mut v = arbol_todo(app);
+    for p in &mut v {
+        p.workspaces.retain(|w| w.label.as_deref().is_some_and(|k| galgos::de_workspace(app, k) == g));
+    }
+    v.retain(|p| !p.workspaces.is_empty());
+    v
+}
+
+/// Árbol de todos los workspaces, de todas las pestañas galgo.
+pub fn arbol_todo(app: &App) -> Vec<sidebar::Project<'_>> {
     sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().filter(|p| p.name != sidebar::TERMINALES).collect()
 }
 
-/// Agentes de galgo que te necesitan (el «! n» de la pastilla galgo).
+/// Agentes de galgo que te necesitan, en todas las pestañas galgo.
 pub fn necesitan_en_galgo(app: &App) -> usize {
     app.panes.iter().filter(|p| !clave_de(app, p).is_empty() && p.status == Status::Blocked).count()
 }
 
-/// Posición en la fila de arriba de lo que se ve: 0 = galgo (si está), luego las pestañas aparte.
+/// Posición en la fila de arriba de lo que se ve: primero las pestañas galgo, luego las aparte.
 fn posicion_en_fila(app: &App) -> usize {
-    let g = usize::from(galgo_visible(app));
+    let visibles = galgos::visibles(app);
     if en_aparte(app) {
-        g + app.layouts.by_key.get(APARTE).map_or(0, |ws| ws.active)
+        visibles.len() + app.layouts.by_key.get(APARTE).map_or(0, |ws| ws.active)
     } else {
-        0
+        let g = galgos::mostrada(app);
+        visibles.iter().position(|x| *x == g).unwrap_or(0)
     }
 }
 
-/// Va a la posición `i` de la fila de arriba (galgo o una pestaña aparte).
+/// Va a la posición `i` de la fila de arriba (una pestaña galgo o una aparte).
 fn ir_a_posicion(app: &mut App, i: usize) -> Task<Message> {
-    let g = usize::from(galgo_visible(app));
-    if g == 1 && i == 0 {
-        return update(app, Message::IrAGalgo);
+    let visibles = galgos::visibles(app);
+    if let Some(g) = visibles.get(i) {
+        return update(app, Message::IrAGalgoN(*g));
     }
-    update(app, Message::SelectTabIn(APARTE.to_string(), i - g))
+    update(app, Message::SelectTabIn(APARTE.to_string(), i - visibles.len()))
 }
 
 /// Total de posiciones de la fila de arriba.
 fn largo_fila(app: &App) -> usize {
-    usize::from(galgo_visible(app)) + app.layouts.by_key.get(APARTE).map_or(0, |ws| ws.tabs.len())
+    galgos::visibles(app).len() + app.layouts.by_key.get(APARTE).map_or(0, |ws| ws.tabs.len())
 }
 
 /// Ordena `app.panes` según el orden de la barra lateral que fijó la persona (los que no están, al final, como venían).
@@ -3025,6 +3168,8 @@ pub struct Arrastre {
     pub activo: bool,
     /// Viene de una pestaña aparte (la fila de arriba) en vez de la barra lateral.
     pub de_pestana: bool,
+    /// Lo arrastrado es un workspace entero (su cabecera), no un agente: solo cae sobre una pestaña galgo.
+    pub ws: Option<String>,
 }
 
 /// Dónde caería un arrastre: delante de un agente, al final de un workspace (su cabecera) o en la fila de arriba.
@@ -3035,6 +3180,8 @@ pub enum Destino {
     Fila,
     /// Sobre el área de paneles de galgo: en un split junto a ese panel, del lado indicado.
     Panel(u32, Lado),
+    /// Sobre la pastilla de una pestaña galgo (un workspace arrastrado va a ella).
+    Galgo(u32),
 }
 
 /// Lado de un panel donde cae un agente soltado encima.
@@ -3102,12 +3249,27 @@ const UMBRAL_ARRASTRE: f32 = 5.0;
 fn soltar_arrastre(app: &mut App) -> Task<Message> {
     let arr = app.arrastre_agente.take();
     let destino = app.destino_arrastre.take();
+    // La pestaña galgo elegida al pasar por encima solo valía mientras se arrastraba.
+    if arr.as_ref().is_some_and(|a| a.activo) {
+        app.galgo_vista = None;
+    }
     let (Some(arr), Some(destino)) = (arr.filter(|a| a.activo), destino) else { return Task::none() };
+    if let Some(ws) = arr.ws.clone() {
+        // El clic que empezó el arrastre plegó o desplegó el workspace: se deshace (arrastrar no pliega).
+        let nombre = sidebar::split_label(Some(&ws)).0;
+        let abierto = proyecto_abierto(app, &nombre);
+        app.abiertos.insert(nombre, !abierto);
+        guardar_abiertos(app);
+        return match destino {
+            Destino::Galgo(g) => mover_workspace_a_galgo(app, &ws, g),
+            _ => Task::none(),
+        };
+    }
     let Some(p) = app.panes.iter().find(|p| p.id == arr.id).cloned() else { return Task::none() };
     let origen = clave_de(app, &p);
     match destino {
         Destino::Fila if !origen.is_empty() => update(app, Message::SacarAPestana(arr.id)),
-        Destino::Fila => Task::none(),
+        Destino::Fila | Destino::Galgo(_) => Task::none(),
         Destino::Antes(otro) => {
             let Some(q) = app.panes.iter().find(|q| q.id == otro).cloned() else { return Task::none() };
             let k = clave_de(app, &q);
@@ -4076,9 +4238,56 @@ fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
     // Con resultados sin leer, el diálogo ya ofreció descartarlos (`cerrar_proyecto_descarte`); sin ese permiso, el daemon se niega.
     let descartar = std::mem::take(&mut app.cerrar_proyecto_descarte);
     app.explicit.remove(&key);
+    if app.galgo_de.remove(&key).is_some() {
+        galgos::guardar(app);
+    }
     let ids: Vec<u32> = app.panes.iter().filter(|p| p.workspace.as_deref() == Some(key.as_str())).map(|p| p.id).collect();
     app.layouts.by_key.remove(&key);
     Task::batch(ids.into_iter().map(|id| send_request(Request::Kill { pane: id.to_string(), remove: true, descartar }, |_| Message::Echo)))
+}
+
+/// Cierra una pestaña galgo: sus workspaces se cierran (y sus paneles terminan) y la pestaña se quita; la última solo
+/// se oculta. Lo confirma antes la persona si tiene agentes vivos (`CerrarGalgo`).
+fn cerrar_galgo_confirmado(app: &mut App, g: u32) -> Task<Message> {
+    let mut tareas = Vec::new();
+    for key in galgos::workspaces(app, g) {
+        // El diálogo ya dijo que los resultados sin leer se descartan.
+        app.cerrar_proyecto_descarte = hay_resultado_sin_leer(app, &key);
+        tareas.push(cerrar_proyecto_confirmado(app, key));
+    }
+    let estaba = galgos::mostrada(app) == g && !en_aparte(app);
+    galgos::quitar(app, g);
+    // Si se veía, se pasa a la pestaña vecina (la galgo anterior, o la primera aparte).
+    if estaba {
+        let quedan = galgos::visibles(app);
+        let destino = quedan.iter().find_map(|x| galgos::panel_de_entrada(app, *x)).or_else(|| app.layouts.by_key.get(APARTE).and_then(|w| w.tabs.first()).map(|t| t.focus));
+        match destino {
+            Some(id) => tareas.push(select(app, id)),
+            None => app.galgo_vista = quedan.first().copied(),
+        }
+    }
+    Task::batch(tareas)
+}
+
+/// Lleva un workspace a otra pestaña galgo. Si tenía el panel enfocado, se queda en la pestaña de antes (en otro de sus
+/// paneles, o en su estado vacío): el workspace aparece en la otra, no salta la vista.
+fn mover_workspace_a_galgo(app: &mut App, key: &str, g: u32) -> Task<Message> {
+    let antes = galgos::mostrada(app);
+    let tenia_foco = focus_key(app).as_deref() == Some(key);
+    if galgos::de_workspace(app, key) == g {
+        return Task::none();
+    }
+    galgos::mover_workspace(app, key, g);
+    if !tenia_foco || antes == g {
+        return Task::none();
+    }
+    match galgos::panel_de_entrada(app, antes) {
+        Some(id) => select(app, id),
+        None => {
+            app.galgo_vista = Some(antes);
+            Task::none()
+        }
+    }
 }
 
 /// Lo que la ventana dice cuando el daemon la toma por otro programa (p. ej. un galgo-gui fuera de las carpetas de instalación).
@@ -4123,6 +4332,9 @@ fn update_medido(app: &mut App, message: Message) -> Task<Message> {
         None => task,
     };
     keep_focus_visible(app);
+    if galgos::asignar_nuevos(app) {
+        galgos::guardar(app);
+    }
     sync_chrome(app);
     persist_workspaces(app);
     task
@@ -4463,7 +4675,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RielPasa(nombre) => {
-            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo) {
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo && a.ws.is_none()) {
                 if let Some(n) = nombre.clone() {
                     app.destino_arrastre = Some(Destino::Proyecto(n));
                 }
@@ -4665,12 +4877,116 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             ir_a_posicion(app, i)
         }
         Message::IrAGalgo => {
-            let en_galgo = |app: &App, id: u32| app.panes.iter().any(|p| p.id == id && !clave_de(app, p).is_empty());
-            let destino = app.foco_galgo.filter(|id| en_galgo(app, *id)).or_else(|| arbol(app).first().and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id));
-            match destino {
-                Some(id) => select(app, id),
-                None => Task::none(),
+            let g = galgos::mostrada(app);
+            update(app, Message::IrAGalgoN(g))
+        }
+        Message::IrAGalgoN(g) => {
+            app.menu = None;
+            if !app.galgos.iter().any(|x| x.id == g) {
+                return Task::none();
             }
+            match galgos::panel_de_entrada(app, g) {
+                Some(id) => {
+                    app.galgo_vista = None;
+                    select(app, id)
+                }
+                // Sin workspaces: su estado vacío («Crea tu primer workspace»). El teclado no va a ningún panel.
+                None => {
+                    if galgos::visibles(app).contains(&g) || app.galgos.len() > 1 {
+                        app.galgo_vista = Some(g);
+                    }
+                    Task::none()
+                }
+            }
+        }
+        Message::NuevaGalgo => {
+            app.menu = None;
+            galgos::nueva(app);
+            Task::none()
+        }
+        Message::GalgoPulsada(g) => {
+            let clave = format!("galgo:{g}");
+            let doble = app.pill_click.as_ref().is_some_and(|(k, t)| *k == clave && t.elapsed() < std::time::Duration::from_millis(500));
+            if doble {
+                app.pill_click = None;
+                return update(app, Message::RenombrarGalgo(g));
+            }
+            let t = update(app, Message::IrAGalgoN(g));
+            app.pill_click = Some((clave, std::time::Instant::now()));
+            t
+        }
+        Message::RenombrarGalgo(g) => {
+            app.menu = None;
+            app.renombrando = Some((format!("{}{g}", galgos::PREFIJO_RENOMBRAR), galgos::nombre(app, g)));
+            empezar_edicion(app);
+            Task::none()
+        }
+        Message::CerrarGalgo(g) => {
+            app.menu = None;
+            if !app.galgos.iter().any(|x| x.id == g) {
+                return Task::none();
+            }
+            if galgos::paneles(app, g).is_empty() {
+                // Sin paneles: sus workspaces (vacíos) se olvidan y la pestaña se quita (la última, se oculta).
+                return cerrar_galgo_confirmado(app, g);
+            }
+            app.cerrar_galgo = Some(g);
+            Task::none()
+        }
+        Message::ConfirmarCerrarGalgo => match app.cerrar_galgo.take() {
+            Some(g) => cerrar_galgo_confirmado(app, g),
+            None => Task::none(),
+        },
+        Message::CancelarCerrarGalgo => {
+            app.cerrar_galgo = None;
+            Task::none()
+        }
+        Message::MoverWorkspaceAGalgo(key, g) => {
+            app.menu = None;
+            mover_workspace_a_galgo(app, &key, g)
+        }
+        Message::MoverWorkspaceANuevaGalgo(key) => {
+            app.menu = None;
+            let antes = galgos::mostrada(app);
+            let g = galgos::nueva(app);
+            app.galgo_vista = None;
+            let t = mover_workspace_a_galgo(app, &key, g);
+            // Se queda donde estaba: la pestaña nueva aparece en la fila con el workspace dentro.
+            if galgos::panel_de_entrada(app, antes).is_none() && app.galgos.iter().any(|x| x.id == antes) {
+                app.galgo_vista = Some(antes);
+            }
+            t
+        }
+        Message::GalgoHover(g) => {
+            app.galgo_hover = g;
+            // Arrastrando un agente: la barra lateral pasa a la pestaña galgo de encima (para soltarlo en uno de sus
+            // workspaces). Arrastrando un workspace: soltarlo aquí lo lleva a esta pestaña.
+            if let Some(a) = app.arrastre_agente.as_ref().filter(|a| a.activo) {
+                match g {
+                    Some(g) if a.ws.is_some() => app.destino_arrastre = Some(Destino::Galgo(g)),
+                    Some(g) => {
+                        app.galgo_vista = Some(g);
+                        app.destino_arrastre = Some(Destino::Galgo(g));
+                    }
+                    None => {
+                        if matches!(app.destino_arrastre, Some(Destino::Galgo(_))) {
+                            app.destino_arrastre = None;
+                        }
+                    }
+                }
+            }
+            Task::none()
+        }
+        Message::LlevarANuevoEn(id, g) => {
+            // El workspace nuevo va a la pestaña galgo elegida.
+            app.galgo_vista = None;
+            let antes = app.galgo_de.clone();
+            let t = update(app, Message::LlevarANuevo(id));
+            if let Some(k) = app.creado_para_mover.clone().filter(|k| !antes.contains_key(k)) {
+                app.galgo_de.insert(k, g);
+                galgos::guardar(app);
+            }
+            t
         }
         Message::SaltoAtencion => {
             // Vuelta: si seguimos en el agente al que se saltó, ⌘⇧J devuelve adonde estábamos.
@@ -4681,7 +4997,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 }
             }
             let espera = |p: &PaneInfo| proyecto::marca(p, app.attention.is_unread(p.id)) == proyecto::Marca::Espera;
-            let objetivo = arbol(app).iter().flat_map(|pr| pr.workspaces.iter().flat_map(|w| w.panes.iter())).find(|p| Some(p.id) != app.selected && espera(p)).map(|p| p.id);
+            // En cualquier pestaña galgo, en el orden de la fila: la pestaña cambia sola al enfocar el agente.
+            let orden: Vec<u32> = app.galgos.iter().map(|g| g.id).collect();
+            let objetivo = orden.iter().flat_map(|g| arbol_de(app, *g)).flat_map(|pr| pr.workspaces.into_iter().flat_map(|w| w.panes.into_iter())).find(|p| Some(p.id) != app.selected && espera(p)).map(|p| p.id);
             match objetivo {
                 Some(id) => {
                     app.volver_salto = app.selected.map(|o| (o, id));
@@ -4729,13 +5047,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::AgenteSobre(id) => {
-            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo) {
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo && a.ws.is_none()) {
                 app.destino_arrastre = Some(Destino::Antes(id));
             }
             Task::none()
         }
         Message::FilaSobre(dentro) => {
-            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo && !a.de_pestana) {
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo && !a.de_pestana && a.ws.is_none()) {
                 app.destino_arrastre = if dentro { Some(Destino::Fila) } else { None };
             }
             Task::none()
@@ -4749,8 +5067,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::PruebasFila => {
             let nombre = |id: u32| app.panes.iter().find(|p| p.id == id).map_or("?".to_string(), |p| p.name.clone());
             let mut fila: Vec<String> = Vec::new();
-            if galgo_visible(app) {
-                fila.push(if en_aparte(app) { "◆galgo".into() } else { "[◆galgo]".into() });
+            for g in galgos::visibles(app) {
+                let n = galgos::necesitan(app, g);
+                let t = format!("◆{}{}", galgos::nombre(app, g).replace(' ', "_"), if n > 0 { format!("(!{n})") } else { String::new() });
+                fila.push(if galgos::activa(app) == Some(g) && !en_aparte(app) { format!("[{t}]") } else { t });
             }
             for (_, id) in pestanas::del_espacio(app) {
                 let activa = en_aparte(app) && app.layouts.tab_de(id).contains(&app.selected.unwrap_or(0));
@@ -4779,12 +5099,21 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             update(app, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))))
         }
         Message::PruebasAgarrar(nombre) => {
+            // «ws:K»: la cabecera del workspace K (se arrastra entero).
+            if let Some(k) = nombre.strip_prefix("ws:") {
+                let Some(id) = app.panes.iter().find(|p| p.workspace.as_deref() == Some(k)).map(|p| p.id) else { return Task::none() };
+                app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: true, de_pestana: false, ws: Some(k.to_string()) });
+                return Task::none();
+            }
             let Some(id) = app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) else { return Task::none() };
             let de_pestana = app.layouts.key_of(id).as_deref() == Some(APARTE);
-            app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: true, de_pestana });
+            app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: true, de_pestana, ws: None });
             Task::none()
         }
         Message::PruebasSobre(tipo, nombre) => {
+            if tipo == "galgo" {
+                return update(app, Message::GalgoHover(nombre.parse().ok()));
+            }
             let id = app.panes.iter().find(|p| p.name == nombre).map(|p| p.id);
             app.destino_arrastre = match (tipo.as_str(), id) {
                 ("agente", Some(id)) => Some(Destino::Antes(id)),
@@ -6257,6 +6586,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.abiertos.insert(nombre.clone(), !abierto);
             guardar_abiertos(app);
             let tarea = select(app, id);
+            // Sostenido y movido unos px, la cabecera arrastra el workspace entero (a otra pestaña galgo de la fila).
+            if let Some(ws) = clave_de_proyecto(app, &nombre) {
+                app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: false, de_pestana: false, ws: Some(ws) });
+            }
             // El reloj del doble clic arranca al acabar este clic: lo que tarda enfocar no cuenta contra el segundo.
             app.pill_click = Some((nombre, std::time::Instant::now()));
             tarea
@@ -6271,7 +6604,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let tarea = select(app, id);
             app.pill_click = Some((clave, std::time::Instant::now()));
             // Un clic sostenido que se mueve unos px es arrastre (reordenar, mover de workspace, sacar a pestaña).
-            app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: false, de_pestana: false });
+            app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: false, de_pestana: false, ws: None });
             tarea
         }
         Message::PillPress(key) => {
@@ -6477,6 +6810,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         }
                         Task::none()
                     }
+                };
+            }
+            // Cerrar una pestaña galgo con agentes vivos: Enter confirma, Esc cancela; nada llega al terminal.
+            if app.cerrar_galgo.is_some() {
+                return match &key {
+                    Key::Named(Named::Enter) => update(app, Message::ConfirmarCerrarGalgo),
+                    Key::Named(Named::Escape) => update(app, Message::CancelarCerrarGalgo),
+                    _ => Task::none(),
                 };
             }
             // Cerrar un proyecto con paneles vivos: Enter confirma, Esc cancela; nada llega al terminal.
@@ -6786,7 +7127,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if app.arrastre_agente.is_none() {
                 if let Some(id) = app.arrastre_pestana {
                     if position.y > TABS_H {
-                        app.arrastre_agente = Some(Arrastre { id, desde: None, activo: true, de_pestana: true });
+                        app.arrastre_agente = Some(Arrastre { id, desde: None, activo: true, de_pestana: true, ws: None });
                     }
                 }
             }
@@ -6796,6 +7137,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 }
             }
             if app.arrastre_agente.as_ref().is_some_and(|a| a.activo) {
+                // Un workspace arrastrado solo cae en una pestaña galgo de la fila.
+                if app.arrastre_agente.as_ref().is_some_and(|a| a.ws.is_some()) {
+                    return Task::none();
+                }
                 // Sobre el área de paneles de galgo: en un split junto al panel de debajo, del lado más cercano.
                     match panel_y_lado(app, position) {
                         Some((id, lado)) => app.destino_arrastre = Some(Destino::Panel(id, lado)),
@@ -7390,21 +7735,25 @@ fn pausa_de_foco(app: &App) -> Option<String> {
     vueltas_de_foco(app).filter(|v| v.en_pausa).and_then(|v| v.workspace.clone())
 }
 
-/// Línea del ciclo bajo el aviso: «jefe · vuelta N/30 · turno de rev», o en pausa «jefe lleva 30 vueltas» con Seguir y Parar.
-fn aviso_ciclo(app: &App) -> Option<Element<'_, Message>> {
-    use iced::widget::{button, row, Space};
+/// Línea del ciclo en la barra inferior: «jefe · vuelta N/30 · turno de rev», o en pausa «jefe lleva 30 vueltas» con
+/// Seguir y Parar. Va en la barra (que se muestra mientras haya ciclo), nunca encima de la terminal: antes se apilaba
+/// sobre su primera línea y se leían dos textos encimados.
+pub fn ciclo_barra(app: &App) -> Option<Element<'_, Message>> {
+    use iced::widget::row;
     use iced::Alignment;
+    if galgos::vacia_visible(app).is_some() || en_aparte(app) {
+        return None;
+    }
     let v = vueltas_de_foco(app)?;
     let turno = (!v.turno.is_empty()).then(|| v.turno.join(", "));
     let linea = ciclo_texto(v.jefe.as_deref().unwrap_or(""), v.vuelta, v.limite, turno.as_deref(), v.en_pausa);
-    let mut fila = row![text(linea).size(theme::BODY_SIZE).color(theme::texto())].spacing(12).align_y(Alignment::Center);
+    let color = if v.en_pausa { theme::bloqueado() } else { theme::texto_suave() };
+    let mut fila = row![text(linea).size(theme::SMALL_SIZE).color(color).wrapping(iced::widget::text::Wrapping::None)].spacing(8).align_y(Alignment::Center);
     if let (true, Some(ws)) = (v.en_pausa, v.workspace.clone()) {
-        fila = fila.push(Space::with_width(Length::Fill));
-        fila = fila.push(button(text("Seguir  ⌘⇧S").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws.clone(), accion: "seguir".into() }).padding([4, 10]));
-        fila = fila.push(button(text("Parar  ⌘⇧P").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws, accion: "parar".into() }).padding([4, 10]));
+        fila = fila.push(theme::btn(text("Seguir  ⌘⇧S").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws.clone(), accion: "seguir".into() }).padding([1, 8]));
+        fila = fila.push(theme::btn(text("Parar  ⌘⇧P").size(theme::SMALL_SIZE)).on_press(Message::AccionVueltas { workspace: ws, accion: "parar".into() }).padding([1, 8]));
     }
-    // Sobre el terminal, no sobre la barra lateral: el margen izquierdo es el de la columna del terminal.
-    Some(container(fila).padding(iced::Padding { top: 6.0, bottom: 6.0, left: 12.0, right: 12.0 }).width(Length::Fill).into())
+    Some(fila.into())
 }
 
 fn aviso_equipo(app: &App) -> Element<'_, Message> {
@@ -7530,9 +7879,11 @@ fn view_medida(app: &App) -> Element<'_, Message> {
         // Un proyecto con nombre enseña su vista (equipo, aviso y terminal en columna); el resto, el área de paneles.
         // Pestaña aparte: su terminal completa (con sus splits). Pestaña galgo: el workspace elegido en la barra lateral.
         // Un workspace con split (⌘D o un agente soltado encima) se ve como área de paneles, con todos a la vez.
-        let area: Element<'_, Message> = match columna(app) {
-            Some(key) => proyecto::vista(app, &key),
-            None => chrome::layout_view(app),
+        let area: Element<'_, Message> = match (galgos::vacia_visible(app), columna(app)) {
+            // Una pestaña galgo sin workspaces: su estado vacío.
+            (Some(g), _) => chrome::galgo_vacia(app, g),
+            (None, Some(key)) => proyecto::vista(app, &key),
+            (None, None) => chrome::layout_view(app),
         };
         let area = chrome::con_oferta(app, area);
         let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::fondo()))];
@@ -7553,10 +7904,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     };
     let cuerpo_tarjetas: Element<'_, Message> = row![lateral, main].height(Length::Fill).into();
     let cuerpo = column![chrome::top_bar(app), cuerpo_tarjetas];
-    let mut avisos_col = column![aviso_version(app), aviso_equipo(app)];
-    if let Some(ciclo) = aviso_ciclo(app) {
-        avisos_col = avisos_col.push(ciclo);
-    }
+    let avisos_col = column![aviso_version(app), aviso_equipo(app)];
     // Los avisos viven dentro del área de la terminal: ni bajo el riel ni en el margen de la ventana.
     let avisos = container(avisos_col)
         .width(Length::Fill)
@@ -7580,6 +7928,9 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     }
     if let Some(key) = app.cerrar_proyecto.as_deref() {
         return chrome::floating(base, chrome::cerrar_proyecto_panel(app, key), 420.0, Message::CancelCloseWorkspace);
+    }
+    if let Some(g) = app.cerrar_galgo {
+        return chrome::floating(base, chrome::cerrar_galgo_panel(app, g), 440.0, Message::CancelarCerrarGalgo);
     }
     if let Some(borrador) = app.nuevo_proyecto.as_ref() {
         let panel = nuevo_proyecto_ui::panel(app, borrador);
@@ -10024,12 +10375,12 @@ mod tests {
         let json = serde_json::json!([{"workspace": "proj/main", "vuelta": 30, "limite": 30, "en_pausa": true, "jefe": "jefe", "turno": []}]);
         let _ = update(&mut app, Message::VueltasLeidas(Ok(json)));
         assert_eq!(pausa_de_foco(&app).as_deref(), Some("proj/main"), "en pausa: ⌘⇧S y ⌘⇧P tienen destino");
-        assert!(aviso_ciclo(&app).is_some(), "la línea del ciclo se muestra");
+        assert!(ciclo_barra(&app).is_some(), "la línea del ciclo se muestra");
         // Sin pausa (vuelta 12, turno de rev): no hay destino de Seguir/Parar, pero sí la línea.
         let json = serde_json::json!([{"workspace": "proj/main", "vuelta": 12, "limite": 30, "en_pausa": false, "jefe": "jefe", "turno": ["rev"]}]);
         let _ = update(&mut app, Message::VueltasLeidas(Ok(json)));
         assert_eq!(pausa_de_foco(&app), None, "sin pausa no hay destino");
-        assert!(aviso_ciclo(&app).is_some());
+        assert!(ciclo_barra(&app).is_some());
         assert_eq!(app.vueltas[0].turno, vec!["rev".to_string()]);
     }
 
@@ -11994,13 +12345,13 @@ mod aparte_tests {
         assert_eq!(app.destino_arrastre, Some(Destino::Panel(3, Lado::Izq)), "el panel y el lado bajo el puntero");
         assert!(rect_destino(&app).is_some_and(|z| z.x == r.x && z.w < r.w), "se realza la mitad izquierda");
         // Soltar sobre sí mismo no hace nada; se suelta coord sobre plan, a la derecha.
-        app.arrastre_agente = Some(Arrastre { id: 2, desde: None, activo: true, de_pestana: false });
+        app.arrastre_agente = Some(Arrastre { id: 2, desde: None, activo: true, de_pestana: false, ws: None });
         app.destino_arrastre = Some(Destino::Panel(3, Lado::Der));
         let _ = soltar_arrastre(&mut app);
         assert_eq!(app.layouts.active_tab("nexo").unwrap().root.ids(), [3, 2], "plan | coord");
         assert_eq!(app.selected, Some(2));
         // jefe (boda) soltado encima de coord: se mueve a nexo con el mismo proceso y queda arriba.
-        app.arrastre_agente = Some(Arrastre { id: 1, desde: None, activo: true, de_pestana: false });
+        app.arrastre_agente = Some(Arrastre { id: 1, desde: None, activo: true, de_pestana: false, ws: None });
         app.destino_arrastre = Some(Destino::Panel(2, Lado::Arriba));
         let _ = soltar_arrastre(&mut app);
         assert_eq!(app.mover_pendiente, Some(("nexo".into(), 1)));
@@ -12104,5 +12455,263 @@ mod presentacion_tests {
         assert!(!presentacion_segura("fifo_relaxed"), "puede no existir en la superficie y abortar");
         assert!(!presentacion_segura("mailbox"));
         assert!(!presentacion_segura("immediate"));
+    }
+}
+
+#[cfg(test)]
+mod varias_galgo_tests {
+    use super::*;
+    use crate::tests::pane_info;
+
+    fn en(id: u32, nombre: &str, ws: Option<&str>) -> PaneInfo {
+        let mut p = pane_info(id, nombre, Status::Idle);
+        p.workspace = ws.map(str::to_string);
+        p.cwd = Some(std::env::temp_dir().to_string_lossy().into_owned());
+        p
+    }
+
+    fn prefs_temp(etiqueta: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("galgo-varias-{etiqueta}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("gui-prefs.json");
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    /// El estado de main: dos workspaces (boda: jefe; nexo: coord, plan) y una aparte (shell), foco en coord.
+    fn app_de_main() -> App {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut app = App { window: (1200.0, 800.0), ..Default::default() };
+        app.explicit.insert("boda".into(), tmp.clone());
+        app.explicit.insert("nexo".into(), tmp);
+        app.panes = vec![en(1, "jefe", Some("boda")), en(2, "coord", Some("nexo")), en(3, "plan", Some("nexo")), en(4, "shell", None)];
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        app.ws_restored = true;
+        let _ = update(&mut app, Message::Select(2));
+        app
+    }
+
+    fn nombres_barra(app: &App) -> Vec<String> {
+        arbol(app).iter().map(|p| p.name.clone()).collect()
+    }
+
+    fn tecla(c: &str, m: keyboard::Modifiers) -> Message {
+        Message::Event(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character(c.into()),
+            modified_key: Key::Character(c.into()),
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: m,
+            text: Some(c.into()),
+        }))
+    }
+
+    /// ⌘⌥T crea una pestaña galgo vacía y la muestra con su estado vacío; ⌘T sigue creando una terminal aparte.
+    /// En el estado vacío, lo que se escribe no llega al panel de detrás y ⌘W cierra la pestaña galgo.
+    #[test]
+    fn cmd_opt_t_crea_una_galgo_vacia_y_cmd_t_una_terminal() {
+        assert!(matches!(shortcut(&Key::Character("t".into()), keyboard::Modifiers::COMMAND), Some(Message::NewTab)));
+        assert!(matches!(shortcut(&Key::Character("t".into()), keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT), Some(Message::NuevaGalgo)));
+        let mut app = app_de_main();
+        assert_eq!(galgos::visibles(&app), vec![1]);
+        let _ = update(&mut app, tecla("t", keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT));
+        assert_eq!(galgos::visibles(&app), vec![1, 2]);
+        assert_eq!(galgos::nombre(&app, 2), "galgo 2");
+        assert_eq!(galgos::vacia_visible(&app), Some(2), "se ve su estado vacío");
+        assert!(!en_aparte(&app));
+        assert!(nombres_barra(&app).is_empty(), "su barra lateral está vacía");
+        assert_eq!(app.selected, Some(2), "el foco del teclado no cambia de panel…");
+        assert!(capa_modal(&app), "…pero nada de lo que se escribe llega a él");
+        assert!(matches!(shortcut_in_state(&app, &Key::Character("w".into()), keyboard::Modifiers::COMMAND), Some(Message::CerrarGalgo(2))));
+        assert!(shortcut_in_state(&app, &Key::Character("d".into()), keyboard::Modifiers::COMMAND).is_none(), "⌘D no divide un panel que no se ve");
+        // ⌘T desde aquí: terminal aparte, como siempre (sin workspace).
+        match peticion_pestana(&app) {
+            Request::Spawn { workspace, suelto, .. } => assert!(workspace.is_none() && suelto),
+            otra => panic!("{otra:?}"),
+        }
+        // Un workspace creado aquí va a esta pestaña galgo.
+        app.explicit.insert("personal".into(), "/tmp".into());
+        let _ = update(&mut app, Message::Echo);
+        assert_eq!(galgos::de_workspace(&app, "personal"), 2);
+        assert_eq!(galgos::de_workspace(&app, "nexo"), 1);
+        app.panes.push(en(5, "nota", Some("personal")));
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let _ = update(&mut app, Message::Select(5));
+        assert_eq!(galgos::vacia_visible(&app), None);
+        assert_eq!(nombres_barra(&app), ["personal"], "cada pestaña galgo, sus workspaces");
+        let _ = update(&mut app, Message::IrAGalgoN(1));
+        assert_eq!(nombres_barra(&app), ["boda", "nexo"]);
+        assert_eq!(app.selected, Some(2), "vuelve al último panel de esa pestaña");
+        // ⌥1 es el primer workspace de la pestaña galgo que se ve.
+        let _ = update(&mut app, Message::IrAGalgoN(2));
+        let _ = update(&mut app, Message::SelectProyecto(0));
+        assert_eq!(app.selected, Some(5));
+    }
+
+    /// Doble clic en la pastilla renombra con el campo de edición; vacío o repetido no se guarda.
+    #[test]
+    fn renombrar_una_galgo() {
+        let mut app = app_de_main();
+        let _ = update(&mut app, Message::NuevaGalgo);
+        let _ = update(&mut app, Message::GalgoPulsada(2));
+        assert!(app.renombrando.is_none(), "un clic solo la muestra");
+        let _ = update(&mut app, Message::GalgoPulsada(2));
+        let clave = format!("{}2", galgos::PREFIJO_RENOMBRAR);
+        assert_eq!(app.renombrando, Some((clave.clone(), "galgo 2".into())));
+        app.renombrando = Some((clave.clone(), "galgo".into()));
+        confirmar_proyecto(&mut app);
+        assert!(app.renombrando.is_some() && app.aviso_edicion.is_some(), "repetido: sigue editando con aviso");
+        app.renombrando = Some((clave, "personal".into()));
+        confirmar_proyecto(&mut app);
+        assert!(app.renombrando.is_none());
+        assert_eq!(galgos::nombre(&app, 2), "personal");
+        assert!(items_menu(&app, Menu::Galgo(2)).iter().any(|e| e.etiqueta == "Renombrar…"), "clic derecho → Renombrar");
+    }
+
+    /// Cerrar: sin agentes se quita sin preguntar; con agentes vivos pide confirmar (diciendo cuántos) y, confirmado,
+    /// cierra sus workspaces. La última pestaña galgo vacía se oculta.
+    #[test]
+    fn cerrar_con_y_sin_agentes() {
+        let mut app = app_de_main();
+        let _ = update(&mut app, Message::NuevaGalgo);
+        let _ = update(&mut app, Message::CerrarGalgo(2));
+        assert_eq!(app.cerrar_galgo, None, "vacía: sin confirmación");
+        assert_eq!(galgos::visibles(&app), vec![1]);
+        assert_eq!(galgos::vacia_visible(&app), None);
+        // Con agentes: «nexo» pasa a una galgo nueva y se intenta cerrar.
+        let _ = update(&mut app, Message::MoverWorkspaceANuevaGalgo("nexo".into()));
+        let g = app.galgos.last().unwrap().id;
+        assert_eq!(galgos::workspaces(&app, g), ["nexo"]);
+        assert_eq!(galgos::vivos(&app, g), 2);
+        assert!(items_menu(&app, Menu::Galgo(g)).iter().any(|e| e.etiqueta == "Cerrar pestaña galgo (2 vivos)"));
+        let _ = update(&mut app, Message::CerrarGalgo(g));
+        assert_eq!(app.cerrar_galgo, Some(g), "pide confirmar");
+        let _ = update(&mut app, Message::CancelarCerrarGalgo);
+        assert!(app.explicit.contains_key("nexo") && app.galgos.iter().any(|x| x.id == g), "cancelar no toca nada");
+        let _ = update(&mut app, Message::CerrarGalgo(g));
+        let _ = update(&mut app, Message::ConfirmarCerrarGalgo);
+        assert!(!app.explicit.contains_key("nexo"), "su workspace se cierra");
+        assert!(!app.galgos.iter().any(|x| x.id == g));
+        assert!(app.explicit.contains_key("boda"), "lo de las otras pestañas sigue");
+        // La única que queda, sin workspaces: se oculta (como hoy).
+        let _ = update(&mut app, Message::CerrarGalgo(1));
+        let _ = update(&mut app, Message::ConfirmarCerrarGalgo);
+        app.panes.retain(|p| p.workspace.is_none());
+        assert!(galgos::visibles(&app).is_empty());
+        assert_eq!(app.galgos.len(), 1);
+    }
+
+    /// Migración desde el estado de main (sin `pestanas_galgo` en las preferencias): todo queda en la primera
+    /// pestaña galgo, «galgo», sin perder nada; y lo nuevo (orden, nombres, qué workspace va en cuál) vuelve al reiniciar.
+    #[test]
+    fn migracion_y_recordar_al_reiniciar() {
+        let prefs_path = prefs_temp("rei");
+        let panes = vec![en(1, "jefe", Some("boda")), en(2, "coord", Some("nexo")), en(3, "plan", Some("nexo")), en(4, "shell", None)];
+        let mut app = App { prefs_path: Some(prefs_path.clone()), ..Default::default() };
+        app.explicit.insert("boda".into(), "/tmp".into());
+        app.explicit.insert("nexo".into(), "/tmp".into());
+        let _ = update(&mut app, Message::Panes(Ok(panes.clone())));
+        assert_eq!(app.galgos, vec![galgos::Galgo { id: 1, nombre: "galgo".into() }]);
+        assert_eq!(galgos::workspaces(&app, 1), ["boda", "nexo"]);
+        assert_eq!(galgos::visibles(&app), vec![1]);
+        // Dos pestañas: «nexo» va a la segunda, que se llama «trabajo».
+        let _ = update(&mut app, Message::MoverWorkspaceANuevaGalgo("nexo".into()));
+        let g = app.galgos.last().unwrap().id;
+        app.renombrando = Some((format!("{}{g}", galgos::PREFIJO_RENOMBRAR), "trabajo".into()));
+        confirmar_proyecto(&mut app);
+        persist_workspaces(&mut app);
+        let mut nueva = App { prefs_path: Some(prefs_path.clone()), ..Default::default() };
+        nueva.explicit.insert("boda".into(), "/tmp".into());
+        nueva.explicit.insert("nexo".into(), "/tmp".into());
+        let _ = update(&mut nueva, Message::Panes(Ok(panes)));
+        assert_eq!(nueva.galgos, app.galgos, "orden y nombres");
+        assert_eq!(galgos::de_workspace(&nueva, "nexo"), g);
+        assert_eq!(galgos::de_workspace(&nueva, "boda"), 1);
+        let _ = std::fs::remove_dir_all(prefs_path.parent().unwrap());
+    }
+
+    /// ⌘⇧J salta al agente que te necesita aunque esté en otra pestaña galgo (la pastilla de esa pestaña dice «! 1»
+    /// mientras tanto) y ⌘⇧J otra vez vuelve.
+    #[test]
+    fn cmd_shift_j_entre_pestanas_galgo() {
+        let mut app = app_de_main();
+        let _ = update(&mut app, Message::MoverWorkspaceANuevaGalgo("boda".into()));
+        let g = app.galgos.last().unwrap().id;
+        app.panes.iter_mut().find(|p| p.id == 1).unwrap().status = Status::Blocked;
+        assert_eq!(galgos::necesitan(&app, g), 1, "«! 1» en la otra pestaña galgo");
+        assert_eq!(galgos::necesitan(&app, 1), 0);
+        let _ = update(&mut app, Message::Select(4));
+        assert!(en_aparte(&app));
+        let _ = update(&mut app, Message::Select(2));
+        let _ = update(&mut app, Message::SaltoAtencion);
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(galgos::mostrada(&app), g, "la pestaña galgo cambia sola");
+        assert_eq!(nombres_barra(&app), ["boda"]);
+        let _ = update(&mut app, Message::SaltoAtencion);
+        assert_eq!(app.selected, Some(2), "y vuelve");
+        assert_eq!(galgos::mostrada(&app), 1);
+    }
+
+    /// ⌘1, ⌘2 = pestañas galgo; ⌘3… las aparte; ⌘] da la vuelta.
+    #[test]
+    fn la_fila_numera_galgos_y_aparte() {
+        let mut app = app_de_main();
+        let _ = update(&mut app, Message::MoverWorkspaceANuevaGalgo("boda".into()));
+        assert_eq!(largo_fila(&app), 3);
+        let _ = update(&mut app, Message::IrAPestana(1));
+        assert_eq!(app.selected, Some(1), "⌘2: la segunda pestaña galgo");
+        let _ = update(&mut app, Message::IrAPestana(2));
+        assert_eq!(app.selected, Some(4), "⌘3: la primera aparte");
+        let _ = update(&mut app, Message::NextTab(1));
+        assert_eq!(galgos::mostrada(&app), 1, "⌘] da la vuelta a la primera galgo");
+        assert!(!en_aparte(&app));
+    }
+
+    /// «Llevar a un workspace…» agrupa por pestaña galgo, y «nuevo» pregunta en cuál.
+    #[test]
+    fn llevar_a_agrupa_por_pestana() {
+        let mut app = app_de_main();
+        let _ = update(&mut app, Message::MoverWorkspaceANuevaGalgo("boda".into()));
+        let etiquetas: Vec<String> = items_menu(&app, Menu::Contexto(4)).into_iter().map(|e| e.etiqueta).collect();
+        let pos = |t: &str| etiquetas.iter().position(|e| e == t).unwrap_or_else(|| panic!("falta {t}: {etiquetas:?}"));
+        assert!(pos("Llevar a «nexo» · en «galgo»") < pos("Llevar a «boda» · en «galgo 2»"));
+        pos("Llevar a un workspace nuevo en «galgo»");
+        pos("Llevar a un workspace nuevo en «galgo 2»");
+        let _ = update(&mut app, Message::LlevarANuevoEn(4, 2));
+        let nuevo = app.creado_para_mover.clone().expect("workspace nuevo");
+        assert_eq!(galgos::de_workspace(&app, &nuevo), 2);
+    }
+
+    /// Arrastrar la cabecera de un workspace y soltarla sobre otra pestaña galgo de la fila lo lleva a ella (sin
+    /// plegarlo). La vista se queda en la pestaña de antes.
+    #[test]
+    fn arrastrar_un_workspace_a_otra_galgo() {
+        let mut app = app_de_main();
+        let _ = update(&mut app, Message::NuevaGalgo);
+        let _ = update(&mut app, Message::IrAGalgoN(1));
+        app.pointer = Some(iced::Point::new(50.0, 100.0));
+        let abierto = proyecto_abierto(&app, "nexo");
+        let _ = update(&mut app, Message::BarraClicProyecto("nexo".into(), 2));
+        let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(60.0, 40.0) })));
+        assert!(app.arrastre_agente.as_ref().is_some_and(|a| a.activo && a.ws.as_deref() == Some("nexo")));
+        let _ = update(&mut app, Message::GalgoHover(Some(2)));
+        assert_eq!(app.destino_arrastre, Some(Destino::Galgo(2)));
+        let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))));
+        assert_eq!(galgos::de_workspace(&app, "nexo"), 2);
+        assert_eq!(proyecto_abierto(&app, "nexo"), abierto, "arrastrar no pliega");
+        assert_eq!(galgos::mostrada(&app), 1, "la vista se queda donde estaba");
+        assert_eq!(nombres_barra(&app), ["boda"]);
+    }
+
+    /// El ciclo del jefe («shell-4 · vuelta 1/30 · turno de programmer») va en la barra inferior, que se muestra
+    /// mientras dure; ya no se apila sobre la primera línea de la terminal.
+    #[test]
+    fn el_ciclo_va_en_la_barra_inferior() {
+        let mut app = app_de_main();
+        app.vueltas = vec![galgo_proto::VueltasInfo { workspace: Some("nexo".into()), jefe: Some("shell-4".into()), vuelta: 1, limite: 30, turno: vec!["programmer".into()], en_pausa: false }];
+        assert!(ciclo_barra(&app).is_some());
+        assert!(marco_para(&app).status, "la barra inferior se muestra mientras hay ciclo");
+        let _ = update(&mut app, Message::Select(4));
+        assert!(ciclo_barra(&app).is_none(), "en una aparte no");
     }
 }
