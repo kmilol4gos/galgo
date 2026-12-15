@@ -98,6 +98,19 @@ pub fn terminal(app: &crate::App) -> El<'_> {
         )
     }))
     .spacing(6);
+    let meta = row(ajustes::OptionMeta::TODAS.iter().map(|o| {
+        opcion(
+            match o {
+                ajustes::OptionMeta::Ninguna => "Ninguna".into(),
+                ajustes::OptionMeta::Izquierda => "Izquierda".into(),
+                ajustes::OptionMeta::Derecha => "Derecha".into(),
+                ajustes::OptionMeta::Ambas => "Ambas".into(),
+            },
+            t.option_meta == *o,
+            Message::AjustesOptionMeta(o.clave().to_string()),
+        )
+    }))
+    .spacing(6);
     column![
         vista,
         tarjeta(column![titulo("Fuente"), scrollable(lista).height(Length::Fixed(180.0)), nota("Las preferidas primero. El cambio es inmediato y el terminal se recalcula.")].spacing(8)),
@@ -111,7 +124,13 @@ pub fn terminal(app: &crate::App) -> El<'_> {
             titulo("Cursor"),
             fila("Forma", forma.into()),
             fila("Parpadeo", parpadeo),
-            nota("El parpadeo y el subrayado ya se dibujan. La barra se guarda y, por ahora, se dibuja como bloque."),
+            nota("Si el programa pide otra forma (vim en modo inserción, por ejemplo), manda la suya mientras la pida."),
+        ]
+        .spacing(10)),
+        tarjeta(column![
+            titulo("Teclado"),
+            fila("Option como Meta", meta.into()),
+            nota("Con Meta, Option+letra manda ESC y la letra (Alt en emacs, readline, vim). Sin él, Option compone caracteres (Option+2 es «@» en teclado español), como Terminal.app."),
         ]
         .spacing(10)),
         tarjeta(column![

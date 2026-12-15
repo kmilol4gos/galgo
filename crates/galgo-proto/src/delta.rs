@@ -80,7 +80,7 @@ mod tests {
             cols: 20,
             cursor: (0, 0),
             cursor_hidden: false,
-            lines: filas.iter().map(|t| if t.is_empty() { vec![] } else { vec![Run { t: t.to_string(), fg: crate::Color::Default, bg: crate::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false }] }).collect(),
+            lines: filas.iter().map(|t| if t.is_empty() { vec![] } else { vec![Run { t: t.to_string(), fg: crate::Color::Default, bg: crate::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() }] }).collect(),
             scrollback: 0,
             scrollback_max: 0,
             bracketed_paste: false,
@@ -91,6 +91,7 @@ mod tests {
             portapapeles: None,
             historia: None,
             epoca: 0,
+            ..Default::default()
         }
     }
 

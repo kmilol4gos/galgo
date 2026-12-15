@@ -258,6 +258,35 @@ fn recargar_temas(app: &mut App) {
 fn aplicar_tema_de_ajustes(a: &ajustes::Ajustes, lista: &[temas::Tema]) {
     let tema = temas::elegir(lista, &a.tema.nombre, a.tema.acento.as_deref());
     theme::aplicar(theme::Paleta::de_tema(&tema));
+    enviar_colores_terminal();
+}
+
+/// Colores del terminal del tema activo, en el formato del protocolo.
+fn colores_terminal() -> galgo_proto::ColoresTerminal {
+    let p = theme::paleta();
+    let rgb = |c: iced::Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        (r, g, b)
+    };
+    galgo_proto::ColoresTerminal {
+        texto: rgb(p.term_fg),
+        fondo: rgb(p.term_bg),
+        cursor: rgb(p.term_cursor),
+        ansi: p.ansi.iter().map(|c| rgb(*c)).collect(),
+    }
+}
+
+/// El daemon responde con estos colores a las consultas de color de los programas (OSC 10/11/4: neovim y fish eligen
+/// fondo claro u oscuro). Se mandan al cambiar de tema y al reconectar (un daemon nuevo empieza con los oscuros).
+fn enviar_colores_terminal() {
+    if cfg!(test) {
+        return;
+    }
+    // Aparte de `outbox`: un daemon anterior no conoce la petición y ese error no debe salir en la barra.
+    let req = Request::ColoresTerminal { colores: colores_terminal() };
+    std::thread::spawn(move || {
+        let _ = request(req);
+    });
 }
 
 /// ¿Puede esta ejecución escribir ajustes.toml? Los tests nunca; la GUI de pruebas solo si se le aparta el archivo.
@@ -575,6 +604,8 @@ struct App {
     team_trust: serde_json::Value,
     /// Modificadores del teclado (para Cmd+clic) y el último clic (para doble y triple clic: celda, instante, n).
     mods: keyboard::Modifiers,
+    /// Qué Option está pulsada: `Some(true)` la derecha (para «Option como Meta» por lado).
+    option_derecha: Option<bool>,
     clicks: Option<(Cell, std::time::Instant, u8)>,
     /// Barra lateral y barra de estado visibles (por defecto, ocultas: terminal primero). Se recuerdan en las preferencias.
     sidebar: bool,
@@ -1084,6 +1115,7 @@ enum Message {
     AjustesLigaduras(bool),
     AjustesCursorEstilo(String),
     AjustesParpadeo(bool),
+    AjustesOptionMeta(String),
     /// Ajustes > Temas: acento del tema activo. Ajustes > Interfaz: densidad y reducir movimiento.
     AjustesAcento(String),
     AjustesDensidad(String),
@@ -2512,6 +2544,27 @@ fn send_text(app: &mut App, text: String) {
     let _ = outbox().send(req);
 }
 
+/// Escribe `text` en la entrada de un panel que no es necesariamente el enfocado (avisos de foco).
+fn enviar_a_panel(id: u32, text: String) {
+    let req = Request::Send { pane: id.to_string(), text, enter: false };
+    #[cfg(test)]
+    {
+        ENVIADOS.with(|e| e.borrow_mut().push(req));
+        return;
+    }
+    #[allow(unreachable_code)]
+    let _ = outbox().send(req);
+}
+
+/// La ventana ganó o perdió el foco: el panel enfocado lo sabe si pidió focus reporting (`?1004`).
+fn foco_de_ventana(app: &App, dentro: bool) {
+    if let (Some(id), Some(snap)) = (app.selected, app.vivo.as_ref().or(app.snap.as_ref())) {
+        if snap.foco {
+            enviar_a_panel(id, if dentro { "\x1b[I".into() } else { "\x1b[O".into() });
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// En los tests, lo que `send_text` mandaría al daemon (en orden), sin hablar con ninguno.
@@ -2972,6 +3025,15 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     // B6: la última pantalla del que pierde el foco pasa a `others`, y el que lo gana se muestra desde ahí (no hay
     // «Esperando salida…» durante un tick).
     // Si estaba desplazado, lo que se guarda es su pantalla en vivo (la que se ve sin foco).
+    // Focus reporting (`?1004`): el panel que pierde el foco recibe `CSI O` y el que lo gana `CSI I`, si lo pidieron.
+    if let Some(prev) = app.selected.filter(|p| *p != id) {
+        if app.vivo.as_ref().or(app.snap.as_ref()).is_some_and(|s| s.foco) {
+            enviar_a_panel(prev, "\x1b[O".into());
+        }
+        if app.focused && app.others.get(&id).is_some_and(|s| s.foco) {
+            enviar_a_panel(id, "\x1b[I".into());
+        }
+    }
     let guardada = app.vivo.take().or(app.snap.take());
     if let (Some(prev), Some(snap)) = (app.selected, guardada) {
         if prev != id {
@@ -3406,6 +3468,20 @@ fn pane_nombres(app: &App) -> Vec<(u32, String, String)> {
 }
 
 /// Pantalla que se muestra: la congelada si hay selección, si no la última recibida.
+/// Lo que el programa del panel enfocado pidió para el teclado (DECCKM, DECKPAM, kitty, pantalla alternativa) y si la
+/// Option pulsada actúa como Meta según el ajuste.
+fn modo_teclado(app: &App, mods: keyboard::Modifiers, location: keyboard::Location) -> term::Modo {
+    let snap = app.snap.as_ref();
+    term::Modo {
+        app_cursor: snap.is_some_and(|s| s.app_cursor),
+        app_keypad: snap.is_some_and(|s| s.app_keypad),
+        kitty: snap.map_or(0, |s| s.kitty),
+        alt_screen: snap.is_some_and(|s| s.alt_screen),
+        option_meta: mods.alt() && app.ajustes.terminal.option_meta.activa(app.option_derecha),
+        numpad: location == keyboard::Location::Numpad,
+    }
+}
+
 fn shown(app: &App) -> Option<&Snapshot> {
     app.sel_snap.as_ref().or(app.snap.as_ref())
 }
@@ -4734,6 +4810,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Event(Event::Keyboard(keyboard::Event::ModifiersChanged(m))) => {
             app.mods = m;
+            // Sin Option pulsada se olvida cuál era (para «Option como Meta» por lado).
+            if !m.alt() {
+                app.option_derecha = None;
+            }
             Task::none()
         }
         Message::RielPasa(nombre) => {
@@ -4848,6 +4928,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::DaemonReconectado => {
+            enviar_colores_terminal();
             // Puede ser otro daemon: los tamaños que se le enviaron y las generaciones guardadas ya no valen. Las
             // pantallas guardadas se siguen mostrando (mejor que un hueco) hasta que llegan las nuevas, que se piden ya.
             olvidar_daemon(app);
@@ -5607,6 +5688,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.ajustes.terminal.cursor_parpadeo = b;
             CURSOR_PARPADEO.with(|c| c.set(b));
             guardar_ajustes(app);
+            Task::none()
+        }
+        Message::AjustesOptionMeta(clave) => {
+            if let Some(o) = ajustes::OptionMeta::desde_clave(&clave) {
+                app.ajustes.terminal.option_meta = o;
+                guardar_ajustes(app);
+            }
             Task::none()
         }
         Message::AjustesAcento(id) => {
@@ -6753,14 +6841,25 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             leer_escala()
         }
         Message::Event(Event::Window(iced::window::Event::Focused)) => {
+            if !app.focused {
+                foco_de_ventana(app, true);
+            }
             app.focused = true;
             Task::none()
         }
         Message::Event(Event::Window(iced::window::Event::Unfocused)) => {
+            if app.focused {
+                foco_de_ventana(app, false);
+            }
             app.focused = false;
             Task::none()
         }
-        Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. })) => {
+        Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, location, .. })) => {
+            // Qué Option se pulsó (izquierda o derecha), para «Option como Meta» por lado.
+            if matches!(&key, Key::Named(Named::Alt)) {
+                app.option_derecha = Some(location == keyboard::Location::Right);
+                return Task::none();
+            }
             // El mapa del equipo: Esc o Cmd+Shift+M lo cierran; el resto de teclas no llega al terminal de detrás.
             marca_tecla();
             medir::tecla();
@@ -7036,7 +7135,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if capa_modal(app) {
                 return Task::none();
             }
-            if let Some(bytes) = term::encode_cmd(&key, modifiers).or_else(|| term::encode(&key, modifiers, text.as_deref())) {
+            let modo = modo_teclado(app, modifiers, location);
+            if let Some(bytes) = term::encode_cmd(&key, modifiers).or_else(|| term::codificar(&key, modifiers, text.as_deref(), modo)) {
                 back_to_live(app);
                 // Escribir en un panel lo redimensiona a la ventana, si hace falta.
                 resize_if_needed(app);
@@ -7383,7 +7483,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Normal,
+    /// Cursor de bloque.
     Cursor,
+    /// Cursor de barra: el texto no cambia, la barra la dibuja la capa de cajas.
+    CursorBarra,
+    /// Cursor de subrayado.
+    CursorSubrayado,
     /// Cursor de un panel sin foco: tenue, sin parpadeo.
     CursorIdle,
     Selected,
@@ -7454,8 +7559,8 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
     }
     // Cursor de bloque: el acento semitransparente bajo el carácter, que sigue con su color (no se invierte).
     // Subrayado: el cursor no pinta relleno sino el subrayado del carácter. Barra y bloque (de momento) pintan el relleno.
-    let subrayado = mark == Mark::Cursor && CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado;
-    if mark == Mark::Cursor && !subrayado {
+    let subrayado = mark == Mark::CursorSubrayado;
+    if mark == Mark::Cursor {
         bg = Some(theme::cursor());
         // El carácter bajo el cursor sale en el color de fondo: sobre el acento sólido se lee (ver el test del tema).
         fg = Some(theme::paleta().term_bg);
@@ -7475,7 +7580,9 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
     let color = fg.unwrap_or(term::default_fg());
     let atenuado = r.dim || (r.blink && !blink_on());
     let color = if atenuado { color.scale_alpha(0.55) } else { color };
-    let mut sp: Span<'static, Message> = span(text).color(color).underline(r.underline || subrayado).strikethrough(r.strike);
+    // Los subrayados con estilo o color propio (y el sobrerrayado) los dibuja la capa de cajas (`rayas_de`).
+    let mut sp: Span<'static, Message> =
+        span(text).color(color).underline((r.underline && !raya_propia(r)) || subrayado).strikethrough(r.strike);
     if let Some(b) = bg { sp = sp.background(b); }
     if symbol && !fonts::is_nerd(fonts::current()) {
         // La fuente de símbolos mide 1 em por glifo; la celda, `metrics().0` em. Se escala para que cada glifo
@@ -7489,6 +7596,45 @@ fn styled(text: String, r: &Run, mark: Mark, symbol: bool) -> Span<'static, Mess
         });
     }
     sp
+}
+
+/// El subrayado del tramo no es el simple del color del texto: lo dibuja la capa de cajas.
+fn raya_propia(r: &Run) -> bool {
+    r.underline && (r.ul_estilo > 1 || r.ul_color != galgo_proto::Color::Default)
+}
+
+/// Apunta en la capa los subrayados con estilo o color propio (ondulado de los diagnósticos de neovim, doble,
+/// punteado, discontinuo) y los sobrerrayados de la fila, a su columna exacta.
+fn rayas_de(runs: &[Run], fila: u16, capa: &mut cajas::Capa) {
+    let mut col: u16 = 0;
+    for r in runs {
+        let celdas: u16 = r.t.chars().map(cells_of).sum();
+        if celdas > 0 {
+            let color = term::color(r.ul_color).unwrap_or_else(|| color_de_trazo(r));
+            if raya_propia(r) {
+                capa.lineas.push(cajas::Linea { col, celdas, fila, estilo: cajas::Raya::de_estilo(r.ul_estilo), color });
+            }
+            if r.overline {
+                capa.lineas.push(cajas::Linea { col, celdas, fila, estilo: cajas::Raya::Encima, color: color_de_trazo(r) });
+            }
+        }
+        col += celdas;
+    }
+}
+
+/// Forma y parpadeo del cursor: los que pide el programa con DECSCUSR (vim en inserción pide barra) o, si no pide
+/// nada, los del ajuste.
+fn forma_cursor(snap: &Snapshot) -> (ajustes::CursorEstilo, bool) {
+    use ajustes::CursorEstilo as E;
+    match snap.cursor_forma {
+        1 => (E::Bloque, true),
+        2 => (E::Bloque, false),
+        3 => (E::Subrayado, true),
+        4 => (E::Subrayado, false),
+        5 => (E::Barra, true),
+        6 => (E::Barra, false),
+        _ => (CURSOR_ESTILO.with(|c| c.get()), CURSOR_PARPADEO.with(|c| c.get())),
+    }
 }
 
 /// Color de trazo de una celda (con inversa, el fondo): lo que pinta el canvas de cajas.
@@ -7619,20 +7765,30 @@ pub fn screen_view_desfase(
     let mut lines = column![].spacing(0);
     // El cursor solo se dibuja en la pantalla en vivo y si el panel lo muestra.
     let live = snap.scrollback == 0 && !snap.cursor_hidden;
+    let (forma, parpadea) = forma_cursor(snap);
     let visible = live
         && match style {
             CursorStyle::Off => false,
-            CursorStyle::Blink => !CURSOR_PARPADEO.with(|c| c.get()) || blink_on(),
+            CursorStyle::Blink => !parpadea || blink_on(),
             CursorStyle::Idle => true,
         };
-    let mark = if style == CursorStyle::Idle { Mark::CursorIdle } else { Mark::Cursor };
-    let mut capa = cajas::Capa { cw: cell_w(), lh: line_h(), ligero: (font_size() / 12.0).max(1.0), ..Default::default() };
+    let mark = match (style, forma) {
+        (CursorStyle::Idle, _) => Mark::CursorIdle,
+        (_, ajustes::CursorEstilo::Bloque) => Mark::Cursor,
+        (_, ajustes::CursorEstilo::Barra) => Mark::CursorBarra,
+        (_, ajustes::CursorEstilo::Subrayado) => Mark::CursorSubrayado,
+    };
+    let mut capa = cajas::Capa { cw: cell_w(), lh: line_h(), ligero: (font_size() / 12.0).max(1.0), tam: font_size(), ..Default::default() };
     let filas = previa.into_iter().map(|f| (None, f)).chain(snap.lines.iter().enumerate().map(|(r, f)| (Some(r), f.as_slice())));
     for (pos, (fila, runs)) in filas.enumerate() {
         // `r`: fila de la vista (cursor, selección, resaltes); la de encima no tiene ninguno. `pos`: dónde se dibuja.
         let r = fila.unwrap_or(usize::MAX);
         let cursor = (fila.is_some() && visible && snap.cursor.0 as usize == r).then_some((snap.cursor.1, mark));
         let selected = fila.and_then(|r| sel.and_then(|s| selected_cols(s, r as u16, snap.cols)));
+        if let Some((c, Mark::CursorBarra)) = cursor {
+            capa.barra = Some((c, pos as u16, theme::cursor()));
+        }
+        rayas_de(runs, pos as u16, &mut capa);
         let sin_cajas = glifos_de_texto(quitar_cajas(runs, pos as u16, &mut capa));
         let hits: Vec<(u16, u16, bool)> = resaltes.iter().filter(|h| h.0 as usize == r).map(|h| (h.1, h.2, h.3)).collect();
         // Caché por fila: la fila se reconstruye solo si cambia su contenido o lo que la pinta (cursor, selección, resaltes,
@@ -7648,8 +7804,6 @@ pub fn screen_view_desfase(
             line_h().to_bits().hash(&mut h);
             // El tema cambia los colores de cada celda: una fila cacheada con otro tema no se reutiliza.
             theme::generacion().hash(&mut h);
-            // La forma del cursor cambia el aspecto de la fila del cursor.
-            (CURSOR_ESTILO.with(|c| c.get()) == ajustes::CursorEstilo::Subrayado).hash(&mut h);
             terminal_font().hash(&mut h);
             h.finish()
         };
@@ -8313,7 +8467,7 @@ mod tests {
     use super::*;
 
     fn run(t: &str) -> Run {
-        Run { t: t.into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false }
+        Run { t: t.into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() }
     }
 
     fn snap(lines: &[&str], cols: u16) -> Snapshot {
@@ -8334,6 +8488,7 @@ mod tests {
             portapapeles: None,
             historia: None,
             epoca: 0,
+            ..Default::default()
         }
     }
 
@@ -10967,8 +11122,8 @@ mod render {
     }
 
     fn snap(lines: &[&str], cols: u16) -> Snapshot {
-        let run = |t: &str| Run { t: t.into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
-        Snapshot { gen: 0, rows: lines.len() as u16, cols, cursor: (0, 0), cursor_hidden: true, lines: lines.iter().map(|l| vec![run(l)]).collect(), scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0 }
+        let run = |t: &str| Run { t: t.into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() };
+        Snapshot { gen: 0, rows: lines.len() as u16, cols, cursor: (0, 0), cursor_hidden: true, lines: lines.iter().map(|l| vec![run(l)]).collect(), scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0, ..Default::default() }
     }
 
     pub fn render(app: &App, (w, h): (u32, u32), path: &std::path::Path) {
@@ -10993,7 +11148,7 @@ mod render {
     }
 
     fn colored(parts: &[(&str, galgo_proto::Color, bool)]) -> Vec<Run> {
-        parts.iter().map(|(t, fg, bold)| Run { t: (*t).into(), fg: *fg, bg: galgo_proto::Color::Default, bold: *bold, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false }).collect()
+        parts.iter().map(|(t, fg, bold)| Run { t: (*t).into(), fg: *fg, bg: galgo_proto::Color::Default, bold: *bold, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() }).collect()
     }
 
     /// Pantalla de ejemplo con colores, como la de un agente trabajando.
@@ -11016,7 +11171,7 @@ mod render {
         let rows = 40u16;
         let mut all = lines;
         while all.len() < rows as usize { all.push(vec![]); }
-        Snapshot { gen: 1, rows, cols, cursor: (1, 52), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0 }
+        Snapshot { gen: 1, rows, cols, cursor: (1, 52), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0, ..Default::default() }
     }
 
     /// Trabajo de la vista de terminal, en contadores deterministas (no dependen de la carga de la máquina).
@@ -11056,7 +11211,7 @@ mod render {
         let rows = 40u16;
         let mut all = lines;
         while all.len() < rows as usize { all.push(vec![]); }
-        Snapshot { gen: 1, rows, cols, cursor: (3, 23), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0 }
+        Snapshot { gen: 1, rows, cols, cursor: (3, 23), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0, ..Default::default() }
     }
 
     fn usage(agent: &str, ctx: f32, cost: f64) -> galgo_usage::PaneUsage {
@@ -11113,6 +11268,7 @@ mod render {
             dim: false,
             strike: false,
             blink: false,
+            ..Default::default()
         };
         let azul = (0x3a, 0x5f, 0x8a);
         let gris = (0x5a, 0x6e, 0x82);
@@ -11145,6 +11301,7 @@ mod render {
             portapapeles: None,
             historia: None,
             epoca: 0,
+            ..Default::default()
         }
     }
 
@@ -11787,7 +11944,7 @@ mod cajas_tests {
     /// Las cajas salen de la fila y se apuntan en su columna y fila exactas; el resto del texto no cambia.
     #[test]
     fn las_cajas_salen_de_la_fila_y_van_a_su_celda() {
-        let runs = vec![Run { t: "┌─x".into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false }];
+        let runs = vec![Run { t: "┌─x".into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() }];
         let mut capa = cajas::Capa { cw: 8.0, lh: 18.0, ligero: 1.0, ..Default::default() };
         let sin = quitar_cajas(&runs, 3, &mut capa);
         assert_eq!(sin[0].t, "  x");
@@ -12787,5 +12944,108 @@ mod varias_galgo_tests {
         assert!(marco_para(&app).status, "la barra inferior se muestra mientras hay ciclo");
         let _ = update(&mut app, Message::Select(4));
         assert!(ciclo_barra(&app).is_none(), "en una aparte no");
+    }
+}
+
+#[cfg(test)]
+mod fidelidad_tests {
+    use super::*;
+    use crate::tests::pane_info;
+
+    fn snap_con(f: impl FnOnce(&mut Snapshot)) -> Snapshot {
+        let run = Run { t: "hola".into(), ..Default::default() };
+        let mut s = Snapshot { rows: 1, cols: 10, lines: vec![vec![run]], ..Default::default() };
+        f(&mut s);
+        s
+    }
+
+    /// DECSCUSR manda sobre el ajuste mientras el programa lo pida; con 0, el ajuste.
+    #[test]
+    fn la_forma_del_cursor_del_programa_manda_sobre_el_ajuste() {
+        use ajustes::CursorEstilo as E;
+        CURSOR_ESTILO.with(|c| c.set(E::Bloque));
+        CURSOR_PARPADEO.with(|c| c.set(true));
+        assert_eq!(forma_cursor(&snap_con(|_| {})), (E::Bloque, true));
+        assert_eq!(forma_cursor(&snap_con(|s| s.cursor_forma = 6)), (E::Barra, false), "vim en inserción");
+        assert_eq!(forma_cursor(&snap_con(|s| s.cursor_forma = 5)), (E::Barra, true));
+        assert_eq!(forma_cursor(&snap_con(|s| s.cursor_forma = 4)), (E::Subrayado, false));
+        assert_eq!(forma_cursor(&snap_con(|s| s.cursor_forma = 2)), (E::Bloque, false));
+        CURSOR_ESTILO.with(|c| c.set(E::Subrayado));
+        assert_eq!(forma_cursor(&snap_con(|_| {})), (E::Subrayado, true));
+        CURSOR_ESTILO.with(|c| c.set(E::Bloque));
+    }
+
+    /// Los subrayados con estilo o color propio y el sobrerrayado van a la capa, en su columna; el simple, no.
+    #[test]
+    fn los_subrayados_con_estilo_van_a_la_capa() {
+        let runs = vec![
+            Run { t: "ab".into(), underline: true, ..Default::default() },
+            Run { t: "日本".into(), underline: true, ul_estilo: 3, ul_color: galgo_proto::Color::Idx(1), ..Default::default() },
+            Run { t: "x".into(), underline: true, ul_color: galgo_proto::Color::Rgb(1, 2, 3), ..Default::default() },
+            Run { t: "yz".into(), overline: true, ..Default::default() },
+        ];
+        let mut capa = cajas::Capa::default();
+        rayas_de(&runs, 4, &mut capa);
+        let l: Vec<_> = capa.lineas.iter().map(|l| (l.col, l.celdas, l.fila, l.estilo)).collect();
+        assert_eq!(l, vec![(2, 4, 4, cajas::Raya::Ondulada), (6, 1, 4, cajas::Raya::Simple), (7, 2, 4, cajas::Raya::Encima)]);
+        assert_eq!(capa.lineas[1].color, iced::Color::from_rgb8(1, 2, 3));
+        assert!(!raya_propia(&runs[0]) && raya_propia(&runs[1]));
+    }
+
+    /// Focus reporting: al cambiar de panel, el que pierde el foco recibe `CSI O` y el que lo gana `CSI I`, solo si lo
+    /// pidieron; la ventana igual.
+    #[test]
+    fn focus_reporting_al_cambiar_de_panel_y_de_ventana() {
+        let mut app = App { panes: vec![pane_info(1, "a", Status::Idle), pane_info(2, "b", Status::Idle)], selected: Some(1), focused: true, ..Default::default() };
+        app.snap = Some(snap_con(|s| s.foco = true));
+        app.others.insert(2, snap_con(|s| s.foco = true));
+        ENVIADOS.with(|e| e.borrow_mut().clear());
+        let _ = select(&mut app, 2);
+        let enviados: Vec<(String, String)> = ENVIADOS.with(|e| e.take()).into_iter().filter_map(|r| match r {
+            Request::Send { pane, text, .. } => Some((pane, text)),
+            _ => None,
+        }).collect();
+        assert_eq!(enviados, vec![("1".to_string(), "\x1b[O".to_string()), ("2".to_string(), "\x1b[I".to_string())]);
+        // Sin `?1004` no se manda nada.
+        app.snap = Some(snap_con(|_| {}));
+        app.others.insert(1, snap_con(|_| {}));
+        let _ = select(&mut app, 1);
+        assert!(ENVIADOS.with(|e| e.take()).is_empty());
+        // La ventana.
+        app.snap = Some(snap_con(|s| s.foco = true));
+        let _ = update(&mut app, Message::Event(Event::Window(iced::window::Event::Unfocused)));
+        let _ = update(&mut app, Message::Event(Event::Window(iced::window::Event::Focused)));
+        let textos: Vec<String> = ENVIADOS.with(|e| e.take()).into_iter().filter_map(|r| match r {
+            Request::Send { text, .. } => Some(text),
+            _ => None,
+        }).collect();
+        assert_eq!(textos, vec!["\x1b[O".to_string(), "\x1b[I".to_string()]);
+    }
+
+    /// El modo del teclado sale del snapshot del panel enfocado y del ajuste «Option como Meta» por lado.
+    #[test]
+    fn modo_de_teclado_del_panel_y_del_ajuste() {
+        let mut app = App { snap: Some(snap_con(|s| {
+            s.app_cursor = true;
+            s.kitty = 1;
+            s.alt_screen = true;
+        })), ..Default::default() };
+        let m = modo_teclado(&app, keyboard::Modifiers::empty(), keyboard::Location::Standard);
+        assert!(m.app_cursor && m.kitty == 1 && m.alt_screen && !m.option_meta && !m.numpad);
+        app.ajustes.terminal.option_meta = ajustes::OptionMeta::Derecha;
+        app.option_derecha = Some(false);
+        assert!(!modo_teclado(&app, keyboard::Modifiers::ALT, keyboard::Location::Standard).option_meta);
+        app.option_derecha = Some(true);
+        assert!(modo_teclado(&app, keyboard::Modifiers::ALT, keyboard::Location::Standard).option_meta);
+        assert!(modo_teclado(&app, keyboard::Modifiers::empty(), keyboard::Location::Numpad).numpad);
+    }
+
+    /// Los colores del terminal del tema activo van al daemon tal cual (16 ANSI).
+    #[test]
+    fn colores_del_tema_para_el_daemon() {
+        let c = colores_terminal();
+        assert_eq!(c.ansi.len(), 16);
+        let [r, g, b, _] = theme::paleta().term_bg.into_rgba8();
+        assert_eq!(c.fondo, (r, g, b));
     }
 }

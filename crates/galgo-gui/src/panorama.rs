@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn la_mini_pantalla_muestra_el_final_de_una_pantalla_llena() {
         use galgo_proto::{Color, Run};
-        let run = |t: &str| Run { t: t.to_string(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
+        let run = |t: &str| Run { t: t.to_string(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() };
         let mut filas: Vec<Vec<Run>> = (1..=30).map(|i| vec![run(&format!("linea {i}"))]).collect();
         filas.push(vec![run("RESPUESTA FINAL")]);
         filas.push(vec![run("bash-3.2$")]);
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn la_mini_pantalla_muestra_las_ultimas_lineas_con_texto() {
         use galgo_proto::{Color, Run};
-        let run = |t: &str| Run { t: t.to_string(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
+        let run = |t: &str| Run { t: t.to_string(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() };
         let filas: Vec<Vec<Run>> = ["uno", "dos", "tres   ", "", "cuatro", ""].iter().map(|t| vec![run(t)]).collect();
         assert_eq!(lineas_del_snap(&filas, 2), vec!["tres", "cuatro"].into_iter().map(String::from).collect::<Vec<_>>(), "las dos últimas no vacías");
         assert_eq!(lineas_del_snap(&filas, 10), vec!["uno", "dos", "tres", "cuatro"].into_iter().map(String::from).collect::<Vec<_>>(), "las vacías no cuentan");

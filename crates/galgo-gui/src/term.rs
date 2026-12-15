@@ -55,17 +55,75 @@ fn xterm_mod(mods: Modifiers) -> u8 {
     1 + u8::from(mods.shift()) + 2 * u8::from(mods.alt()) + 4 * u8::from(mods.control())
 }
 
-/// Bytes que se envían al PTY para una tecla; `None` si no produce nada.
+/// Lo que el programa del panel pidió para el teclado (del último snapshot) y el ajuste «Option como Meta».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modo {
+    /// DECCKM: flechas, Inicio y Fin como `ESC O x`.
+    pub app_cursor: bool,
+    /// DECKPAM: el teclado numérico manda `ESC O x`.
+    pub app_keypad: bool,
+    /// Flags del teclado kitty (bit 1: desambiguar).
+    pub kitty: u8,
+    /// El programa está en la pantalla alternativa (vim, less…).
+    pub alt_screen: bool,
+    /// La tecla Option pulsada actúa como Meta (ajuste «Option como Meta», según qué Option se pulsó).
+    pub option_meta: bool,
+    /// La tecla viene del teclado numérico.
+    pub numpad: bool,
+}
+
+impl Modo {
+    fn kitty_desambiguar(&self) -> bool {
+        self.kitty & 1 != 0
+    }
+}
+
+/// Bytes que se envían al PTY para una tecla; `None` si no produce nada (sin modos del programa: ver `codificar`).
 pub fn encode(key: &Key, mods: Modifiers, text: Option<&str>) -> Option<String> {
+    codificar(key, mods, text, Modo::default())
+}
+
+/// `CSI código ; mod u` del protocolo kitty (sin `; mod` si no hay modificadores).
+fn csi_u(codigo: u32, m: u8) -> String {
+    if m > 1 { format!("\x1b[{codigo};{m}u") } else { format!("\x1b[{codigo}u") }
+}
+
+/// Bytes que se envían al PTY para una tecla según lo que pidió el programa (`modo`); `None` si no produce nada.
+pub fn codificar(key: &Key, mods: Modifiers, text: Option<&str>, modo: Modo) -> Option<String> {
     // Cmd+tecla es de la aplicación (Cmd+V, Cmd+C…) o no tiene significado en un terminal:
     // nunca llega al panel.
     if mods.command() {
         return None;
     }
+    let m = xterm_mod(mods);
+    let kitty = modo.kitty_desambiguar();
     if let Key::Named(n) = key {
-        let m = xterm_mod(mods);
-        // Flechas, inicio, fin: `ESC [ X` sin modificadores, `ESC [ 1 ; m X` con ellos.
-        let letter = |c: char| if m > 1 { format!("\x1b[1;{m}{c}") } else { format!("\x1b[{c}") };
+        // Teclado kitty (desambiguar): Esc, y Enter / Tab / Borrar con modificadores, van como `CSI n ; m u`.
+        if kitty {
+            match n {
+                Named::Escape => return Some(csi_u(27, m)),
+                Named::Enter if m > 1 => return Some(csi_u(13, m)),
+                Named::Tab if m > 1 => return Some(csi_u(9, m)),
+                Named::Backspace if m > 1 => return Some(csi_u(127, m)),
+                Named::Space if mods.control() || mods.alt() => return Some(csi_u(32, m)),
+                _ => {}
+            }
+        }
+        // Teclado numérico de aplicación (DECKPAM): Enter del teclado numérico.
+        if modo.numpad && modo.app_keypad && *n == Named::Enter && m == 1 {
+            return Some("\x1bOM".into());
+        }
+        // Flechas, inicio, fin: `ESC [ X` sin modificadores (`ESC O X` si el programa pidió DECCKM), `ESC [ 1 ; m X`
+        // con ellos.
+        let letter = |c: char| {
+            if m > 1 {
+                format!("\x1b[1;{m}{c}")
+            } else if modo.app_cursor {
+                format!("\x1bO{c}")
+            } else {
+                format!("\x1b[{c}")
+            }
+        };
         // Teclas `ESC [ n ~`, con el mismo parámetro de modificador cuando lo hay.
         let tilde = |n: u8| if m > 1 { format!("\x1b[{n};{m}~") } else { format!("\x1b[{n}~") };
         let seq: String = match n {
@@ -101,13 +159,17 @@ pub fn encode(key: &Key, mods: Modifiers, text: Option<&str>) -> Option<String> 
             _ => return None,
         };
         // Edición de texto al estilo macOS: Option+flechas salta palabras (Meta-b / Meta-f, como iTerm2 y
-        // Terminal.app), Option+Borrar borra la palabra anterior y Shift+Enter es un salto de línea sin enviar
-        // (ESC CR: Claude Code y zsh lo entienden así).
+        // Terminal.app) y Option+Borrar borra la palabra anterior.
+        // Shift+Enter: salto de línea sin enviar. En la pantalla principal va ESC CR (Claude Code y zsh lo entienden
+        // así); en la alternativa (vim, less…) ESC CR sacaría a vim del modo inserción, así que va un CR como en
+        // Terminal.app y Ghostty. Con el teclado kitty ya salió arriba como `CSI 13 ; 2 u`.
         let only_alt = mods.alt() && !mods.shift() && !mods.control();
         match n {
             Named::ArrowLeft if only_alt => return Some("\x1bb".into()),
             Named::ArrowRight if only_alt => return Some("\x1bf".into()),
-            Named::Enter if mods.shift() && !mods.alt() && !mods.control() => return Some("\x1b\r".into()),
+            Named::Enter if mods.shift() && !mods.alt() && !mods.control() => {
+                return Some(if modo.alt_screen { "\r".into() } else { "\x1b\r".into() });
+            }
             _ => {}
         }
         // Alt delante de una tecla con nombre (salvo que la secuencia ya lleve el modificador). Enter, Borrar,
@@ -116,10 +178,28 @@ pub fn encode(key: &Key, mods: Modifiers, text: Option<&str>) -> Option<String> 
         let alt_prefix = mods.alt() && (m == 1 || plain) && !matches!(n, Named::Space);
         return Some(if alt_prefix { format!("\x1b{seq}") } else { seq });
     }
+    // Teclado numérico de aplicación: dígitos y operadores como `ESC O x`.
+    if modo.numpad && modo.app_keypad && m == 1 {
+        if let Some(t) = text {
+            let x = match t {
+                "0" => 'p', "1" => 'q', "2" => 'r', "3" => 's', "4" => 't',
+                "5" => 'u', "6" => 'v', "7" => 'w', "8" => 'x', "9" => 'y',
+                "." | "," => 'n', "+" => 'k', "-" => 'm', "*" => 'j', "/" => 'o', "=" => 'X',
+                _ => '\0',
+            };
+            if x != '\0' {
+                return Some(format!("\x1bO{x}"));
+            }
+        }
+    }
     if mods.control() {
         if let Key::Character(c) = key {
             let ch = c.chars().next()?.to_ascii_lowercase();
-            return match ch {
+            // Teclado kitty: Ctrl (y Ctrl+Alt) con letras y símbolos van como `CSI código ; m u`.
+            if kitty && ch.is_ascii_graphic() {
+                return Some(csi_u(ch as u32, m));
+            }
+            let base = match ch {
                 'a'..='z' => Some(((ch as u8 - b'a' + 1) as char).to_string()),
                 '[' => Some("\x1b".into()),
                 '\\' => Some("\x1c".into()),
@@ -130,14 +210,29 @@ pub fn encode(key: &Key, mods: Modifiers, text: Option<&str>) -> Option<String> 
                 ' ' | '@' | '2' => Some("\0".into()),
                 _ => None,
             };
+            // Ctrl+Alt+tecla: ESC delante del carácter de control (Meta-Ctrl), como xterm.
+            return base.map(|b| if mods.alt() { format!("\x1b{b}") } else { b });
         }
     }
     let t = text.filter(|t| !t.is_empty())?;
-    // Option en macOS: `text` ya trae el carácter compuesto (Option+2 en teclado español es "@").
-    // Ese carácter se envía tal cual. ESC solo antepuesto cuando `text` es la tecla base (Meta).
     if mods.alt() {
         if let Key::Character(base) = key {
+            // Option como Meta (ajuste): ESC y la tecla base, no el carácter compuesto de macOS.
+            if modo.option_meta {
+                let base = if mods.shift() { base.to_uppercase() } else { base.to_string() };
+                if kitty {
+                    let cp = base.to_lowercase().chars().next()? as u32;
+                    return Some(csi_u(cp, m));
+                }
+                return Some(format!("\x1b{base}"));
+            }
+            // Option en macOS: `text` ya trae el carácter compuesto (Option+2 en teclado español es "@").
+            // Ese carácter se envía tal cual. ESC solo antepuesto cuando `text` es la tecla base (Meta).
             if base.as_str() == t {
+                if kitty {
+                    let cp = base.to_lowercase().chars().next()? as u32;
+                    return Some(csi_u(cp, m));
+                }
                 return Some(format!("\x1b{t}"));
             }
         }
@@ -257,11 +352,93 @@ mod tests {
         assert_eq!(encode(&named(Named::ArrowLeft), Modifiers::ALT, None).as_deref(), Some("\x1bb"));
         assert_eq!(encode(&named(Named::ArrowRight), Modifiers::ALT, None).as_deref(), Some("\x1bf"));
         assert_eq!(encode(&named(Named::Backspace), Modifiers::ALT, None).as_deref(), Some("\x1b\x7f"));
-        assert_eq!(encode(&named(Named::Enter), Modifiers::SHIFT, None).as_deref(), Some("\x1b\r"));
+        assert_eq!(encode(&named(Named::Enter), Modifiers::SHIFT, None).as_deref(), Some("\x1b\r"), "pantalla principal: Claude Code");
         assert_eq!(encode_cmd(&named(Named::ArrowLeft), Modifiers::LOGO).as_deref(), Some("\x01"));
         assert_eq!(encode_cmd(&named(Named::ArrowRight), Modifiers::LOGO).as_deref(), Some("\x05"));
         assert_eq!(encode_cmd(&named(Named::Backspace), Modifiers::LOGO).as_deref(), Some("\x15"));
         assert_eq!(encode_cmd(&named(Named::ArrowLeft), Modifiers::LOGO | Modifiers::ALT), None, "Cmd+Opt es foco de split");
         assert_eq!(encode_cmd(&ch("v"), Modifiers::LOGO), None);
+    }
+
+    fn con(modo: Modo, k: Key, mods: Modifiers, text: Option<&str>) -> Option<String> {
+        codificar(&k, mods, text, modo)
+    }
+
+    /// DECCKM: sin modificadores, flechas, Inicio y Fin como `ESC O x`; con modificadores, la forma xterm de siempre.
+    #[test]
+    fn decckm_flechas_en_modo_aplicacion() {
+        let app = Modo { app_cursor: true, ..Default::default() };
+        let none = Modifiers::empty();
+        let esperadas = [(Named::ArrowUp, "\x1bOA"), (Named::ArrowDown, "\x1bOB"), (Named::ArrowRight, "\x1bOC"), (Named::ArrowLeft, "\x1bOD"), (Named::Home, "\x1bOH"), (Named::End, "\x1bOF")];
+        for (k, seq) in esperadas {
+            assert_eq!(con(app, named(k), none, None).as_deref(), Some(seq), "{k:?}");
+        }
+        assert_eq!(con(app, named(Named::ArrowUp), Modifiers::CTRL, None).as_deref(), Some("\x1b[1;5A"));
+        assert_eq!(con(app, named(Named::PageUp), none, None).as_deref(), Some("\x1b[5~"), "PgUp no cambia");
+        assert_eq!(con(Modo::default(), named(Named::ArrowUp), none, None).as_deref(), Some("\x1b[A"));
+    }
+
+    /// DECKPAM: el teclado numérico manda `ESC O x`; el resto del teclado, igual.
+    #[test]
+    fn deckpam_teclado_numerico() {
+        let app = Modo { app_keypad: true, numpad: true, ..Default::default() };
+        let none = Modifiers::empty();
+        assert_eq!(con(app, ch("5"), none, Some("5")).as_deref(), Some("\x1bOu"));
+        assert_eq!(con(app, ch("+"), none, Some("+")).as_deref(), Some("\x1bOk"));
+        assert_eq!(con(app, named(Named::Enter), none, None).as_deref(), Some("\x1bOM"));
+        let fila = Modo { app_keypad: true, ..Default::default() };
+        assert_eq!(con(fila, ch("5"), none, Some("5")).as_deref(), Some("5"), "el 5 de la fila de números");
+        let sin = Modo { numpad: true, ..Default::default() };
+        assert_eq!(con(sin, ch("5"), none, Some("5")).as_deref(), Some("5"));
+    }
+
+    /// Shift+Enter: ESC CR en la pantalla principal (Claude Code: salto de línea), CR en la alternativa (vim no sale
+    /// de inserción) y `CSI 13;2u` con el teclado kitty.
+    #[test]
+    fn shift_enter_segun_la_pantalla_y_el_teclado() {
+        let s = Modifiers::SHIFT;
+        assert_eq!(con(Modo::default(), named(Named::Enter), s, None).as_deref(), Some("\x1b\r"));
+        assert_eq!(con(Modo { alt_screen: true, ..Default::default() }, named(Named::Enter), s, None).as_deref(), Some("\r"));
+        assert_eq!(con(Modo { kitty: 1, ..Default::default() }, named(Named::Enter), s, None).as_deref(), Some("\x1b[13;2u"));
+        assert_eq!(con(Modo { kitty: 1, alt_screen: true, ..Default::default() }, named(Named::Enter), s, None).as_deref(), Some("\x1b[13;2u"));
+        assert_eq!(con(Modo { kitty: 1, ..Default::default() }, named(Named::Enter), Modifiers::empty(), None).as_deref(), Some("\r"));
+    }
+
+    /// Ctrl+Alt+letra conserva Alt: ESC y el carácter de control.
+    #[test]
+    fn ctrl_alt_letra_no_pierde_alt() {
+        assert_eq!(encode(&ch("a"), Modifiers::CTRL | Modifiers::ALT, Some("a")).as_deref(), Some("\x1b\x01"));
+        assert_eq!(encode(&ch("x"), Modifiers::CTRL | Modifiers::ALT, None).as_deref(), Some("\x1b\x18"));
+        assert_eq!(encode(&ch("x"), Modifiers::CTRL, None).as_deref(), Some("\x18"));
+    }
+
+    /// Option como Meta: ESC y la tecla base en vez del carácter compuesto; sin el ajuste, el carácter compuesto.
+    #[test]
+    fn option_como_meta() {
+        let meta = Modo { option_meta: true, ..Default::default() };
+        assert_eq!(con(meta, ch("b"), Modifiers::ALT, Some("∫")).as_deref(), Some("\x1bb"));
+        assert_eq!(con(meta, ch("b"), Modifiers::ALT | Modifiers::SHIFT, Some("ı")).as_deref(), Some("\x1bB"));
+        assert_eq!(con(meta, ch("2"), Modifiers::ALT, Some("@")).as_deref(), Some("\x1b2"), "en español Option+2 deja de ser @");
+        assert_eq!(con(Modo::default(), ch("b"), Modifiers::ALT, Some("∫")).as_deref(), Some("∫"));
+        assert_eq!(con(Modo::default(), ch("2"), Modifiers::ALT, Some("@")).as_deref(), Some("@"));
+    }
+
+    /// Teclado kitty (desambiguar): Esc, Ctrl/Alt con letras y Enter/Tab/Borrar con modificadores van como CSI u;
+    /// el texto normal y las flechas, igual.
+    #[test]
+    fn teclado_kitty_desambiguar() {
+        let k = Modo { kitty: 1, ..Default::default() };
+        let none = Modifiers::empty();
+        assert_eq!(con(k, named(Named::Escape), none, None).as_deref(), Some("\x1b[27u"));
+        assert_eq!(con(k, ch("c"), Modifiers::CTRL, Some("c")).as_deref(), Some("\x1b[99;5u"));
+        assert_eq!(con(k, ch("c"), Modifiers::CTRL | Modifiers::SHIFT, Some("C")).as_deref(), Some("\x1b[99;6u"));
+        assert_eq!(con(k, ch("x"), Modifiers::ALT, Some("x")).as_deref(), Some("\x1b[120;3u"));
+        assert_eq!(con(k, named(Named::Tab), Modifiers::CTRL, None).as_deref(), Some("\x1b[9;5u"));
+        assert_eq!(con(k, named(Named::Backspace), Modifiers::ALT, None).as_deref(), Some("\x1b[127;3u"));
+        assert_eq!(con(k, ch("a"), none, Some("a")).as_deref(), Some("a"));
+        assert_eq!(con(k, ch("A"), Modifiers::SHIFT, Some("A")).as_deref(), Some("A"));
+        assert_eq!(con(k, named(Named::ArrowUp), none, None).as_deref(), Some("\x1b[A"));
+        assert_eq!(con(k, named(Named::Enter), none, None).as_deref(), Some("\r"));
+        assert_eq!(con(k, named(Named::Tab), none, None).as_deref(), Some("\t"));
     }
 }

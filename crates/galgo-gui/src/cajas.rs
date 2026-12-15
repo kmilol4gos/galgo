@@ -333,6 +333,97 @@ pub struct Capa {
     pub cw: f32,
     pub lh: f32,
     pub ligero: f32,
+    /// Tamaño de letra (para poner el subrayado a la altura del que dibuja el texto).
+    pub tam: f32,
+    /// Subrayados con estilo o color propio y sobrerrayados (SGR 4:x, 21, 58, 53).
+    pub lineas: Vec<Linea>,
+    /// Cursor de barra: (columna, fila, color).
+    pub barra: Option<(u16, u16, Color)>,
+}
+
+/// Una raya decorativa sobre `celdas` celdas de una fila.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Linea {
+    pub col: u16,
+    pub celdas: u16,
+    pub fila: u16,
+    pub estilo: Raya,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Raya {
+    Simple,
+    Doble,
+    Ondulada,
+    Punteada,
+    Discontinua,
+    Encima,
+}
+
+impl Raya {
+    /// Estilo de subrayado del protocolo (`Run::ul_estilo`): 0/1 simple, 2 doble, 3 ondulado, 4 punteado,
+    /// 5 discontinuo.
+    pub fn de_estilo(e: u8) -> Raya {
+        match e {
+            2 => Raya::Doble,
+            3 => Raya::Ondulada,
+            4 => Raya::Punteada,
+            5 => Raya::Discontinua,
+            _ => Raya::Simple,
+        }
+    }
+}
+
+impl Capa {
+    /// Altura (desde arriba de la fila) del subrayado: la misma que el de los tramos de texto (fila.rs).
+    fn base_subrayado(&self) -> f32 {
+        let tam = if self.tam > 0.0 { self.tam } else { self.lh / 1.3 };
+        tam + (self.lh - tam) / 2.0 - tam * 0.08
+    }
+
+    fn dibujar_linea(&self, frame: &mut Frame, l: &Linea) {
+        let x0 = l.col as f32 * self.cw;
+        let ancho = l.celdas as f32 * self.cw;
+        let y = l.fila as f32 * self.lh + self.base_subrayado();
+        let g = self.ligero.max(1.0);
+        let raya = |frame: &mut Frame, y: f32| frame.fill_rectangle(Point::new(x0, y), Size::new(ancho, g), l.color);
+        match l.estilo {
+            Raya::Simple => raya(frame, y),
+            Raya::Encima => raya(frame, l.fila as f32 * self.lh + 1.0),
+            Raya::Doble => {
+                raya(frame, y - g);
+                raya(frame, y + g + 0.5);
+            }
+            Raya::Ondulada => {
+                // Media onda por celda, de altura ~ un quinto de la línea: lo que pintan los diagnósticos de neovim.
+                let amp = (self.lh * 0.09).max(1.5);
+                let paso = self.cw / 2.0;
+                let path = Path::new(|p| {
+                    p.move_to(Point::new(x0, y));
+                    let mut x = x0;
+                    let mut arriba = true;
+                    while x < x0 + ancho - 0.01 {
+                        let fin = (x + paso).min(x0 + ancho);
+                        let cy = if arriba { y - amp * 2.0 } else { y + amp * 2.0 };
+                        p.quadratic_curve_to(Point::new((x + fin) / 2.0, cy), Point::new(fin, y));
+                        x = fin;
+                        arriba = !arriba;
+                    }
+                });
+                frame.stroke(&path, Stroke::default().with_width(g).with_color(l.color));
+            }
+            Raya::Punteada | Raya::Discontinua => {
+                let (largo, hueco) = if l.estilo == Raya::Punteada { (g, g * 2.0) } else { (self.cw * 0.5, self.cw * 0.25) };
+                let mut x = x0;
+                while x < x0 + ancho {
+                    let w = largo.min(x0 + ancho - x);
+                    frame.fill_rectangle(Point::new(x, y), Size::new(w, g), l.color);
+                    x += largo + hueco;
+                }
+            }
+        }
+    }
 }
 
 impl<M> canvas::Program<M> for Capa {
@@ -362,6 +453,13 @@ impl<M> canvas::Program<M> for Capa {
                     }
                 }
             }
+        }
+        for l in &self.lineas {
+            self.dibujar_linea(&mut frame, l);
+        }
+        if let Some((col, fila, color)) = self.barra {
+            let w = (self.cw * 0.12).max(2.0);
+            frame.fill_rectangle(Point::new(col as f32 * self.cw, fila as f32 * self.lh), Size::new(w, self.lh), color);
         }
         vec![frame.into_geometry()]
     }

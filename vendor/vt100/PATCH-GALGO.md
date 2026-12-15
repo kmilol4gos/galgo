@@ -1,6 +1,6 @@
 # vt100 0.18.1 con parches de galgo
 
-Copia de `vt100` 0.18.1 (MIT/Apache-2.0, ver LICENSE) con dos atributos que la crate descartaba:
+Copia de `vt100` 0.18.1 (MIT/Apache-2.0, ver LICENSE) con parches de galgo. Los dos primeros, atributos que la crate descartaba:
 
 - **Tachado** (SGR 9 / 29): `Cell::strikethrough()`, `Attrs::strikethrough()`, y su código en la salida de `contents_formatted`.
 - **Parpadeo** (SGR 5 / 25): `Cell::blink()`, `Attrs::blink()`, y su código en la salida.
@@ -45,3 +45,32 @@ pantalla principal; con la misma época, la fila `i` del historial es siempre la
 más antiguo se descarte. El daemon lo usa para servir tramos del historial por índice y la GUI para guardarlos
 (scroll local, ver docs/scroll-local.md). Cambios en `src/grid.rs` (`scroll_up`, `set_size`, `reflow_historial`,
 `erase_all_scrollback`, `historia`) y `src/screen.rs` (`historia`). Pruebas: `cargo test -p vt100 historia`.
+
+## Fidelidad (fase 1B: `src/galgo.rs`)
+Lo nuevo va en `src/galgo.rs`. `perform.rs` llama primero a `csi_galgo`, `esc_galgo` y `osc_galgo`; si no toman la
+secuencia, sigue lo de upstream. El estado propio está en `Screen::extra` (`galgo::Extra`).
+
+- **Respuestas a consultas**: DA1 (`\e[?62;22c`), DA2 (`\e[>1;10;0c`), XTVERSION (`\eP>|galgo\e\\`), DSR 5n, CPR 6n
+  y `?6n`, DECRQM (`?Ps$p` y `Ps$p`), XTWINOPS 18t, OSC 10/11/12/4 con `?`. Quedan en una cola
+  (`Screen::tomar_respuestas`, como mucho 64). Los colores salen como `Respuesta::Color`: los pone el daemon con el
+  tema de la ventana (`galgo-daemon/src/consultas.rs`).
+- **Modos**:
+  - DECAWM `?7`: sin autowrap, el último carácter se sobrescribe en la última columna;
+  - `?1004` (foco) y `?2026` (salida sincronizada), como banderas que lee el daemon;
+  - `?1047` y `?1048`.
+- **DEC Special Graphics** en G0/G1: `ESC ( 0`, `ESC ) 0`, `ESC ( B`, SO/SI. Se traduce al escribir (`dec_especial`).
+- **Tabuladores**: HTS (`ESC H`), TBC (`CSI g`, `CSI 3 g`), CHT (`CSI I`) y CBT (`CSI Z`). Mientras no se toca nada,
+  son los de cada 8 columnas.
+- **DECSTR** (`CSI ! p`): reinicio suave.
+- **Teclado kitty**: `CSI > u`, `CSI < u`, `CSI = u` y `CSI ? u`, con una pila por pantalla (principal y alternativa).
+- **SGR**:
+  - true color con dos puntos (`38:2::r:g:b`, también 48 y 58);
+  - estilos de subrayado `4:0..5` y 21 (doble);
+  - color del subrayado 58/59;
+  - sobrerrayado 53/55.
+
+  Cada celda pasa de 32 a 37 bytes (`Attrs::ul_color` y `Attrs::extra`), un 16 % más de memoria en el historial.
+- **Arreglo de upstream**: DECSTBM lleva el cursor al inicio de la página, o al inicio de la región con DECOM, como
+  xterm. Antes se quedaba donde estaba.
+
+Pruebas: `cargo test -p vt100 galgo`. Lo mismo se prueba contra un daemon aislado en `scripts/bateria-terminal.sh`.

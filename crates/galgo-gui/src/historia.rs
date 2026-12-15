@@ -194,6 +194,11 @@ impl SinLineas for Snapshot {
             portapapeles: None,
             historia: self.historia,
             epoca: self.epoca,
+            app_cursor: self.app_cursor,
+            app_keypad: self.app_keypad,
+            cursor_forma: self.cursor_forma,
+            foco: self.foco,
+            kitty: self.kitty,
         }
     }
 }
@@ -219,7 +224,7 @@ mod tests {
     use galgo_proto::Color;
 
     fn run(t: &str) -> Run {
-        Run { t: t.into(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false }
+        Run { t: t.into(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() }
     }
 
     fn texto(f: &[Run]) -> String {
@@ -245,6 +250,7 @@ mod tests {
             portapapeles: None,
             historia: Some(total),
             epoca: 0,
+            ..Default::default()
         }
     }
 

@@ -340,6 +340,11 @@ pub enum Request {
         desde: u64,
         hasta: u64,
     },
+    /// Colores del tema de la ventana: con ellos el daemon responde a las consultas de color de los programas
+    /// (OSC 10/11/12/4 con `?`, p. ej. neovim y fish para elegir fondo claro u oscuro). Valen para todos los paneles.
+    ColoresTerminal {
+        colores: ColoresTerminal,
+    },
     /// Cambia el tamaño del PTY y de la pantalla.
     Resize {
         pane: String,
@@ -552,7 +557,7 @@ pub enum Color {
 
 /// Tramo de texto contiguo con el mismo estilo. Los valores por defecto no se escriben: un tramo
 /// sin estilo es solo `{"t": "..."}`. Al leer, lo que falte vale su valor por defecto.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Run {
     pub t: String,
     #[serde(default, skip_serializing_if = "Color::is_default")]
@@ -576,6 +581,65 @@ pub struct Run {
     /// Parpadeo (SGR 5): la GUI lo muestra atenuado en la mitad de cada ciclo del cursor.
     #[serde(default, skip_serializing_if = "is_false")]
     pub blink: bool,
+    /// Estilo del subrayado cuando `underline`: 0 o 1 simple, 2 doble, 3 ondulado, 4 punteado, 5 discontinuo
+    /// (SGR 4:x, 21). Ausente en daemons anteriores (simple).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ul_estilo: u8,
+    /// Color del subrayado (SGR 58); por defecto, el del texto.
+    #[serde(default, skip_serializing_if = "Color::is_default")]
+    pub ul_color: Color,
+    /// Sobrerrayado (SGR 53).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub overline: bool,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// Colores del terminal según el tema de la ventana (ver `Request::ColoresTerminal`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColoresTerminal {
+    pub texto: (u8, u8, u8),
+    pub fondo: (u8, u8, u8),
+    pub cursor: (u8, u8, u8),
+    /// Los 16 colores ANSI; del 16 al 255 es la paleta xterm de siempre.
+    pub ansi: Vec<(u8, u8, u8)>,
+}
+
+impl Default for ColoresTerminal {
+    /// Oscuro, hasta que la ventana mande los de su tema.
+    fn default() -> Self {
+        ColoresTerminal {
+            texto: (0xd8, 0xcf, 0xbd),
+            fondo: (0x1c, 0x1a, 0x17),
+            cursor: (0xe0, 0xbc, 0x86),
+            ansi: vec![
+                (0x2b, 0x26, 0x20), (0xc4, 0x78, 0x6a), (0x9a, 0xaa, 0x6a), (0xc9, 0xa5, 0x6f),
+                (0x7f, 0x9b, 0xb0), (0xb0, 0x8a, 0xa6), (0x86, 0xaa, 0xa0), (0xd8, 0xcf, 0xbd),
+                (0x5f, 0x57, 0x4c), (0xd8, 0x9a, 0x8c), (0xb8, 0xc4, 0x8a), (0xe0, 0xbc, 0x86),
+                (0x9f, 0xb6, 0xc8), (0xc9, 0xaa, 0xbf), (0x9c, 0xc4, 0xb8), (0xf2, 0xeb, 0xdc),
+            ],
+        }
+    }
+}
+
+impl ColoresTerminal {
+    /// Color `i` de la paleta de 256: los 16 del tema y luego el cubo y los grises de xterm.
+    pub fn paleta(&self, i: u8) -> (u8, u8, u8) {
+        match i {
+            0..=15 => self.ansi.get(i as usize).copied().unwrap_or((0, 0, 0)),
+            16..=231 => {
+                let n = i - 16;
+                let lvl = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+                (lvl(n / 36), lvl((n / 6) % 6), lvl(n % 6))
+            }
+            232..=255 => {
+                let g = 8 + (i - 232) * 10;
+                (g, g, g)
+            }
+        }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -605,7 +669,7 @@ pub enum MouseTracking {
     AnyMotion,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Token de la vista: `generación << 16 | offset`. La generación cambia con cada escritura del panel y
     /// con cada `Resize`; el cliente lo devuelve tal cual en `since`.
@@ -650,6 +714,22 @@ pub struct Snapshot {
     /// Época del historial: cambia cuando se reescribe (reflow al cambiar el ancho, borrado con `CSI 3 J`).
     #[serde(default)]
     pub epoca: u64,
+    /// DECCKM (`?1`): las flechas, Inicio y Fin van como `ESC O x`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub app_cursor: bool,
+    /// DECKPAM (`ESC =`): teclado numérico de aplicación.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub app_keypad: bool,
+    /// Forma del cursor que pide el programa (DECSCUSR): 0 la del ajuste, 1 bloque con parpadeo, 2 bloque fijo,
+    /// 3/4 subrayado con/sin parpadeo, 5/6 barra con/sin parpadeo.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cursor_forma: u8,
+    /// Focus reporting (`?1004`): la GUI manda `CSI I` / `CSI O` al ganar o perder el foco el panel.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub foco: bool,
+    /// Flags del protocolo de teclado kitty que activó el programa (0 = teclado clásico).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kitty: u8,
 }
 
 /// Filas del historial de un panel por índice absoluto (respuesta de `Request::Historial`).
@@ -813,7 +893,7 @@ mod tests {
     /// Un tramo sin estilo es solo su texto; los valores por defecto no se escriben, pero se leen.
     #[test]
     fn tramo_compacto() {
-        let plain = Run { t: "x".into(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
+        let plain = Run { t: "x".into(), fg: Color::Default, bg: Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false, ..Default::default() };
         assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"t":"x"}"#);
         let styled = Run { fg: Color::Idx(1), bold: true, ..plain.clone() };
         assert_eq!(serde_json::to_string(&styled).unwrap(), r#"{"t":"x","fg":{"Idx":1},"bold":true}"#);

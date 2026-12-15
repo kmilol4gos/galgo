@@ -30,7 +30,23 @@ pub struct Attrs {
     pub fgcolor: Color,
     pub bgcolor: Color,
     pub mode: u8,
+    /// galgo: color del subrayado (SGR 58/59); `Default` = el del texto.
+    pub ul_color: Color,
+    /// galgo: estilo del subrayado en los bits `EXTRA_UL` (0 sin subrayado, 1 simple, 2 doble, 3 ondulado,
+    /// 4 punteado, 5 discontinuo) y sobrerrayado (SGR 53/55) en `EXTRA_OVERLINE`.
+    pub extra: u8,
 }
+
+const EXTRA_UL: u8 = 0b0000_0111;
+const EXTRA_OVERLINE: u8 = 0b0000_1000;
+
+/// Estilo de subrayado (SGR 4:x, 21). Añadido por galgo.
+pub const SUBRAYADO_SIMPLE: u8 = 1;
+pub const SUBRAYADO_DOBLE: u8 = 2;
+#[allow(dead_code)] // lo pinta la GUI (Raya::Ondulada); aquí solo se guarda
+pub const SUBRAYADO_ONDULADO: u8 = 3;
+pub const SUBRAYADO_PUNTEADO: u8 = 4;
+pub const SUBRAYADO_DISCONTINUO: u8 = 5;
 
 impl Default for Attrs {
     fn default() -> Self {
@@ -44,6 +60,8 @@ impl Attrs {
             fgcolor: Color::Default,
             bgcolor: Color::Default,
             mode: 0,
+            ul_color: Color::Default,
+            extra: 0,
         }
     }
 
@@ -90,10 +108,33 @@ impl Attrs {
     }
 
     pub fn set_underline(&mut self, underline: bool) {
-        if underline {
-            self.mode |= TEXT_MODE_UNDERLINE;
-        } else {
+        self.set_subrayado(if underline { SUBRAYADO_SIMPLE } else { 0 });
+    }
+
+    /// galgo: estilo del subrayado (0 = sin subrayado; ver `SUBRAYADO_*`).
+    pub fn subrayado(&self) -> u8 {
+        self.extra & EXTRA_UL
+    }
+
+    pub fn set_subrayado(&mut self, estilo: u8) {
+        let estilo = estilo.min(SUBRAYADO_DISCONTINUO);
+        self.extra = (self.extra & !EXTRA_UL) | estilo;
+        if estilo == 0 {
             self.mode &= !TEXT_MODE_UNDERLINE;
+        } else {
+            self.mode |= TEXT_MODE_UNDERLINE;
+        }
+    }
+
+    pub fn overline(&self) -> bool {
+        self.extra & EXTRA_OVERLINE != 0
+    }
+
+    pub fn set_overline(&mut self, overline: bool) {
+        if overline {
+            self.extra |= EXTRA_OVERLINE;
+        } else {
+            self.extra &= !EXTRA_OVERLINE;
         }
     }
 
@@ -182,6 +223,22 @@ impl Attrs {
             attrs
         } else {
             attrs.underline(self.underline())
+        };
+        // galgo: estilo (si no es el simple), color de subrayado y sobrerrayado.
+        let attrs = if self.subrayado() == other.subrayado() || self.subrayado() <= SUBRAYADO_SIMPLE {
+            attrs
+        } else {
+            attrs.subrayado(self.subrayado())
+        };
+        let attrs = if self.ul_color == other.ul_color {
+            attrs
+        } else {
+            attrs.ul_color(self.ul_color)
+        };
+        let attrs = if self.overline() == other.overline() {
+            attrs
+        } else {
+            attrs.overline(self.overline())
         };
         let attrs = if self.inverse() == other.inverse() {
             attrs

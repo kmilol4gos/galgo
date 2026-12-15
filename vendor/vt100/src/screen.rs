@@ -2,11 +2,11 @@ use crate::term::BufWrite as _;
 use alloc::{string::String, string::ToString as _};
 use unicode_width::UnicodeWidthChar as _;
 
-const MODE_APPLICATION_KEYPAD: u8 = 0b0000_0001;
-const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
-const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
-const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
-const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
+pub(crate) const MODE_APPLICATION_KEYPAD: u8 = 0b0000_0001;
+pub(crate) const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
+pub(crate) const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
+pub(crate) const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
+pub(crate) const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
 
 /// The xterm mouse handling mode currently in use.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
@@ -83,7 +83,7 @@ pub struct Screen {
     grid: crate::grid::Grid,
     alternate_grid: crate::grid::Grid,
 
-    attrs: crate::attrs::Attrs,
+    pub(crate) attrs: crate::attrs::Attrs,
     saved_attrs: crate::attrs::Attrs,
 
     modes: u8,
@@ -92,6 +92,9 @@ pub struct Screen {
     cursor_style: CursorStyle,
 
     last_char: Option<char>,
+
+    /// galgo: respuestas a consultas, modos, juegos de caracteres y tabuladores (ver `galgo.rs`).
+    pub(crate) extra: crate::galgo::Extra,
 }
 
 impl Screen {
@@ -122,6 +125,8 @@ impl Screen {
             cursor_style: CursorStyle::default(),
 
             last_char: None,
+
+            extra: crate::galgo::Extra::default(),
         }
     }
 
@@ -194,6 +199,36 @@ impl Screen {
     #[must_use]
     pub fn historia(&self) -> (u64, u64) {
         self.grid.historia()
+    }
+
+    /// galgo: respuestas a consultas del programa (DA, DSR, DECRQM, colores…) pendientes de escribir en su
+    /// entrada. Se vacían al tomarlas.
+    pub fn tomar_respuestas(&mut self) -> alloc::vec::Vec<crate::Respuesta> {
+        core::mem::take(&mut self.extra.respuestas)
+    }
+
+    /// galgo: el programa pidió focus reporting (`?1004`).
+    #[must_use]
+    pub fn foco_reportado(&self) -> bool {
+        self.extra.foco
+    }
+
+    /// galgo: el programa está dibujando un fotograma con salida sincronizada (`?2026`).
+    #[must_use]
+    pub fn salida_sincronizada(&self) -> bool {
+        self.extra.sincronizado
+    }
+
+    /// galgo: DECAWM (`?7`), activo por defecto.
+    #[must_use]
+    pub fn autowrap(&self) -> bool {
+        !self.extra.sin_autowrap
+    }
+
+    /// galgo: flags del protocolo de teclado kitty de la pantalla activa (0 = teclado clásico).
+    #[must_use]
+    pub fn teclado_kitty(&self) -> u8 {
+        self.extra.kitty_flags(self.mode(MODE_ALTERNATE_SCREEN))
     }
 
     /// Returns the current position in the scrollback.
@@ -789,7 +824,7 @@ impl Screen {
         }
     }
 
-    fn grid_mut(&mut self) -> &mut crate::grid::Grid {
+    pub(crate) fn grid_mut(&mut self) -> &mut crate::grid::Grid {
         if self.mode(MODE_ALTERNATE_SCREEN) {
             &mut self.alternate_grid
         } else {
@@ -817,15 +852,15 @@ impl Screen {
         self.attrs = self.saved_attrs;
     }
 
-    fn set_mode(&mut self, mode: u8) {
+    pub(crate) fn set_mode(&mut self, mode: u8) {
         self.modes |= mode;
     }
 
-    fn clear_mode(&mut self, mode: u8) {
+    pub(crate) fn clear_mode(&mut self, mode: u8) {
         self.modes &= !mode;
     }
 
-    fn mode(&self, mode: u8) -> bool {
+    pub(crate) fn mode(&self, mode: u8) -> bool {
         self.modes & mode != 0
     }
 
@@ -1075,12 +1110,21 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
 
     pub fn text(&mut self, c: char) {
         let screen = &mut self.screen;
-        let pos = screen.grid().pos();
+        // galgo: DEC Special Graphics (líneas de ncurses).
+        let c = screen.extra.traducir(c);
         let attrs = screen.attrs;
 
         let Some(width) = screen.calculate_width(c) else {
             return;
         };
+        // galgo: sin DECAWM, lo que no cabe se escribe sobre la última columna en vez de pasar a la fila siguiente.
+        if screen.extra.sin_autowrap && width > 0 {
+            let cols = screen.grid().size().cols();
+            if screen.grid().pos().col + width > cols {
+                screen.grid_mut().col_set(cols.saturating_sub(width));
+            }
+        }
+        let pos = screen.grid().pos();
 
         // base_pos will always be set to a valid cell, so
         // .drawing_cell(base_pos).unwrap() will always be valid
@@ -1156,6 +1200,13 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             screen.grid().drawing_cell(base_pos).unwrap().is_wide();
 
         screen.text_cleanup(base_pos, cell_was_wide, cell_is_wide);
+        // galgo: sin DECAWM el cursor se queda en la última columna (no queda pendiente de saltar).
+        if screen.extra.sin_autowrap {
+            let cols = screen.grid().size().cols();
+            if screen.grid().pos().col >= cols {
+                screen.grid_mut().col_set(cols - 1);
+            }
+        }
     }
 
     // control codes
@@ -1165,7 +1216,14 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     }
 
     pub fn tab(&mut self) {
-        self.screen.grid_mut().col_tab();
+        // galgo: tabuladores puestos con HTS/TBC.
+        if self.screen.extra.tabs.is_some() {
+            let cols = self.screen.grid().size().cols();
+            let col = self.screen.extra.siguiente_tab(self.screen.grid().pos().col, cols);
+            self.screen.grid_mut().col_set(col);
+        } else {
+            self.screen.grid_mut().col_tab();
+        }
     }
 
     pub fn lf(&mut self) {
@@ -1410,6 +1468,12 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                     self.screen.enter_alternate_grid();
                 }
                 [2004] => screen.set_mode(MODE_BRACKETED_PASTE),
+                // galgo: DECAWM, focus reporting, salida sincronizada, 1047/1048.
+                [7] => screen.extra.sin_autowrap = false,
+                [1004] => screen.extra.foco = true,
+                [2026] => screen.extra.sincronizado = true,
+                [1047] => screen.enter_alternate_grid(),
+                [1048] => self.decsc(),
                 _ => unhandled(self),
             }
         }
@@ -1451,6 +1515,14 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                     self.decrc();
                 }
                 [2004] => screen.clear_mode(MODE_BRACKETED_PASTE),
+                [7] => screen.extra.sin_autowrap = true,
+                [1004] => screen.extra.foco = false,
+                [2026] => screen.extra.sincronizado = false,
+                [1047] => {
+                    screen.alternate_grid.clear();
+                    screen.exit_alternate_grid();
+                }
+                [1048] => self.decrc(),
                 _ => unhandled(self),
             }
         }
@@ -1509,6 +1581,34 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [2] => screen.attrs.set_dim(),
                 [3] => screen.attrs.set_italic(true),
                 [4] => screen.attrs.set_underline(true),
+                // galgo: estilos de subrayado con dos puntos (4:0 sin, 4:1 simple, 4:2 doble, 4:3 ondulado,
+                // 4:4 punteado, 4:5 discontinuo) y 21 (doble).
+                [4, estilo] => screen.attrs.set_subrayado(to_u8!(*estilo)),
+                [21] => screen.attrs.set_subrayado(crate::attrs::SUBRAYADO_DOBLE),
+                [53] => screen.attrs.set_overline(true),
+                [55] => screen.attrs.set_overline(false),
+                [59] => screen.attrs.ul_color = crate::Color::Default,
+                [58, 5, i] => screen.attrs.ul_color = crate::Color::Idx(to_u8!(*i)),
+                [58, 2, r, g, b] | [58, 2, _, r, g, b] => {
+                    screen.attrs.ul_color =
+                        crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
+                }
+                [58] => match next_param!() {
+                    [2] => {
+                        let r = next_param_u8!();
+                        let g = next_param_u8!();
+                        let b = next_param_u8!();
+                        screen.attrs.ul_color = crate::Color::Rgb(r, g, b);
+                    }
+                    [5] => {
+                        screen.attrs.ul_color =
+                            crate::Color::Idx(next_param_u8!());
+                    }
+                    _ => {
+                        unhandled(self);
+                        return;
+                    }
+                },
                 [5] => screen.attrs.set_blink(true),
                 [7] => screen.attrs.set_inverse(true),
                 [9] => screen.attrs.set_strikethrough(true),
@@ -1521,7 +1621,8 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [n] if (30..=37).contains(n) => {
                     screen.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 30);
                 }
-                [38, 2, r, g, b] => {
+                // galgo: `38:2::r:g:b` (con el espacio de color vacío) además de `38:2:r:g:b`.
+                [38, 2, r, g, b] | [38, 2, _, r, g, b] => {
                     screen.attrs.fgcolor =
                         crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
                 }
@@ -1550,7 +1651,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 [n] if (40..=47).contains(n) => {
                     screen.attrs.bgcolor = crate::Color::Idx(to_u8!(*n) - 40);
                 }
-                [48, 2, r, g, b] => {
+                [48, 2, r, g, b] | [48, 2, _, r, g, b] => {
                     screen.attrs.bgcolor =
                         crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
                 }

@@ -1,6 +1,7 @@
 //! galgod: daemon que posee los PTYs, el estado de pantalla y la entrega de mensajes entre agentes.
 
 mod atascos;
+mod consultas;
 mod cwd;
 mod envoltura;
 mod lineas;
@@ -104,6 +105,27 @@ impl Entrada {
             Err(TrySendError::Disconnected(_)) => {
                 self.pendientes.fetch_sub(n, SeqCst);
                 Err(ErrorEntrada::Cerrada)
+            }
+        }
+    }
+
+    /// Respuestas del terminal a las consultas del programa (DA, CPR, colores: consultas.rs). No cuentan para el límite
+    /// en bytes: son pocas y cortas, y el programa espera por ellas. No bloquea (el lector no puede trabarse con un
+    /// programa que no lee): si el canal está lleno devuelve los bytes para reintentarlos con el siguiente trozo de salida.
+    fn responder(&self, bytes: Vec<u8>) -> Result<(), Vec<u8>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let n = bytes.len();
+        self.pendientes.fetch_add(n, SeqCst);
+        match self.tx.try_send(bytes) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(b)) => {
+                self.pendientes.fetch_sub(n, SeqCst);
+                Err(b)
+            }
+            // Panel cerrado: nadie va a leer la respuesta.
+            Err(TrySendError::Disconnected(_)) => {
+                self.pendientes.fetch_sub(n, SeqCst);
+                Ok(())
             }
         }
     }
@@ -2528,6 +2550,8 @@ impl Daemon {
         let pegado_hilo = Arc::clone(&pegado);
 
         let (input, input_rx, pendientes_entrada) = Entrada::nueva();
+        // Las respuestas a las consultas del programa (DA, CPR, colores…) van por la misma entrada (consultas.rs).
+        let respuestas_tx = input.clone();
         std::thread::spawn(move || {
             for chunk in input_rx {
                 let n = chunk.len();
@@ -2627,6 +2651,9 @@ impl Daemon {
             let lectura = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut buf = [0u8; 16384];
                 let mut osc = cwd::Osc::default();
+                let mut sincronia = consultas::Sincronia::default();
+                // Respuestas que no cupieron en el canal de entrada: se reintentan con el siguiente trozo.
+                let mut por_responder: Vec<u8> = Vec::new();
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
@@ -2643,11 +2670,22 @@ impl Daemon {
                             }
                             let mut parser = screen.lock().unwrap_or_else(|e| e.into_inner());
                             parser.process(&buf[..n]);
+                            por_responder.extend(consultas::respuestas(&mut parser));
+                            if !por_responder.is_empty() {
+                                match respuestas_tx.responder(std::mem::take(&mut por_responder)) {
+                                    Ok(()) => {}
+                                    // Tope por si el programa no lee nunca: lo más viejo se descarta.
+                                    Err(b) => por_responder = consultas::recortar(b),
+                                }
+                            }
                             prompt_hilo.store(prompt_libre_de(parser.screen()), Ordering::SeqCst);
                             pegado_hilo.store(parser.screen().bracketed_paste(), Ordering::SeqCst);
-                            gen.fetch_add(1, Ordering::SeqCst);
-                            // Las suscripciones se enteran sin sondear: un aviso por trozo de salida.
-                            changed.notify_waiters();
+                            // Salida sincronizada (`?2026`): el fotograma a medias no se anuncia (consultas.rs).
+                            if sincronia.avisar(parser.screen().salida_sincronizada(), &gen, &changed) {
+                                gen.fetch_add(1, Ordering::SeqCst);
+                                // Las suscripciones se enteran sin sondear: un aviso por trozo de salida.
+                                changed.notify_waiters();
+                            }
                         }
                     }
                 }
@@ -3287,6 +3325,10 @@ impl Daemon {
                 }
                 let (snap, _) = captura_vista(&screen, &gen, &portapapeles, offset);
                 Ok(serde_json::to_value(snap)?)
+            }
+            Request::ColoresTerminal { colores } => {
+                consultas::fijar_colores(colores);
+                Ok(json!({}))
             }
             Request::Historial { pane, desde, hasta } => {
                 let screen = {
@@ -5142,6 +5184,9 @@ fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
             let (bold, italic, underline, inverse) =
                 (cell.bold(), cell.italic(), cell.underline(), cell.inverse());
             let (dim, strike, blink) = (cell.dim(), cell.strikethrough(), cell.blink());
+            // Estilo de subrayado: el simple no se escribe (lo mismo que un daemon anterior).
+            let ul_estilo = if cell.subrayado() > 1 { cell.subrayado() } else { 0 };
+            let (ul_color, overline) = (conv_color(cell.ul_color()), cell.overline());
             match runs.last_mut() {
                 Some(l)
                     if l.fg == fg
@@ -5152,11 +5197,28 @@ fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
                         && l.inverse == inverse
                         && l.dim == dim
                         && l.strike == strike
-                        && l.blink == blink =>
+                        && l.blink == blink
+                        && l.ul_estilo == ul_estilo
+                        && l.ul_color == ul_color
+                        && l.overline == overline =>
                 {
                     l.t.push_str(t)
                 }
-                _ => runs.push(Run { t: t.to_string(), fg, bg, bold, italic, underline, inverse, dim, strike, blink }),
+                _ => runs.push(Run {
+                    t: t.to_string(),
+                    fg,
+                    bg,
+                    bold,
+                    italic,
+                    underline,
+                    inverse,
+                    dim,
+                    strike,
+                    blink,
+                    ul_estilo,
+                    ul_color,
+                    overline,
+                }),
             }
         }
         lines.push(runs);
@@ -5184,6 +5246,19 @@ fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
         portapapeles: None,
         historia: None,
         epoca: 0,
+        app_cursor: screen.application_cursor(),
+        app_keypad: screen.application_keypad(),
+        cursor_forma: match screen.cursor_style() {
+            vt100::CursorStyle::Default => 0,
+            vt100::CursorStyle::BlinkBlock => 1,
+            vt100::CursorStyle::SteadyBlock => 2,
+            vt100::CursorStyle::BlinkUnderline => 3,
+            vt100::CursorStyle::SteadyUnderline => 4,
+            vt100::CursorStyle::BlinkVerticalBar => 5,
+            vt100::CursorStyle::SteadyVerticalBar => 6,
+        },
+        foco: screen.foco_reportado(),
+        kitty: screen.teclado_kitty(),
     }
 }
 
@@ -6485,6 +6560,25 @@ mod orquestador_tests {
             pendientes.fetch_sub(trozo.len(), std::sync::atomic::Ordering::SeqCst);
         }
         assert_eq!(entrada.try_send(vec![b'x'; ENTRADA_MAX_BYTES + 1]), Ok(()), "cola vacía: un trozo suelto cabe");
+    }
+
+    /// Las respuestas a consultas (DA, CPR…) entran aunque la cola pase el límite en bytes (el programa las espera); con
+    /// el canal lleno vuelven para reintentarse, sin perderse; con el panel cerrado se descartan sin error.
+    #[test]
+    fn las_respuestas_no_se_pierden_con_la_entrada_llena() {
+        let (entrada, rx, pendientes) = Entrada::nueva();
+        assert_eq!(entrada.try_send(vec![b'x'; ENTRADA_MAX_BYTES]), Ok(()));
+        assert_eq!(entrada.try_send(b"tecla".to_vec()), Err(ErrorEntrada::Llena));
+        assert_eq!(entrada.responder(b"\x1b[?62;22c".to_vec()), Ok(()), "pasa el límite en bytes");
+        for _ in 2..ENTRADA_MAX_TROZOS {
+            assert_eq!(entrada.responder(b"r".to_vec()), Ok(()));
+        }
+        assert_eq!(entrada.responder(b"\x1b[1;1R".to_vec()), Err(b"\x1b[1;1R".to_vec()), "canal lleno: vuelve");
+        let total: usize = rx.try_iter().map(|t| t.len()).sum();
+        assert_eq!(pendientes.load(std::sync::atomic::Ordering::SeqCst), total, "la cuenta no se desajusta");
+        drop(rx);
+        assert_eq!(entrada.responder(b"x".to_vec()), Ok(()), "cerrado: se descarta");
+        assert_eq!(consultas::recortar(vec![0; consultas::MAX_POR_RESPONDER + 10]).len(), consultas::MAX_POR_RESPONDER);
     }
 
     /// Un panel sin proceso (o cuyo hilo escritor murió) rechaza la entrada como cerrada.

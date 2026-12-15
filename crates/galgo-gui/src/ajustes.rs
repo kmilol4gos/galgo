@@ -55,6 +55,41 @@ impl CursorEstilo {
     }
 }
 
+/// Qué tecla Option actúa como Meta (manda ESC y la tecla) en vez de componer caracteres de macOS. Por defecto
+/// ninguna, como Terminal.app: Option+2 en teclado español sigue siendo «@».
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OptionMeta {
+    #[default]
+    Ninguna,
+    Izquierda,
+    Derecha,
+    Ambas,
+}
+
+impl OptionMeta {
+    pub const TODAS: [OptionMeta; 4] = [OptionMeta::Ninguna, OptionMeta::Izquierda, OptionMeta::Derecha, OptionMeta::Ambas];
+    pub fn clave(self) -> &'static str {
+        match self {
+            OptionMeta::Ninguna => "ninguna",
+            OptionMeta::Izquierda => "izquierda",
+            OptionMeta::Derecha => "derecha",
+            OptionMeta::Ambas => "ambas",
+        }
+    }
+    pub fn desde_clave(s: &str) -> Option<Self> {
+        Self::TODAS.into_iter().find(|c| c.clave() == s)
+    }
+    /// ¿La Option pulsada (`derecha`: la de la derecha; `None` si no se sabe cuál) actúa como Meta?
+    pub fn activa(self, derecha: Option<bool>) -> bool {
+        match (self, derecha) {
+            (OptionMeta::Ninguna, _) => false,
+            (OptionMeta::Ambas, _) => true,
+            (OptionMeta::Izquierda, d) => d != Some(true),
+            (OptionMeta::Derecha, d) => d == Some(true),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Densidad {
     Comoda,
@@ -92,6 +127,7 @@ pub struct Terminal {
     pub ligaduras: bool,
     pub cursor_estilo: CursorEstilo,
     pub cursor_parpadeo: bool,
+    pub option_meta: OptionMeta,
 }
 
 impl Default for Terminal {
@@ -103,6 +139,7 @@ impl Default for Terminal {
             ligaduras: false,
             cursor_estilo: CursorEstilo::Bloque,
             cursor_parpadeo: true,
+            option_meta: OptionMeta::Ninguna,
         }
     }
 }
@@ -275,6 +312,12 @@ pub fn desde_texto(texto: &str, ruta: Option<&Path>) -> (Ajustes, Vec<Aviso>) {
         if let Some(v) = l.booleano(t, "terminal.cursor_parpadeo") {
             a.terminal.cursor_parpadeo = v;
         }
+        if let Some(v) = l.texto(t, "terminal.option_meta") {
+            match OptionMeta::desde_clave(v.trim()) {
+                Some(o) => a.terminal.option_meta = o,
+                None => l.aviso(format!("terminal.option_meta «{v}» no existe (ninguna, izquierda, derecha, ambas); se usa ninguna")),
+            }
+        }
     }
     if let Some(t) = l.seccion(&raiz, "tema") {
         if let Some(v) = l.texto(t, "tema.nombre") {
@@ -325,6 +368,7 @@ pub fn a_texto(a: &Ajustes) -> String {
     terminal.insert("ligaduras".into(), a.terminal.ligaduras.into());
     terminal.insert("cursor_estilo".into(), a.terminal.cursor_estilo.clave().into());
     terminal.insert("cursor_parpadeo".into(), a.terminal.cursor_parpadeo.into());
+    terminal.insert("option_meta".into(), a.terminal.option_meta.clave().into());
     let mut tema = toml::Table::new();
     tema.insert("nombre".into(), a.tema.nombre.clone().into());
     if let Some(ac) = &a.tema.acento {
@@ -528,6 +572,7 @@ fuente = \"x\"").unwrap();
                 ligaduras: true,
                 cursor_estilo: CursorEstilo::Barra,
                 cursor_parpadeo: false,
+                option_meta: OptionMeta::Izquierda,
             },
             tema: TemaElegido { nombre: "grafito".into(), acento: Some("salvia".into()) },
             interfaz: Interfaz { densidad: Densidad::Compacta, barra_abierta: false, barra_modo: BarraModo::Riel, reducir_movimiento: true, copiar_al_seleccionar: true, sonidos: false },
@@ -630,5 +675,19 @@ fuente = \"x\"").unwrap();
     fn aviso_muestra_el_archivo() {
         let a = Aviso::nuevo(Some(Path::new("/x/ajustes.toml")), "roto");
         assert_eq!(a.to_string(), "/x/ajustes.toml: roto");
+    }
+
+    #[test]
+    fn option_meta_por_lado() {
+        use OptionMeta::*;
+        assert!(!Ninguna.activa(Some(false)) && !Ninguna.activa(Some(true)));
+        assert!(Ambas.activa(Some(false)) && Ambas.activa(Some(true)) && Ambas.activa(None));
+        assert!(Izquierda.activa(Some(false)) && !Izquierda.activa(Some(true)));
+        assert!(Derecha.activa(Some(true)) && !Derecha.activa(Some(false)));
+        let (a, avisos) = desde_texto("[terminal]\noption_meta = \"derecha\"\n", None);
+        assert_eq!((a.terminal.option_meta, avisos.len()), (Derecha, 0));
+        let (a, avisos) = desde_texto("[terminal]\noption_meta = \"arriba\"\n", None);
+        assert_eq!((a.terminal.option_meta, avisos.len()), (Ninguna, 1));
+        assert_eq!(Terminal::default().option_meta, Ninguna, "como Terminal.app");
     }
 }

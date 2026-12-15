@@ -55,6 +55,7 @@ mod attrs;
 mod callbacks;
 pub mod capture;
 mod cell;
+mod galgo;
 mod grid;
 mod parser;
 mod perform;
@@ -65,6 +66,7 @@ mod term;
 pub use attrs::Color;
 pub use callbacks::Callbacks;
 pub use cell::Cell;
+pub use galgo::{dec_especial, ConsultaColor, Respuesta, NOMBRE_TERMINAL};
 pub use parser::Parser;
 pub use screen::{
     CursorStyle, MouseProtocolEncoding, MouseProtocolMode, Screen,

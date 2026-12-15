@@ -837,12 +837,18 @@ impl Grid {
             self.scroll_top = 0;
             self.scroll_bottom = self.size().rows() - 1;
         }
-        self.pos.row = self.scroll_top;
+        // galgo: DECSTBM lleva el cursor al inicio de la página (al del margen solo con origin mode), como xterm.
+        self.pos.row = if self.origin_mode { self.scroll_top } else { 0 };
         self.pos.col = 0;
     }
 
     fn in_scroll_region(&self) -> bool {
         self.pos.row >= self.scroll_top && self.pos.row <= self.scroll_bottom
+    }
+
+    /// galgo: para DECRQM.
+    pub fn origin_mode(&self) -> bool {
+        self.origin_mode
     }
 
     pub fn set_origin_mode(&mut self, mode: bool) {

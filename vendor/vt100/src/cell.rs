@@ -1,6 +1,6 @@
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-// chosen to make the size of the cell struct 32 bytes
+// chosen to make the size of the cell struct 32 bytes (galgo: 37 con el color y el estilo del subrayado)
 const CONTENT_BYTES: usize = 22;
 
 const IS_WIDE: u8 = 0b1000_0000;
@@ -29,7 +29,7 @@ pub struct Cell {
     len: u8,
     attrs: crate::attrs::Attrs,
 }
-const _: () = assert!(core::mem::size_of::<Cell>() == 32);
+const _: () = assert!(core::mem::size_of::<Cell>() == 37);
 
 impl PartialEq<Self> for Cell {
     fn eq(&self, other: &Self) -> bool {
@@ -214,6 +214,25 @@ impl Cell {
     /// Tachado (SGR 9). Añadido por galgo, ver PATCH-GALGO.md.
     pub fn strikethrough(&self) -> bool {
         self.attrs.strikethrough()
+    }
+
+    /// Estilo del subrayado (0 sin subrayado, 1 simple, 2 doble, 3 ondulado, 4 punteado, 5 discontinuo; SGR 4:x y
+    /// 21). Añadido por galgo, ver PATCH-GALGO.md.
+    #[must_use]
+    pub fn subrayado(&self) -> u8 {
+        self.attrs.subrayado()
+    }
+
+    /// Color del subrayado (SGR 58/59); `Default` = el del texto. Añadido por galgo.
+    #[must_use]
+    pub fn ul_color(&self) -> crate::Color {
+        self.attrs.ul_color
+    }
+
+    /// Sobrerrayado (SGR 53/55). Añadido por galgo.
+    #[must_use]
+    pub fn overline(&self) -> bool {
+        self.attrs.overline()
     }
 
     /// Parpadeo (SGR 5). Añadido por galgo, ver PATCH-GALGO.md.

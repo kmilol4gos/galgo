@@ -155,6 +155,10 @@ pub struct Attrs {
     inverse: Option<bool>,
     strikethrough: Option<bool>,
     blink: Option<bool>,
+    // galgo: estilo y color de subrayado, sobrerrayado.
+    subrayado: Option<u8>,
+    ul_color: Option<crate::Color>,
+    overline: Option<bool>,
 }
 
 impl Attrs {
@@ -197,6 +201,21 @@ impl Attrs {
         self.blink = Some(blink);
         self
     }
+
+    pub fn subrayado(mut self, estilo: u8) -> Self {
+        self.subrayado = Some(estilo);
+        self
+    }
+
+    pub fn ul_color(mut self, color: crate::Color) -> Self {
+        self.ul_color = Some(color);
+        self
+    }
+
+    pub fn overline(mut self, overline: bool) -> Self {
+        self.overline = Some(overline);
+        self
+    }
 }
 
 impl BufWrite for Attrs {
@@ -214,6 +233,9 @@ impl BufWrite for Attrs {
             && self.inverse.is_none()
             && self.strikethrough.is_none()
             && self.blink.is_none()
+            && self.subrayado.is_none()
+            && self.ul_color.is_none()
+            && self.overline.is_none()
         {
             return Ok(());
         }
@@ -330,6 +352,36 @@ impl BufWrite for Attrs {
             } else {
                 write_param!(25);
             }
+        }
+
+        // galgo: subrayado con estilo (`4:x`, con dos puntos), su color (`58:2::r:g:b`, `58:5:i`, `59`) y
+        // sobrerrayado (53/55).
+        if let Some(estilo) = self.subrayado {
+            write_param!(4);
+            writer.write_char(':')?;
+            write_itoa(writer, estilo)?;
+        }
+        if let Some(color) = self.ul_color {
+            match color {
+                crate::Color::Default => write_param!(59),
+                crate::Color::Idx(i) => {
+                    write_param!(58);
+                    writer.write_str(":5:")?;
+                    write_itoa(writer, i)?;
+                }
+                crate::Color::Rgb(r, g, b) => {
+                    write_param!(58);
+                    writer.write_str(":2::")?;
+                    write_itoa(writer, r)?;
+                    writer.write_char(':')?;
+                    write_itoa(writer, g)?;
+                    writer.write_char(':')?;
+                    write_itoa(writer, b)?;
+                }
+            }
+        }
+        if let Some(overline) = self.overline {
+            write_param!(if overline { 53 } else { 55 });
         }
 
         writer.write_char('m')
