@@ -767,6 +767,14 @@ enum Message {
     /// GUI de pruebas: enfoca el panel con ese nombre; si aún no está en la lista, lo reintenta (hasta N veces más).
     #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirEnfocar(String, u8),
+    /// Guion de pruebas: empieza a renombrar el panel (por nombre) o el proyecto (por clave), como un doble clic.
+    PruebasRenombrarPanel(String),
+    PruebasRenombrarProyecto(String),
+    /// Modo pruebas: vuelca la fila de pestañas al registro; clic en un agente de la barra lateral; arrastrar una
+    /// pestaña sobre otra (por nombre de panel).
+    PruebasFila,
+    PruebasBarraAgente(String),
+    PruebasArrastrarPestana(String, String),
     /// Paleta: «Equipo: jefe + worker». Abre una pestaña nueva con jefe y worker en modo orquestador.
     LaunchDuo,
     /// Respuesta al lanzar el jefe del equipo.
@@ -852,11 +860,6 @@ enum Message {
     /// Arrastre: el puntero pasa por la fila de un agente de la barra lateral / por la fila de pestañas de arriba.
     AgenteSobre(u32),
     FilaSobre(bool),
-    /// Modo pruebas: vuelca la fila de pestañas al registro; clic en un agente de la barra lateral; arrastrar una
-    /// pestaña sobre otra; arrastre de un agente (agarrar, pasar sobre un destino, soltar).
-    PruebasFila,
-    PruebasBarraAgente(String),
-    PruebasArrastrarPestana(String, String),
     PruebasAgarrar(String),
     PruebasSobre(String, String),
     PruebasSoltar,
@@ -4088,6 +4091,11 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
+        Message::PruebasRenombrarPanel(nombre) => match app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) {
+            Some(id) => update(app, Message::RenombrarPapel(id)),
+            None => Task::none(),
+        },
+        Message::PruebasRenombrarProyecto(clave) => update(app, Message::RenombrarProyecto(clave)),
         Message::MedirEnfocar(nombre, quedan) => match app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) {
             Some(id) => update_inner(app, Message::Select(id)),
             None if quedan > 0 => Task::perform(async { tokio::time::sleep(Duration::from_millis(200)).await }, move |_| Message::MedirEnfocar(nombre.clone(), quedan - 1)),

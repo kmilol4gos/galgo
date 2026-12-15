@@ -26,6 +26,8 @@
 //!   panel 3                 enfoca el panel 3 (en orden de id, desde 0)
 //!   enfocar hist            enfoca el panel de ese nombre (lo espera hasta 10 s si aún no aparece)
 //!   panico                  la GUI cae a propósito (prueba del hook de pánico)
+//!   renombrar-panel NOMBRE  empieza a renombrar ese panel (como un doble clic en su fila)
+//!   renombrar-proyecto K    empieza a renombrar el proyecto K
 //!   fila                    escribe en el registro la fila de pestañas («fila: a b [c] d», entre corchetes la enfocada)
 //!   barra-agente rev        clic en la fila del agente `rev` de la barra lateral
 //!   arrastrar-pestana a b   arrastra la pestaña de `a` sobre la de `b` (reordenar)
@@ -95,6 +97,8 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
             Task::done(Message::PruebasSobre(tipo.to_string(), nombre.trim().to_string()))
         }
         "soltar" => Task::done(Message::PruebasSoltar),
+        "renombrar-panel" => Task::done(Message::PruebasRenombrarPanel(resto.trim().to_string())),
+        "renombrar-proyecto" => Task::done(Message::PruebasRenombrarProyecto(resto.trim().to_string())),
         "barra-agente" => Task::done(Message::PruebasBarraAgente(resto.trim().to_string())),
         "arrastrar-pestana" => match resto.split_once(' ') {
             Some((a, b)) => Task::done(Message::PruebasArrastrarPestana(a.trim().to_string(), b.trim().to_string())),
