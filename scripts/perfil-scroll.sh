@@ -34,6 +34,9 @@ ls = [json.loads(l) for l in open(ruta) if l.strip()]
 ls = [l for l in ls if t0 <= l["unix"] <= t1]
 dur = max(t1 - t0, 1)
 mx = lambda k: max([l.get(k, 0) for l in ls] or [0])
+g = sorted(x for l in ls for x in l.get("gestos", []))
+gp = lambda q: round(g[min(len(g) - 1, int(q * len(g)))], 1) if g else None
+print(f"{etq}: gesto→fotograma n={len(g)} p50={gp(.5)} p95={gp(.95)} max={gp(1.0)} ms")
 print(f"{etq}: vistas/s={sum(l['vistas'] for l in ls)/dur:.1f} latido_max_ms={mx('latido_max_ms'):.1f} "
       f"update_max_ms={mx('max_update_ms'):.1f} view_max_ms={mx('max_view_ms'):.1f} lentos={sum(l.get('lentos', 0) for l in ls)} "
       f"cpu_gui={(c1-c0)/dur*100:.1f}% filas_rehechas/s={sum(l['filas_rehechas'] for l in ls)/dur:.1f}")

@@ -28,6 +28,8 @@ struct Segundo {
     latido_max: f64,
     cambios: Vec<f64>,
     huecos: Vec<f64>,
+    /// Gesto (rueda) → fotograma: ms desde el evento hasta el primer fotograma que lo pinta.
+    gestos: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -40,6 +42,9 @@ struct Estado {
     cambio: Option<Instant>,
     /// La terminal visible está vacía desde entonces.
     vacia: Option<Instant>,
+    /// Muescas de rueda recibidas y aún sin vista; y las que ya tienen vista aplicada (el siguiente fotograma las cierra).
+    gesto_pendientes: Vec<Instant>,
+    gesto_con_vista: Vec<Instant>,
 }
 
 thread_local! {
@@ -159,6 +164,7 @@ pub fn volcar() {
         "filas_rehechas": crate::fila::formadas(),
         "bytes_formados": c.bytes_formados,
         "cambios": seg.cambios,
+        "gestos": seg.gestos,
         "huecos": seg.huecos,
         "vacio_ms": vacia.round(),
     });
@@ -166,4 +172,27 @@ pub fn volcar() {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ruta) {
         let _ = writeln!(f, "{linea}");
     }
+}
+
+/// Un evento de rueda llega: queda pendiente hasta que su vista se pinte.
+pub fn gesto_empieza() {
+    con(|e| e.gesto_pendientes.push(Instant::now()));
+}
+
+/// Se aplicó una vista: las muescas pendientes ya tienen su vista; el siguiente fotograma las pinta.
+pub fn gesto_vista() {
+    con(|e| {
+        let pendientes = std::mem::take(&mut e.gesto_pendientes);
+        e.gesto_con_vista.extend(pendientes);
+    });
+}
+
+/// Un fotograma: cierra las muescas con vista; cada una mide desde su evento hasta este fotograma.
+pub fn fotograma() {
+    con(|e| {
+        for t in e.gesto_con_vista.drain(..) {
+            let ms = (t.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+            e.seg.gestos.push(ms);
+        }
+    });
 }

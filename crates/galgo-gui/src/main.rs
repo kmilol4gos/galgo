@@ -764,6 +764,8 @@ enum Message {
     /// GUI de pruebas: enfoca el panel N (en orden de id, desde 0).
     #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirPanel(usize),
+    /// Banco: un fotograma pintado (cierra la medida de gesto→fotograma).
+    MedirFotograma,
     /// GUI de pruebas: enfoca el panel con ese nombre; si aún no está en la lista, lo reintenta (hasta N veces más).
     #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirEnfocar(String, u8),
@@ -2178,6 +2180,11 @@ const INTERVALO_PANTALLA: std::time::Duration = std::time::Duration::from_millis
 /// Así escribir rápido se siente al instante, y un panel que solo imprime sigue a `INTERVALO_PANTALLA`.
 const INTERVALO_TECLEO: std::time::Duration = std::time::Duration::from_millis(16);
 const VENTANA_TECLEO: std::time::Duration = std::time::Duration::from_millis(500);
+/// Flujo en vivo del panel visible: unas 30 vistas por segundo (33 ms), en vez de 10. A 16 ms (un vsync) el coste de CPU
+/// subía ~5 puntos con mucha salida (perfil-vivo.sh); 33 ms queda casi igual que la base a 2000 líneas/s.
+const INTERVALO_VIVO: std::time::Duration = std::time::Duration::from_millis(33);
+/// Panel enfocado (visible); lo escribe `foco_visible`, lo lee `es_foco_visible` desde el stream en vivo.
+static FOCO_VISIBLE: Mutex<Option<u32>> = Mutex::new(None);
 
 /// Última tecla enviada a un panel (lo escribe `send_text`, lo lee el intervalo de sus vistas).
 fn ultima_tecla() -> &'static Mutex<Option<(u32, std::time::Instant)>> {
@@ -2185,10 +2192,22 @@ fn ultima_tecla() -> &'static Mutex<Option<(u32, std::time::Instant)>> {
     T.get_or_init(|| Mutex::new(None))
 }
 
-/// Intervalo mínimo entre dos vistas del panel `pane`: el corto mientras se escribe en él, si no el normal.
+/// Panel enfocado (el que se ve), para que su flujo en vivo vaya a la frecuencia de pantalla. Lo actualiza `update_medido`.
+fn foco_visible(sel: Option<u32>) {
+    *FOCO_VISIBLE.lock().unwrap() = sel;
+}
+
+fn es_foco_visible(pane: u32) -> bool {
+    // Mismo estático que `foco_visible`: se lee sin `app` (lo usa el stream de vista en vivo).
+    FOCO_VISIBLE.lock().unwrap().is_some_and(|f| f == pane)
+}
+
+/// Intervalo mínimo entre dos vistas del panel `pane`. Con una tecla reciente, el corto (eco); el panel enfocado va a
+/// la frecuencia de pantalla (flujo en vivo de los agentes); el resto, a `INTERVALO_PANTALLA`.
 fn intervalo_de(pane: u32) -> std::time::Duration {
     match *ultima_tecla().lock().unwrap() {
         Some((p, t)) if p == pane && t.elapsed() < VENTANA_TECLEO => INTERVALO_TECLEO,
+        _ if es_foco_visible(pane) => INTERVALO_VIVO,
         _ => INTERVALO_PANTALLA,
     }
 }
@@ -2205,6 +2224,7 @@ fn aplicar_vista(app: &mut App, id: u32, mut snap: Snapshot) -> Task<Message> {
     app.snap = Some(snap);
     traza_tecla_vista();
     medir::pantalla();
+    medir::gesto_vista();
     copiar
 }
 
@@ -3878,6 +3898,8 @@ fn update_medido(app: &mut App, message: Message) -> Task<Message> {
     #[cfg(feature = "pruebas")]
     let paso = if matches!(message, Message::TickScreen) && !app.panes.is_empty() { pruebas::paso() } else { None };
     let task = update_inner(app, message);
+    // El panel enfocado es el visible: su flujo en vivo va a la frecuencia de pantalla (ver `intervalo_de`).
+    foco_visible(app.selected);
     #[cfg(feature = "pruebas")]
     let task = match paso {
         Some(p) => Task::batch([task, p]),
@@ -4081,6 +4103,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.desplazar_hasta = Some(std::time::Instant::now() + Duration::from_secs_f32(segundos));
             app.desplazar_arriba = true;
             app.latido = true;
+            Task::none()
+        }
+        Message::MedirFotograma => {
+            medir::fotograma();
             Task::none()
         }
         Message::MedirPanel(n) => {
@@ -5875,6 +5901,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.snap = Some(snap);
                         traza_tecla_vista();
                         medir::pantalla();
+                        medir::gesto_vista();
                     }
                     Err(e) => {
                         app.error = Some(e);
@@ -6375,6 +6402,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if !pointer_in_grid(app) {
                 return Task::none();
             }
+            medir::gesto_empieza();
             let lines = match delta {
                 mouse::ScrollDelta::Lines { y, .. } => y,
                 mouse::ScrollDelta::Pixels { y, .. } => y / line_h(),
@@ -7456,6 +7484,7 @@ fn main() -> iced::Result {
             // Banco de rendimiento: medidas por segundo (solo con GALGO_GUI_MEDIR), y en la GUI de pruebas, sus órdenes
             // y el latido (cada 20 ms mientras está activo).
             if medir::activo() { iced::time::every(Duration::from_secs(1)).map(|_| Message::MedirVolcar) } else { Subscription::none() },
+            if medir::activo() { iced::window::frames().map(|_| Message::MedirFotograma) } else { Subscription::none() },
             ordenes_de_pruebas(),
             if app.latido { iced::time::every(Duration::from_millis(20)).map(Message::Latido) } else { Subscription::none() },
         ]))
