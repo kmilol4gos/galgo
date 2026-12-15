@@ -64,12 +64,15 @@ pub fn install_args(agent: &str, apply: bool) -> Vec<String> {
 }
 
 /// Atajos de la ventana, tal como se muestran en la sección Shortcuts.
-pub const SHORTCUTS: [(&str, &str); 15] = [
-    ("Cmd+T", "Pestaña nueva al final de la fila (sin proyecto, en la carpeta del panel enfocado)"),
-    ("Cmd+Shift+N", "Nuevo proyecto"),
+pub const SHORTCUTS: [(&str, &str); 18] = [
+    ("Cmd+T", "Pestaña aparte nueva: terminal completa, sin workspace"),
+    ("Cmd+Shift+T", "Reabrir la última pestaña cerrada"),
+    ("Cmd+Shift+N", "Nuevo proyecto (dentro de galgo)"),
     ("Cmd+W", "Cerrar el panel enfocado (la pestaña si tiene uno)"),
-    ("Cmd+1 … Cmd+9", "Ir a la pestaña n de la fila global (Cmd+9: la última)"),
-    ("Opt+1 … Opt+9", "Primera pestaña del proyecto n (barra lateral)"),
+    ("Cmd+1 … Cmd+9", "Ir a la pestaña n (Cmd+1: galgo; Cmd+9: la última)"),
+    ("Opt+1 … Opt+9", "Ir al workspace n (barra lateral de galgo)"),
+    ("Cmd+Shift+J", "Al agente que te necesita (otra vez: volver)"),
+    ("Cmd+Shift+I", "Quién me necesita"),
     ("Cmd+Shift+U", "Siguiente panel que necesita atención"),
     ("Cmd+Shift+L", "Lanzar agente"),
     ("Cmd+K  ·  Cmd+Shift+P", "Paleta de comandos"),

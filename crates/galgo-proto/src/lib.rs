@@ -497,6 +497,9 @@ pub enum Request {
     SetWorkspace {
         panes: Vec<String>,
         workspace: String,
+        /// Saca los paneles de su proyecto (quedan sin workspace; en la GUI, pestañas aparte). Ignora `workspace`.
+        #[serde(default)]
+        sin_proyecto: bool,
     },
     Inbox {
         pane: String,

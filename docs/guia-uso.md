@@ -136,17 +136,19 @@ galgo env list
 
 ## 6. Atajos y límites de la GUI
 
-La ventana tiene la barra lateral (proyectos, workspaces y paneles, con «Te necesitan» arriba y las cuotas abajo), una sola fila de pestañas arriba (todas, de todos los proyectos; la barra lateral solo las agrupa) y una barra de estado abajo (panel, carpeta, tamaño, errores, uso y la confirmación al cerrar). Paleta, lanzador, nuevo workspace y formulario flotan sobre el terminal; `Esc` o un clic fuera los cierra.
+Arriba, la fila de pestañas de la ventana: la primera, «◆ galgo», tiene la barra lateral (workspaces con sus agentes, con «Te necesitan» arriba y las cuotas abajo) y el panel del agente elegido; las demás son pestañas aparte, terminales completas sin barra lateral ni workspace (ver [pestanas.md](pestanas.md)). Abajo, una barra de estado (panel, carpeta, tamaño, errores, uso y la confirmación al cerrar). Paleta, lanzador, nuevo workspace y formulario flotan sobre el terminal; `Esc` o un clic fuera los cierra.
 
 | Acción | Cómo |
 |---|---|
 | Paleta de comandos | `Cmd+K` o `Cmd+Shift+P`; busca workspaces, paneles y acciones. |
 | Nuevo workspace / abrir carpeta | `Cmd+N` (recientes con búsqueda) / `Cmd+O` (selector de carpeta). |
-| Nueva pestaña · cerrar panel | `Cmd+T` (al instante, al final de la fila, sin proyecto, en la carpeta del panel enfocado) · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
+| Nueva pestaña · reabrir · cerrar panel | `Cmd+T` (pestaña aparte al instante, en la carpeta del panel enfocado; nunca dentro de un workspace) · `Cmd+Shift+T` (la última cerrada) · `Cmd+W` (pide confirmación en la barra de estado si el proceso sigue vivo). |
 | Cerrar el proyecto enfocado | `Cmd+Shift+W` (pide confirmación si hay paneles vivos). |
 | Lanzar agente | `Cmd+Shift+L`, luego `1`-`5` (Claude, Codex, PI, opencode, shell). |
-| Pestaña n · anterior/siguiente | `Cmd+1`…`Cmd+9` (`Cmd+9` la última) · `Cmd+[` / `Cmd+]`. Clic cambia, × o clic central cierra, arrastrar reordena, doble clic renombra. |
-| Proyecto n de la barra lateral | `Opt+1`…`Opt+9`. |
+| Pestaña n · anterior/siguiente | `Cmd+1`…`Cmd+9` (`Cmd+1` galgo, `Cmd+9` la última) · `Cmd+[` / `Cmd+]`. Clic cambia, × o clic central cierra, arrastrar reordena, doble clic renombra. |
+| Workspace n de la barra lateral | `Opt+1`…`Opt+9`. |
+| Al agente que te necesita | `Cmd+Shift+J` (galgo, su workspace y su panel; otra vez vuelve). `Cmd+Shift+I` abre «Quién me necesita». |
+| Mover un panel | Clic derecho: «Llevar a un workspace» (pestaña aparte) o «Sacar a pestaña» (agente de galgo); o arrastrarlo en la barra lateral, a la fila de arriba o desde la fila a un workspace. El proceso sigue vivo. `Esc` cancela el arrastre. |
 | Dividir · mover el foco | `Cmd+D` (derecha), `Cmd+Shift+D` (abajo) · `Cmd+Opt+flechas`. |
 | Redimensionar un split | Arrastra el divisor. |
 | Maximizar el panel de un split | `Cmd+Shift+Enter` (otra vez, o enfocar otro panel, lo devuelve). |

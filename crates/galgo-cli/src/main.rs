@@ -554,7 +554,7 @@ fn run() -> Result<()> {
         Cmd::Vueltas { accion: None, .. } => Request::Vueltas,
         Cmd::Vueltas { accion: Some(a), workspace } => Request::AccionVueltas { workspace: workspace.clone(), accion: a.clone() },
         Cmd::Title { text, pane } => Request::SetTitle { pane: pane.clone(), title: text.clone() },
-        Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone() },
+        Cmd::Mover { pane, proyecto } => Request::SetWorkspace { panes: vec![pane.clone()], workspace: proyecto.clone(), sin_proyecto: false },
         Cmd::Delegate { to, task, context } => Request::Delegate { to: to.clone(), task: task.join(" "), context: context.clone() },
         Cmd::EsperarEntrega => Request::Esperar { timeout_secs: 540 },
         Cmd::Ask { to, texto } => Request::Comunicar { to: to.clone(), kind: "pregunta".into(), texto: texto.join(" "), responde_a: None },

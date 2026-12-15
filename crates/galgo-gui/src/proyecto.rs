@@ -122,12 +122,11 @@ pub fn forma(m: Marca) -> Element<'static, Message> {
     }
 }
 
-/// Proyecto activo: el proyecto (creado a propósito) del panel enfocado.
+/// Proyecto activo: el workspace con nombre del panel enfocado, si tiene paneles.
 pub fn activa(app: &App) -> Option<String> {
-    // Con pestañas globales ya no hay «vista de proyecto»: el proyecto activo es el del panel enfocado (para cerrar el
-    // proyecto, otra terminal en él, retomar, agregar un agente).
-    let p = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id))?;
-    p.workspace.clone().filter(|w| app.explicit.contains_key(w))
+    let key = focus_key(app)?;
+    let tiene_paneles = app.panes.iter().any(|p| p.workspace.as_deref() == Some(key.as_str()));
+    (app.explicit.contains_key(&key) && tiene_paneles).then_some(key)
 }
 
 /// Paneles de un proyecto, por número de panel (orden estable).

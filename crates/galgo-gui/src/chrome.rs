@@ -183,7 +183,7 @@ fn barra_con_nombres(app: &App) -> Element<'_, Message> {
     let mut lista = column![titulo].spacing(1);
     lista = lista.push(Space::with_height(4.0));
     let mut indice = 0usize;
-    let arbol = sidebar::tree(&app.panes, &es_proyecto(app));
+    let arbol = crate::arbol(app);
     // Con sitio de sobra, cada agente lleva su segunda línea (estado y tarea); si no, solo los urgentes y el enfocado.
     let holgado = crate::barra::holgado(crate::barra::alto_lista(app), arbol.iter().map(|p| p.workspaces.iter().map(|w| w.panes.len()).sum::<usize>()).sum(), arbol.len());
     for (pos, project) in arbol.into_iter().enumerate() {
@@ -289,7 +289,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     let cruz: Element<'a, Message> = mouse_area(text("×").size(14.0).color(theme::apagado())).on_press(Message::CloseWorkspace(key.clone())).into();
     fila = fila.push(Space::with_width(Length::Fixed(10.0))).push(container(cruz).width(Length::Fixed(12.0)).center_x(Length::Fixed(12.0)));
     // Foco: la pastilla del proyecto del panel enfocado lleva un borde de acento (el foco de teclado sigue al panel).
-    let enfocado = crate::ws_de_foco(app).as_deref() == Some(key.as_str());
+    let enfocado = focus_key(app).as_deref() == Some(key.as_str());
     let pastilla = container(fila)
         .padding([0, 10])
         .height(Length::Fixed(TABS_H - 14.0))
@@ -535,7 +535,7 @@ pub fn pestanas_fila(app: &App) -> Element<'_, Message> {
 
 /// Lo que dice la barra tras «galgo. │»: «proyecto / agente».
 pub fn migas_texto(app: &App) -> String {
-    let focus_proyecto = crate::ws_de_foco(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
+    let focus_proyecto = focus_key(app).map(|k| k.split('/').next().unwrap_or("").to_string()).unwrap_or_default();
     let agente = app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
     format!("{focus_proyecto} / {agente}")
 }
@@ -561,7 +561,8 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
     // Con un solo panel no hay cabecera en el marco: sus acciones de split van aquí, en la barra superior.
     let focus = focus_key(app);
     let un_panel = focus.as_ref().and_then(|k| app.layouts.active_tab(k)).is_some_and(|t| matches!(t.root, layout::Node::Leaf(_)));
-    if un_panel {
+    // En un proyecto se ve un panel cada vez: dividir no mostraría nada.
+    if un_panel && crate::proyecto::activa(app).is_none() {
         bar = bar
             .push(icon_button(split_icon(true), "Dividir a la derecha  ⌘D", Message::SplitFocused(true)))
             .push(icon_button(split_icon(false), "Dividir hacia abajo  ⌘⇧D", Message::SplitFocused(false)));
@@ -570,7 +571,8 @@ pub fn tabs_bar(app: &App) -> Element<'_, Message> {
         .push_maybe(crate::quien::indicador(app))
         .push_maybe(crate::retomar_ui::aviso(app))
         .push(proyecto_control(app))
-        .push(icon_button(text("+").size(16).color(theme::apagado()).into(), "Nueva pestaña  ⌘T", Message::NewTab))
+        // Dentro de un proyecto, «+ Agregar» (en su fila) es el sitio de añadir; el «+» de aquí queda sin proyecto.
+        .push_maybe(if crate::proyecto::activa(app).is_none() { Some(icon_button(text("+").size(16).color(theme::apagado()).into(), "Nueva pestaña  ⌘T", Message::NewTab)) } else { None })
         .push(buscar)
         .push(Space::with_width(8));
     column![container(bar).width(Length::Fill).style(theme::surface(theme::lateral())), theme::rule(false)].into()
@@ -899,13 +901,8 @@ pub fn status_bar(app: &App) -> Element<'_, Message> {
 /// Barra superior de Calma (44 px): los semáforos, las pestañas del espacio visible (como Rex) y ⌘K a la derecha. Dentro
 /// de un proyecto, su nombre va delante de sus pestañas; en «Terminales», nada: solo pestañas.
 pub fn top_bar(app: &App) -> Element<'_, Message> {
+    // Pestañas aparte: la fila es la de la ventana (galgo + aparte); el workspace elegido lo dice la barra lateral.
     let mut bar = row![mouse_area(Space::with_width(68.0)).on_press(Message::DragWindow)].spacing(10).align_y(Alignment::Center);
-    if let Some(key) = focus_key(app).filter(|k| app.explicit.contains_key(k)) {
-        let visible = app.alias.get(&key).cloned().unwrap_or_else(|| sidebar::split_label(Some(&key)).0);
-        bar = bar
-            .push(text(sidebar::recortar(&visible, 18)).size(theme::BODY_SIZE).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::UI_FONT }).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None))
-            .push(container(Space::new(Length::Fixed(1.0), Length::Fixed(16.0))).style(theme::surface(theme::borde())));
-    }
     bar = bar.push(crate::pestanas::barra(app));
     let buscar = theme::btn(
         container(row![text("Buscar o ejecutar").size(theme::SMALL_SIZE).color(theme::apagado()), Space::with_width(Length::Fill), theme::keycap("⌘K")].spacing(8).align_y(Alignment::Center))
@@ -920,6 +917,52 @@ pub fn top_bar(app: &App) -> Element<'_, Message> {
     bar = bar.push(Space::with_width(Length::Fixed(6.0))).push(buscar);
     let barra = container(bar).width(Length::Fill).height(Length::Fixed(TABS_H - 1.0)).padding(iced::Padding { top: 0.0, right: 16.0, bottom: 0.0, left: 16.0 }).align_y(Alignment::Center).style(theme::surface(theme::marco()));
     column![barra, theme::rule(false)].into()
+}
+
+/// Oferta discreta (una vez, sin bloquear) sobre la pestaña aparte donde se lanzó un agente a mano: llevarlo a un
+/// workspace. Abajo a la derecha del área; × la cierra.
+pub fn con_oferta<'a>(app: &'a App, area: Element<'a, Message>) -> Element<'a, Message> {
+    let Some(id) = app.oferta.filter(|id| app.selected.is_some_and(|s| app.layouts.tab_de(s).contains(id))) else { return area };
+    let Some(p) = app.panes.iter().find(|p| p.id == id) else { return area };
+    let prog = crate::barra::programa(p);
+    let llevar = theme::btn(text("Llevar a un workspace…").size(theme::SMALL_SIZE).color(theme::acento())).padding([2, 6]).on_press(Message::AbrirMenu(crate::Menu::Contexto(id)));
+    let cerrar = mouse_area(text("×").size(13.0).color(theme::apagado())).on_press(Message::OfertaCerrar);
+    let chip = container(
+        row![crate::barra::insignia(&prog, crate::barra::estado(app, p), 16.0), text(format!("{prog} en esta pestaña")).size(theme::SMALL_SIZE).color(theme::texto_suave()), llevar, cerrar]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(|_| container::Style { background: Some(Background::Color(theme::elevada())), border: Border { color: theme::borde(), width: 1.0, radius: 8.0.into() }, ..Default::default() });
+    iced::widget::stack(vec![
+        area,
+        container(chip).width(Length::Fill).height(Length::Fill).align_x(iced::alignment::Horizontal::Right).align_y(iced::alignment::Vertical::Bottom).padding(14).into(),
+    ])
+    .into()
+}
+
+/// Fantasma de lo que se arrastra (un agente de la barra lateral o una pestaña aparte): su insignia y su nombre bajo
+/// el puntero, y adónde iría si se suelta ahora.
+pub fn fantasma_arrastre<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Message> {
+    let (Some(a), Some(pt)) = (app.arrastre_agente.as_ref().filter(|a| a.activo), app.pointer) else { return base };
+    let Some(p) = app.panes.iter().find(|p| p.id == a.id) else { return base };
+    let destino = match &app.destino_arrastre {
+        Some(crate::Destino::Fila) => "→ pestaña aparte".to_string(),
+        Some(crate::Destino::Proyecto(n)) => format!("→ {n}"),
+        Some(crate::Destino::Antes(id)) => app.panes.iter().find(|q| q.id == *id).map(|q| format!("→ antes de {}", q.name)).unwrap_or_default(),
+        None => String::new(),
+    };
+    let mut fila = row![crate::barra::insignia(&crate::barra::programa(p), crate::barra::estado(app, p), 16.0), text(p.name.clone()).size(12.5).color(theme::texto())].spacing(7).align_y(Alignment::Center);
+    if !destino.is_empty() {
+        fila = fila.push(text(destino).size(theme::SMALL_SIZE).color(theme::acento()));
+    }
+    let chip = container(fila).padding([5, 10]).style(|_| container::Style {
+        background: Some(Background::Color(theme::elevada())),
+        border: Border { color: theme::acento(), width: 1.0, radius: 8.0.into() },
+        shadow: iced::Shadow { color: Color { a: 0.35, ..theme::marco() }, offset: iced::Vector::new(0.0, 4.0), blur_radius: 12.0 },
+        ..Default::default()
+    });
+    iced::widget::stack(vec![base, container(chip).padding(iced::Padding { top: pt.y + 10.0, left: pt.x + 12.0, right: 0.0, bottom: 0.0 }).into()]).into()
 }
 
 /// Una píldora de chip: el grupo de la barra de estado sobre el fondo de la tarjeta.
@@ -1225,7 +1268,7 @@ pub fn settings_panel(app: &App) -> Element<'_, Message> {
 /// Formulario «+ Agente…»: proveedor y modelo, rol, aislamiento y nombre. Solo lanza los agentes conocidos.
 pub fn agent_form_panel(app: &App) -> Element<'_, Message> {
     let Some(f) = app.agent_form.as_ref() else { return column![].into() };
-    let target = crate::ws_de_foco(app).filter(|k| !k.is_empty()).unwrap_or_else(|| "sin proyecto".into());
+    let target = focus_key(app).filter(|k| !k.is_empty()).unwrap_or_else(|| "sin proyecto".into());
     let chip = |label: &'static str, selected: bool, msg: Message| {
         theme::btn(text(label).size(theme::SMALL_SIZE + 1.0).color(if selected { theme::texto() } else { theme::texto_suave() }))
             .padding([5, 10])
@@ -1388,9 +1431,9 @@ mod barra_tests {
 mod barra_tests_f8 {
     use super::*;
 
-    /// Pestañas globales: la tira tiene las pestañas de toda la ventana, sea cual sea el proyecto enfocado.
+    /// Pestañas aparte: la tira de arriba solo tiene pestañas aparte; los agentes de workspaces van en la pastilla galgo.
     #[test]
-    fn la_tira_muestra_todas_las_pestanas() {
+    fn la_tira_solo_tiene_pestanas_aparte() {
         let mut a = crate::tests::pane_info(1, "agente-nexo", Status::Idle);
         a.workspace = Some("nexo".into());
         a.agent = true;
@@ -1401,11 +1444,13 @@ mod barra_tests_f8 {
         app.explicit.insert("nexo".into(), "/tmp".into());
         app.explicit.insert("otro".into(), "/tmp".into());
         app.layouts.sync_nombrado(&crate::pane_nombres(&app));
-        assert_eq!(pestanas_visibles(&app).len(), 2, "las de nexo y las de otro");
-        app.selected = Some(2);
-        assert_eq!(pestanas_visibles(&app).len(), 2, "cambiar de proyecto no cambia la fila");
+        assert!(pestanas_visibles(&app).is_empty(), "ningún agente de workspace en la tira");
+        assert!(crate::galgo_visible(&app));
+        app.panes.push(crate::tests::pane_info(3, "shell", Status::Idle));
+        app.layouts.sync_nombrado(&crate::pane_nombres(&app));
+        assert_eq!(pestanas_visibles(&app), [(String::new(), 0)], "la terminal suelta es una pestaña aparte");
         app.selected = None;
-        assert_eq!(pestanas_visibles(&app).len(), 2, "sin foco, la misma fila");
+        assert_eq!(pestanas_visibles(&app).len(), 1, "sin foco, la misma tira");
     }
 
     /// UX 8: una terminal (shell) se nombra «terminal · nombre», sale en AGENTES y su programa es «Terminal».

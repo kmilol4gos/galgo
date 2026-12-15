@@ -3616,11 +3616,13 @@ impl Daemon {
                 self.notify.notify_waiters();
                 Ok(json!({}))
             }
-            Request::SetWorkspace { panes, workspace } => {
+            Request::SetWorkspace { panes, workspace, sin_proyecto } => {
                 let workspace = workspace.trim().to_string();
-                check_text("el proyecto", &workspace, MAX_LABEL)?;
-                if workspace.is_empty() {
-                    bail!("el proyecto no puede estar vacío");
+                if !sin_proyecto {
+                    check_text("el proyecto", &workspace, MAX_LABEL)?;
+                    if workspace.is_empty() {
+                        bail!("el proyecto no puede estar vacío");
+                    }
                 }
                 if panes.is_empty() {
                     bail!("no hay paneles que mover");
@@ -3636,7 +3638,7 @@ impl Daemon {
                     }
                 }
                 for id in ids {
-                    st.panes.get_mut(&id).unwrap().workspace = Some(workspace.clone());
+                    st.panes.get_mut(&id).unwrap().workspace = (!sin_proyecto).then(|| workspace.clone());
                 }
                 Ok(json!({}))
             }
@@ -5471,16 +5473,19 @@ mod tests_fantasmas {
         st.panes.insert(2, o);
         let d = daemon_con(st);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["claude".into()], workspace: " optica ".into() })).unwrap();
+        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["claude".into()], workspace: " optica ".into(), sin_proyecto: false })).unwrap();
         assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"));
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "  ".into() })).is_err());
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "a\u{1b}b".into() })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "  ".into(), sin_proyecto: false })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into()], workspace: "a\u{1b}b".into(), sin_proyecto: false })).is_err());
         // Un orquestado sin tareas abiertas se mueve (las tareas abiertas son lo único que lo impide).
-        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["jefe".into()], workspace: "optica".into() })).expect("orquestado sin tareas: se mueve");
+        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["jefe".into()], workspace: "optica".into(), sin_proyecto: false })).expect("orquestado sin tareas: se mueve");
         assert_eq!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("optica"));
         // Todo o nada: un lote con un panel que no existe no mueve a los demás.
-        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into(), "nadie".into()], workspace: "galgo".into() })).is_err());
+        assert!(rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["1".into(), "nadie".into()], workspace: "galgo".into(), sin_proyecto: false })).is_err());
         assert_eq!(d.state.lock().unwrap().panes[&1].workspace.as_deref(), Some("optica"), "todo o nada"); 
+        // Sacar del proyecto (pestaña aparte en la GUI): queda sin workspace, el proceso sigue.
+        rt.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["claude".into()], workspace: String::new(), sin_proyecto: true })).expect("se saca");
+        assert_eq!(d.state.lock().unwrap().panes[&1].workspace, None);
     }
 
     /// Paso 2 (rex): el título de la tarea llega a la lista de paneles; uno vacío lo borra; un título con caracteres
@@ -7142,11 +7147,11 @@ mod mover_tests {
         st.panes.get_mut(&3).unwrap().orquestador = true;
         let d = daemon_con(st);
         // x (3) no tiene tareas: se mueve.
-        r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["3".into()], workspace: "otro".into() })).expect("sin tareas: se mueve");
+        r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["3".into()], workspace: "otro".into(), sin_proyecto: false })).expect("sin tareas: se mueve");
         assert_eq!(d.state.lock().unwrap().panes[&3].workspace.as_deref(), Some("otro"));
         // w (2) recibe una tarea abierta: no se mueve, y el error dice por qué.
         r.block_on(d.handle(Some(1), Request::Delegate { to: "2".into(), task: "t".into(), context: None })).unwrap();
-        let err = r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["2".into()], workspace: "otro".into() })).unwrap_err().to_string();
+        let err = r.block_on(d.handle(None, Request::SetWorkspace { panes: vec!["2".into()], workspace: "otro".into(), sin_proyecto: false })).unwrap_err().to_string();
         assert!(err.contains("tarea(s) abierta(s)") && err.contains("w"), "{err}");
         assert_ne!(d.state.lock().unwrap().panes[&2].workspace.as_deref(), Some("otro"), "no cambió nada");
     }

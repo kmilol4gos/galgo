@@ -1,10 +1,11 @@
-//! Barra de pestañas arriba, en la franja de la ventana junto a los semáforos (como Rex o Safari), con los tonos del tema.
+//! Fila de pestañas arriba, en la franja de la ventana junto a los semáforos (como Rex o Safari), con los tonos del tema.
 //!
-//! Las pestañas son las del espacio del panel enfocado: las de su proyecto, o las de «Terminales» (todas las terminales
-//! que no están en un proyecto creado a propósito). Cada una es una pastilla con un icono de terminal y un título vivo:
-//! el proceso en primer plano y la carpeta abreviada con `~`, o el nombre del agente con su punto de estado. Clic para
-//! cambiar, × al pasar el puntero, arrastrar para reordenar y doble clic para renombrar. Con muchas pestañas se
-//! encogen; si ni así caben, se ven las vecinas de la activa y el resto se cuenta a los lados.
+//! Como Rex con herdr dentro: la primera pastilla es «galgo» (◆, workspaces y agentes, con «! n» si alguien te
+//! necesita) y el resto son pestañas aparte, terminales completas sin workspace (clave de layout «»). Cada una lleva la
+//! insignia de su programa y un título vivo: el proceso en primer plano y la carpeta abreviada con `~`. Clic para
+//! cambiar, × al pasar el puntero, arrastrar para reordenar (o sobre un workspace de la barra lateral para llevarla) y
+//! doble clic para renombrar. Con muchas pestañas se encogen; si ni así caben, se ven las vecinas de la activa y el
+//! resto se cuenta a los lados.
 
 use super::*;
 use iced::widget::{container, mouse_area, row, text, Space};
@@ -16,14 +17,14 @@ const ALTO: f32 = 28.0;
 pub const ANCHO_MIN: f32 = 150.0;
 pub const ANCHO_MAX: f32 = 230.0;
 const SEP: f32 = 4.0;
-/// Lo que ocupa una pastilla además del título: márgenes, marca del proyecto e insignia (la × va en su sitio).
-const FIJO: f32 = 8.0 + 3.0 + 7.0 + 18.0 + 7.0 + 6.0;
+/// Lo que ocupa una pastilla además del título: márgenes e insignia (la × va en su sitio).
+const FIJO: f32 = 8.0 + 18.0 + 7.0 + 6.0;
 /// Ancho medio de un carácter del título (SF Pro a 12,5 px).
 const ANCHO_CHAR: f32 = 5.9;
 
-/// Clave del espacio que se ve: la del panel enfocado, o «Terminales» («») sin foco.
-pub fn espacio(app: &App) -> String {
-    focus_key(app).unwrap_or_default()
+/// Clave de las pestañas de la fila: las aparte («»). Las de galgo no salen aquí (van en su pastilla).
+pub fn espacio(_app: &App) -> String {
+    crate::APARTE.to_string()
 }
 
 /// Pestañas del espacio visible, en su orden, con el panel que enseña cada una (el enfocado dentro de la pestaña).
@@ -60,12 +61,16 @@ pub fn titulo(app: &App, p: &PaneInfo) -> String {
     if let Some(rol) = app.roles.get(&p.name) {
         return rol.clone();
     }
-    if es_agente(p) {
+    // Un agente de galgo se llama por su nombre. Uno lanzado a mano en una pestaña aparte (nombre automático «shell…»)
+    // sigue con el título Rex: su programa y su carpeta («claude ~/dev»).
+    let a_mano = p.name.starts_with("shell") && clave_de(app, p).is_empty();
+    if es_agente(p) && !a_mano {
         return p.name.clone();
     }
-    let programa = p
-        .programa
-        .clone()
+    // Lanzado a mano: se nombra por el agente que es (claude), no por el proceso en primer plano (node, sleep…).
+    let agente = Some(sidebar::provider(p)).filter(|a| a_mano && a != "shell");
+    let programa = agente
+        .or_else(|| p.programa.clone())
         .or_else(|| p.cmd.first().map(|c| c.rsplit('/').next().unwrap_or(c).to_string()))
         .unwrap_or_else(|| "shell".into());
     match p.cwd.as_deref() {
@@ -81,8 +86,8 @@ pub fn globo(app: &App, p: &PaneInfo) -> String {
     let mut g = if t == p.name { t } else { format!("{} · {t}", p.name) };
     if let Some(w) = p.workspace.as_deref().filter(|w| app.explicit.contains_key(*w)) {
         g.push_str(&format!("\nproyecto {}", sidebar::split_label(Some(w)).0));
-    } else if !es_agente(p) {
-        g.push_str("\nsin proyecto (Terminales)");
+    } else {
+        g.push_str("\npestaña aparte (sin workspace)");
     }
     g
 }
@@ -148,12 +153,7 @@ fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho:
         (None, None) => ("…".into(), theme::apagado()),
     };
     let mut fila = row![].spacing(7).align_y(Alignment::Center);
-    // Pestañas globales: la de un agente de un proyecto lleva la marca de color de su proyecto (como en la barra
-    // lateral); su programa y estado, en la misma insignia que la barra lateral.
-    match pane.and_then(|p| p.workspace.as_deref()).filter(|w| app.explicit.contains_key(*w)) {
-        Some(w) => fila = fila.push(crate::barra::marca_proyecto(&sidebar::split_label(Some(w)).0, 14.0)),
-        None => fila = fila.push(Space::with_width(Length::Fixed(3.0))),
-    }
+    // Su programa y estado, en la misma insignia que la barra lateral (un agente lanzado a mano se ve aquí).
     // Al pasar el puntero, la × ocupa el sitio de la insignia (como Safari con el icono): el título no pierde ancho.
     fila = fila.push(if encima {
         mouse_area(container(text("×").size(14.0).color(theme::texto_suave())).width(Length::Fixed(18.0)).height(Length::Fixed(18.0)).center_x(Length::Fixed(18.0)).center_y(Length::Fixed(18.0)))
@@ -203,11 +203,16 @@ fn fila(app: &App, hueco: f32) -> Element<'_, Message> {
     let key = espacio(app);
     let pestanas = del_espacio(app);
     let activa_i = app.layouts.by_key.get(&key).map_or(0, |ws| ws.active);
-    let mas = 30.0;
+    let galgo = galgo_visible(app);
+    // La pastilla galgo va fija delante; las aparte reparten el resto.
+    let mas = 30.0 + if galgo { GALGO_W + SEP } else { 0.0 } + if app.destino_arrastre == Some(Destino::Fila) { HUECO_W + SEP } else { 0.0 };
     let ancho = ancho_de(pestanas.len(), hueco - mas);
     let anchos = vec![ancho; pestanas.len()];
     let (inicio, fin) = chrome::ventana_visible(&anchos, activa_i.min(pestanas.len().saturating_sub(1)), hueco - mas).unwrap_or((0, pestanas.len()));
     let mut r = row![].spacing(SEP).align_y(Alignment::Center);
+    if galgo {
+        r = r.push(pastilla_galgo(app));
+    }
     // Con más pestañas de las que caben: «‹ n» y «n ›» dicen cuántas quedan fuera a cada lado; un clic va a la vecina
     // oculta (la fila se desplaza para mostrarla), igual que ⌘[ ⌘].
     let flecha = |t: String, destino: usize| -> Element<'_, Message> {
@@ -220,10 +225,20 @@ fn fila(app: &App, hueco: f32) -> Element<'_, Message> {
         r = r.push(flecha(format!("‹ {inicio}"), inicio - 1));
     }
     for &(i, id) in &pestanas[inicio..fin] {
-        r = r.push(pastilla(app, &key, i, id, i == activa_i && app.selected.is_some(), ancho));
+        r = r.push(pastilla(app, &key, i, id, i == activa_i && en_aparte(app), ancho));
     }
     if fin < pestanas.len() {
         r = r.push(flecha(format!("{} ›", pestanas.len() - fin), fin));
+    }
+    // Arrastrando un agente de la barra lateral sobre la fila: aquí quedaría como pestaña aparte.
+    if app.destino_arrastre == Some(Destino::Fila) {
+        let hueco = container(text("Sacar a pestaña").size(12.0).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None))
+            .width(Length::Fixed(HUECO_W))
+            .center_x(Length::Fixed(HUECO_W))
+            .height(Length::Fixed(ALTO))
+            .center_y(Length::Fixed(ALTO))
+            .style(|_| container::Style { border: Border { color: theme::acento(), width: 1.5, radius: 8.0.into() }, ..Default::default() });
+        r = r.push(hueco);
     }
     let nueva = theme::btn(container(text("+").size(16.0).color(theme::apagado())).width(Length::Fixed(26.0)).height(Length::Fixed(ALTO)).center_x(Length::Fixed(26.0)).center_y(Length::Fixed(ALTO)))
         .padding(0)
@@ -232,10 +247,51 @@ fn fila(app: &App, hueco: f32) -> Element<'_, Message> {
     r.into()
 }
 
+/// Ancho de la pastilla «galgo».
+const GALGO_W: f32 = 122.0;
+/// El hueco «Sacar a pestaña» que aparece en la fila al arrastrar un agente sobre ella.
+const HUECO_W: f32 = 124.0;
+
+/// La pastilla «galgo» (siempre la primera, sin ×): workspaces y agentes. «! n» si alguien te necesita mientras estás
+/// en una pestaña aparte (dentro de galgo ya lo dice la barra lateral).
+fn pastilla_galgo(app: &App) -> Element<'_, Message> {
+    let activa = !en_aparte(app);
+    let n = necesitan_en_galgo(app);
+    let mut fila = row![
+        text("◆").size(12.0).color(theme::acento()).font(theme::MONO),
+        text("galgo").size(12.5).color(if activa { theme::texto() } else { theme::texto_suave() }).wrapping(iced::widget::text::Wrapping::None),
+        Space::with_width(Length::Fill),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    if n > 0 && !activa {
+        fila = fila.push(
+            container(text(format!("! {n}")).wrapping(iced::widget::text::Wrapping::None).size(10.5).color(theme::lateral()).font(iced::Font { weight: iced::font::Weight::Bold, ..theme::UI_FONT }))
+                .padding([1, 6])
+                .style(|_| container::Style { background: Some(Background::Color(theme::bloqueado())), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }),
+        );
+    }
+    let fondo = if activa { Some(Background::Color(theme::superficie())) } else { None };
+    let borde = if activa { theme::borde() } else { Color::TRANSPARENT };
+    let caja = container(fila)
+        .padding(iced::Padding { top: 0.0, right: 8.0, bottom: 0.0, left: 10.0 })
+        .width(Length::Fixed(GALGO_W))
+        .height(Length::Fixed(ALTO))
+        .center_y(Length::Fixed(ALTO))
+        .style(move |_| container::Style { background: fondo, border: Border { color: borde, width: 1.0, radius: 8.0.into() }, ..Default::default() });
+    let tip = if n > 0 { format!("Workspaces y agentes  ⌘1\n{n} te necesita{} · ⌘⇧J va", if n > 1 { "n" } else { "" }) } else { "Workspaces y agentes  ⌘1".to_string() };
+    iced::widget::tooltip(mouse_area(caja).on_press(Message::IrAGalgo), container(text(tip).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom).into()
+}
+
 /// Las pestañas en la franja superior: ocupan el hueco que queda y arrastran la ventana por lo que no es pastilla.
+/// Es también destino de arrastre: un agente soltado aquí sale a pestaña aparte.
 pub fn barra(app: &App) -> Element<'_, Message> {
     let tira = iced::widget::responsive(move |size| fila(app, size.width));
-    mouse_area(container(tira).width(Length::Fill).height(Length::Fixed(ALTO)).clip(true)).on_press(Message::DragWindow).into()
+    mouse_area(container(tira).width(Length::Fill).height(Length::Fixed(ALTO)).clip(true))
+        .on_press(Message::DragWindow)
+        .on_enter(Message::FilaSobre(true))
+        .on_exit(Message::FilaSobre(false))
+        .into()
 }
 
 #[cfg(test)]

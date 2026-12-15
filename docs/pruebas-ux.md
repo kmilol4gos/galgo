@@ -14,6 +14,9 @@ Se pasa **entera** tras cualquier cambio, no solo la parte tocada. En daemon ais
 - [ ] Acentos y ñ; pegar varias líneas.
 
 ## Pestañas
+- [ ] ⌘T desde galgo y desde una aparte: pestaña aparte nueva, vacía, sin barra lateral; ⌘1 vuelve a galgo; ⌘⇧T reabre la cerrada.
+- [ ] «! n» en galgo estando en una aparte; ⌘⇧J ida y vuelta.
+- [ ] Llevar una aparte a un workspace y sacar un agente a pestaña (menú y arrastre): el proceso sigue.
 - [ ] Cambiar, renombrar, cerrar (⌘W y ✕), cerrar la última.
 - [ ] Cerrar y abrir galgo; `galgo stop` y abrir: vuelve a lo mismo y el foco queda en algo vivo.
 
@@ -25,7 +28,7 @@ Se pasa **entera** tras cualquier cambio, no solo la parte tocada. En daemon ais
 - [ ] Ventana estrecha: nada se corta ni se solapa.
 
 ## Quién me necesita
-- [ ] Cmd+Shift+J abre la vista; la paleta y el indicador «N te esperan» la abren también (el indicador solo sale si N > 0).
+- [ ] Cmd+Shift+I abre la vista (Cmd+Shift+J va directo al agente que te necesita y vuelve); la paleta y el indicador «N te esperan» la abren también (el indicador solo sale si N > 0).
 - [ ] TE ESPERAN: primero quien pide una decisión, luego el que falló, luego el que terminó sin ver; cada fila con su forma, su palabra, proyecto y «hace N min».
 - [ ] TRABAJANDO aparte; EN CALMA solo como recuento; «sin datos: N» para los agentes sin hooks.
 - [ ] ↑ ↓ eligen, Enter va a ese agente (cambia de proyecto si hace falta), clic igual, Esc cierra; mientras está abierta nada se escribe en el terminal.

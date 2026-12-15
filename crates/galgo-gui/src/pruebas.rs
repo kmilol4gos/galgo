@@ -29,6 +29,9 @@
 //!   fila                    escribe en el registro la fila de pestañas («fila: a b [c] d», entre corchetes la enfocada)
 //!   barra-agente rev        clic en la fila del agente `rev` de la barra lateral
 //!   arrastrar-pestana a b   arrastra la pestaña de `a` sobre la de `b` (reordenar)
+//!   agarrar rev             empieza a arrastrar el agente (o la pestaña aparte) `rev`, ya pasado el umbral
+//!   sobre agente|proyecto|fila X   el arrastre pasa por la fila del agente X, la cabecera del workspace X o la fila de arriba
+//!   soltar                  suelta el arrastre en su destino
 
 use crate::{settings, Menu, Message};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
@@ -86,6 +89,12 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "panel" => Task::done(Message::MedirPanel(resto.trim().parse().unwrap_or(0))),
         "enfocar" => Task::done(Message::MedirEnfocar(resto.trim().to_string(), 50)),
         "fila" => Task::done(Message::PruebasFila),
+        "agarrar" => Task::done(Message::PruebasAgarrar(resto.trim().to_string())),
+        "sobre" => {
+            let (tipo, nombre) = resto.trim().split_once(' ').unwrap_or((resto.trim(), ""));
+            Task::done(Message::PruebasSobre(tipo.to_string(), nombre.trim().to_string()))
+        }
+        "soltar" => Task::done(Message::PruebasSoltar),
         "barra-agente" => Task::done(Message::PruebasBarraAgente(resto.trim().to_string())),
         "arrastrar-pestana" => match resto.split_once(' ') {
             Some((a, b)) => Task::done(Message::PruebasArrastrarPestana(a.trim().to_string(), b.trim().to_string())),

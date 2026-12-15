@@ -1,6 +1,58 @@
-# Pestañas como Rex: una sola fila, ⌘T no crea proyectos
+# Pestañas: galgo y pestañas aparte (como Rex con herdr dentro)
 
-## Pestañas globales (diciembre 2026)
+## Pestañas aparte (diciembre 2026, reemplaza a «pestañas globales»)
+
+La persona lo explicó así: ⌘T no debe crear nada dentro del workspace en que está, sino «una terminal nueva completa,
+vacía», como cuando usa herdr dentro de Rex y ⌘T abre otra pestaña independiente de herdr. No todo el mundo usa galgo
+para orquestar agentes.
+
+```
+● ● ●  [◆ galgo  ! 1] [>_ zsh ~/dev] [>_ zsh ~] [+]
+```
+
+- **La fila de arriba = pestañas de la ventana.** La primera es **«◆ galgo»**: toda la orquestación tal como era (barra
+  lateral de workspaces con sus agentes y el panel del agente elegido). Siempre la primera, ⌘W no la cierra, y **no
+  aparece si no hay ningún workspace** (galgo se usa entonces como una terminal sin más). Elegir un workspace o un
+  agente en la barra lateral cambia lo que hay dentro de galgo; la fila no se mueve.
+- **Pestañas aparte**: terminal completa, sin barra lateral, con sus propios splits (⌘D, ⌘⇧D, ⌘W). No son de ningún
+  workspace y no salen en la barra lateral. **Se quitó el grupo «Terminales»** de la barra lateral: las terminales
+  sueltas son ahora estas pestañas.
+- **Varias «pestañas» dentro de un workspace**: no hay segunda fila. Cada workspace es una lista en la barra lateral
+  (como herdr) y se ve un panel a la vez; así nada compite con la fila de arriba, y la barra lateral ya dice el estado
+  de cada uno, cosa que una fila de pestañas no cabría.
+- **⌘T / «+»**: pestaña aparte nueva al final, enfocada, vacía, en la carpeta del panel enfocado (o ~). Siempre,
+  también desde galgo. Título estilo Rex («zsh ~/ruta», recortado por la izquierda).
+- **Atajos**: ⌘1 = galgo, ⌘2… las aparte (⌘9 la última), ⌘[ ⌘] anterior/siguiente (dan la vuelta). Dentro de galgo,
+  ⌥1…⌥9 = workspace n. ⌘⇧N y «+ terminal» del workspace siguen creando dentro de galgo.
+- **Aviso y salto**: si un agente de galgo te necesita mientras estás en una aparte, la pastilla galgo muestra «! n».
+  **⌘⇧J** va a ese agente (galgo + workspace + panel) y ⌘⇧J otra vez vuelve adonde estabas. «Quién me necesita»,
+  que usaba ⌘⇧J, pasa a **⌘⇧I**.
+- **Mover sin matar el proceso** (el daemon cambia el workspace del mismo panel, `SetWorkspace` con
+  `sin_proyecto`): clic derecho en una aparte → «Llevar a «X»» o «Llevar a un workspace nuevo» (con el nombre de su
+  carpeta); en un agente de galgo → «Mover a «X»» o «Sacar a pestaña». También en la paleta ⌘K.
+- **Arrastrar y soltar**: en la barra lateral (ancha y compacta) un agente se arrastra para reordenarlo (línea de
+  inserción) o soltarlo en otro workspace (cabecera realzada); a la fila de arriba = «Sacar a pestaña» (aparece el
+  hueco «Sacar a pestaña»); una pestaña aparte arrastrada fuera de la fila hasta un workspace = «Llevar a». Fantasma
+  bajo el puntero con el destino («→ nexo», «→ pestaña aparte»), umbral de 5 px para no confundir con un clic, Esc
+  cancela. El orden dentro del workspace se guarda (pref `orden_agentes`). **No se hizo** soltar sobre el área de
+  paneles para hacer un split: dentro de galgo se ve un panel a la vez, no hay splits donde colocarlo.
+- **Reabrir y recordar**: ⌘⇧T reabre la última aparte cerrada (shell nueva en su carpeta). Las aparte (orden,
+  carpeta, splits) vuelven al cerrar y abrir galgo, como los workspaces.
+- **Agentes lanzados a mano**: si en una aparte se lanza claude/opencode/pi/codex, la pestaña lleva su insignia y
+  estado y se titula por el agente («claude ~/dev»); abajo a la derecha se ofrece, una vez y sin bloquear,
+  «Llevar a un workspace…» (× lo descarta). No se ofrece a un agente que la persona acaba de sacar.
+- **Migración** desde la fila global: los agentes de proyectos vuelven a su workspace dentro de galgo (también si
+  compartían un split con una terminal suelta: `Layouts::separar_mezcladas`); las sueltas quedan como pestañas aparte,
+  en su orden. Ningún panel se pierde. Se quitaron la barrita de color de proyecto en las pestañas y la migración a
+  la fila global.
+
+Pruebas: `aparte_tests::*` (⌘T desde galgo y desde una aparte, la fila no cambia al elegir workspace, sin workspaces
+no hay galgo, ⌘⇧J ida y vuelta, sacar/llevar conserva el panel, ⌘⇧T, oferta una vez, migración, las aparte vuelven
+al reiniciar, arrastres) y `mover_de_proyecto_cambia_el_workspace` en el daemon. Recorrido y capturas:
+`scripts/capturas-aparte.sh <salida>`.
+
+## Historia: pestañas globales (reemplazado)
+
 
 Antes cada proyecto tenía su propia fila de pestañas y elegir otro proyecto en la barra lateral cambiaba la fila; ⌘T
 abría la pestaña en el proyecto del panel enfocado. Ahora, como en Rex:
@@ -37,7 +89,7 @@ abría la pestaña en el proyecto del panel enfocado. Ahora, como en Rex:
 Pruebas: `pestanas_tests::cmd_t_no_crea_proyecto`, `la_fila_no_cambia_al_elegir_proyecto`,
 `los_proyectos_automaticos_no_se_pierden`, `layout::tests::las_pestanas_por_proyecto_pasan_a_la_fila_global`,
 `workspace::tests_m3::un_proyecto_sin_fila_propia_se_guarda`. Recorrido y capturas:
-`scripts/capturas-globales.sh <salida>` (18 agentes en 5 proyectos con la disposición antigua por proyecto; vuelca la
+`scripts/capturas-globales.sh <salida>` (ya retirado) (18 agentes en 5 proyectos con la disposición antigua por proyecto; vuelca la
 fila a cada paso).
 
 Lo que sigue describe el paso anterior (⌘T sin crear proyectos); donde diga «espacio del panel enfocado», hoy es la

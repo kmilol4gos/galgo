@@ -215,7 +215,9 @@ fn term_origin() -> (f32, f32) {
 /// Geometría del marco que corresponde al estado de la app (función pura, para probarla).
 fn marco_para(app: &App) -> Marco {
     let dividida = focus_key(app).and_then(|k| app.layouts.active_tab(&k)).is_some_and(|t| matches!(t.root, layout::Node::Split { .. }));
-    Marco { sidebar: app.sidebar, rail: app.sidebar && (app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel || app.window.0 <= RAIL_MAX_W), status: app.status, cabecera: dividida || maximized(app).is_some() }
+    // Una pestaña aparte es una terminal completa: sin barra lateral.
+    let lateral = app.sidebar && !en_aparte(app);
+    Marco { sidebar: lateral, rail: lateral && (app.ajustes.interfaz.barra_modo == ajustes::BarraModo::Riel || app.window.0 <= RAIL_MAX_W), status: app.status, cabecera: dividida || maximized(app).is_some() }
 }
 
 /// Fija la geometría del marco según el estado de la app.
@@ -595,6 +597,26 @@ struct App {
     pestana_hover: Option<u32>,
     pestana_click: Option<(u32, std::time::Instant)>,
     arrastre_pestana: Option<u32>,
+    /// Pestañas aparte: el último panel enfocado dentro de la pestaña «galgo» (para volver a ella con ⌘1 o su pastilla).
+    foco_galgo: Option<u32>,
+    /// ⌘⇧J: (de dónde, adónde) del último salto a un agente que te necesita; ⌘⇧J otra vez vuelve.
+    volver_salto: Option<(u32, u32)>,
+    /// ⌘⇧T: carpetas de las últimas pestañas aparte cerradas (la última al final).
+    cerradas: Vec<String>,
+    /// Agentes lanzados a mano en una pestaña aparte a los que ya se ofreció «Llevar a un workspace» (una vez cada uno).
+    ofrecido: std::collections::HashSet<String>,
+    /// La oferta visible: el panel aparte donde se detectó un agente.
+    oferta: Option<u32>,
+    /// Orden de los agentes en la barra lateral (por nombre), el que la persona fijó arrastrando.
+    orden_agentes: Vec<String>,
+    /// Arrastre de un agente de la barra lateral (o de una pestaña aparte hacia ella).
+    arrastre_agente: Option<Arrastre>,
+    /// Dónde caería lo arrastrado si se suelta ahora.
+    destino_arrastre: Option<Destino>,
+    /// Al mover a otro workspace soltando entre filas: el agente delante del que queda.
+    mover_antes: Option<String>,
+    /// Proyecto creado para «Llevar a un workspace nuevo»: si el daemon no mueve, se deshace.
+    creado_para_mover: Option<String>,
     /// Pastilla de proyecto bajo el puntero (muestra su × en el hueco fijo).
     pill_hover: Option<String>,
     /// Fracción de líneas de la rueda que aún no suma un paso completo.
@@ -734,11 +756,6 @@ enum Message {
     /// GUI de pruebas: enfoca el panel con ese nombre; si aún no está en la lista, lo reintenta (hasta N veces más).
     #[cfg_attr(not(feature = "pruebas"), allow(dead_code))]
     MedirEnfocar(String, u8),
-    /// Modo pruebas: vuelca la fila de pestañas al registro; clic en un agente de la barra lateral; arrastrar una
-    /// pestaña sobre otra (por nombre de panel).
-    PruebasFila,
-    PruebasBarraAgente(String),
-    PruebasArrastrarPestana(String, String),
     /// Paleta: «Equipo: jefe + worker». Abre una pestaña nueva con jefe y worker en modo orquestador.
     LaunchDuo,
     /// Respuesta al lanzar el jefe del equipo.
@@ -809,6 +826,29 @@ enum Message {
     PestanaHover(Option<u32>),
     /// Arrastrando una pestaña, el puntero entra en otra: la arrastrada pasa a su sitio.
     PestanaSobre(u32),
+    /// Pestañas aparte: ir a la pestaña «galgo» (orquestación).
+    IrAGalgo,
+    /// ⌘⇧J: al agente que te necesita (pestaña galgo, su workspace y su panel); otra vez, vuelve adonde estabas.
+    SaltoAtencion,
+    /// ⌘⇧T: reabre la última pestaña aparte cerrada (shell nuevo en su carpeta).
+    ReabrirPestana,
+    /// Menú de un panel de galgo: «Sacar a pestaña» (sigue vivo, pasa a pestaña aparte).
+    SacarAPestana(u32),
+    /// Menú de una pestaña aparte: a un workspace nuevo con su carpeta.
+    LlevarANuevo(u32),
+    /// Cierra la oferta «Llevar a un workspace» de un agente lanzado a mano.
+    OfertaCerrar,
+    /// Arrastre: el puntero pasa por la fila de un agente de la barra lateral / por la fila de pestañas de arriba.
+    AgenteSobre(u32),
+    FilaSobre(bool),
+    /// Modo pruebas: vuelca la fila de pestañas al registro; clic en un agente de la barra lateral; arrastrar una
+    /// pestaña sobre otra; arrastre de un agente (agarrar, pasar sobre un destino, soltar).
+    PruebasFila,
+    PruebasBarraAgente(String),
+    PruebasArrastrarPestana(String, String),
+    PruebasAgarrar(String),
+    PruebasSobre(String, String),
+    PruebasSoltar,
     /// ⌘1…⌘9: la pestaña n del espacio visible (⌘9, la última).
     IrAPestana(usize),
     /// Renombrar un proyecto desde la paleta: abre el campo de nombre de su pastilla.
@@ -1048,7 +1088,15 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     }
     // Acciones de proyecto (antes en la píldora): renombrar y cerrar cada uno; añadir agente y levantar equipo en el
     // proyecto enfocado; y mover la pestaña activa a otro.
-    let actual = ws_de_foco(app);
+    let actual = focus_key(app);
+    // Mover lo enfocado entre una pestaña aparte y galgo (el proceso sigue vivo).
+    if let Some(id) = app.selected {
+        if en_aparte(app) {
+            items.push(PaletteItem { label: "Llevar esta pestaña a un workspace nuevo".into(), detail: "pestaña aparte".into(), message: Message::LlevarANuevo(id) });
+        } else {
+            items.push(PaletteItem { label: "Sacar a pestaña".into(), detail: "panel de galgo".into(), message: Message::SacarAPestana(id) });
+        }
+    }
     for k in app.explicit.keys() {
         let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
         items.push(PaletteItem { label: format!("Renombrar proyecto «{visible}»"), detail: "proyecto".into(), message: Message::RenombrarProyecto(k.clone()) });
@@ -1082,7 +1130,7 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
     if proyecto::activa(app).is_some_and(|k| proyecto::paneles_de(app, &k).iter().any(|p| p.retomable)) {
         items.push(PaletteItem { label: "Retomar todos los agentes de este proyecto".into(), detail: "sesiones de Claude tras un reinicio".into(), message: Message::RetomarProyecto });
     }
-    let commands: [(&str, &str, Message); 34] = [
+    let commands: [(&str, &str, Message); 37] = [
         ("Nuevo proyecto…", "Cmd+Shift+N", Message::OpenNewNamedWorkspace),
         ("Agregar agente al proyecto…", "", Message::OpenAgentForm),
         ("Levantar equipo del repo", "", Message::TeamRequested(TeamSource::Repo)),
@@ -1090,13 +1138,16 @@ fn palette_items(app: &App) -> Vec<PaletteItem> {
         ("Equipo: Claude manager + PI worker", "", Message::TeamRequested(TeamSource::Preset(1))),
         ("Equipo: opencode + Claude revisor", "", Message::TeamRequested(TeamSource::Preset(2))),
         ("Equipo: jefe + worker", "", Message::LaunchDuo),
-        ("Nueva pestaña", "Cmd+T", Message::NewTab),
-        ("Primera pestaña del proyecto 1 (barra lateral)", "Opt+1 … Opt+9", Message::SelectProyecto(0)),
+        ("Nueva pestaña (terminal aparte)", "Cmd+T", Message::NewTab),
+        ("Reabrir la pestaña cerrada", "Cmd+Shift+T", Message::ReabrirPestana),
+        ("Ir a galgo (workspaces y agentes)", "Cmd+1", Message::IrAGalgo),
+        ("Ir al agente que te necesita (y volver)", "Cmd+Shift+J", Message::SaltoAtencion),
+        ("Ir al workspace 1 (barra lateral)", "Opt+1 … Opt+9", Message::SelectProyecto(0)),
         ("Ir a la pestaña 1", "Cmd+1 … Cmd+9", Message::IrAPestana(0)),
         ("Lanzar agente…", "Cmd+Shift+L", Message::OpenLauncher),
         ("Cerrar panel", "Cmd+W", Message::CloseFocused),
         ("Siguiente que necesita atención", "Cmd+Shift+U", Message::NextAttention),
-        ("Quién me necesita", "Cmd+Shift+J", Message::OpenQuien),
+        ("Quién me necesita", "Cmd+Shift+I", Message::OpenQuien),
         ("Lanzar Claude aquí", "", Message::Launch(launch::Agent::Claude)),
         ("Lanzar Codex aquí", "", Message::Launch(launch::Agent::Codex)),
         ("Lanzar PI aquí", "", Message::Launch(launch::Agent::Pi)),
@@ -1138,7 +1189,10 @@ fn shortcut(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
     let lower = c.as_str().to_lowercase();
     match (lower.as_str(), modifiers.shift()) {
         ("p", true) => Some(Message::OpenPalette),
-        ("j", true) => Some(Message::OpenQuien),
+        // ⌘⇧J salta al agente que te necesita (y vuelve); «Quién me necesita» pasa a ⌘⇧I.
+        ("j", true) => Some(Message::SaltoAtencion),
+        ("i", true) => Some(Message::OpenQuien),
+        ("t", true) => Some(Message::ReabrirPestana),
         ("m", true) => Some(Message::ToggleMapa),
         ("r", true) => Some(Message::RetomarFocused),
         ("k", false) => Some(Message::OpenPalette),
@@ -1260,13 +1314,13 @@ fn focus_context(app: &App) -> (Option<String>, Option<String>) {
         .map_or((None, None), |p| (p.workspace.clone().filter(|w| app.explicit.contains_key(w)), p.cwd.clone()))
 }
 
-/// ⌘T: una pestaña nueva al final de la fila global, en la carpeta del panel enfocado (o ~). Al instante, sin
-/// preguntar, y nunca en un proyecto: la terminal es suelta (`suelto`) y la barra lateral la muestra en Terminales.
+/// ⌘T: una pestaña aparte nueva (terminal completa, sin workspace), siempre, también desde la pestaña galgo; en la
+/// carpeta del panel enfocado (o ~). Al instante, sin preguntar: sin workspace, la petición es suelta (`suelto`) y el
+/// daemon no le deduce uno del repo.
 fn peticion_pestana(app: &App) -> Request {
-    // Nunca en un proyecto, aunque el foco esté en un agente de uno: la pestaña nueva es suelta (va a Terminales).
     let (_, cwd) = focus_context(app);
     let workspace: Option<String> = None;
-    let (rows, cols) = tamano_nuevo(app, workspace.as_deref());
+    let (rows, cols) = grid_aparte(app);
     let name = launch::free_name("shell", &names(app));
     let cwd = cwd.filter(|c| Path::new(c).is_dir()).unwrap_or_else(|| carpeta_nueva(app, &workspace, None));
     launch::shell_request(&name, &login_shell(), &cwd, workspace, rows, cols)
@@ -1603,7 +1657,7 @@ struct AgentForm {
 impl AgentForm {
     /// Valores por defecto para el workspace enfocado: un manager si no lo hay todavía, si no, un worker.
     fn para(app: &App) -> AgentForm {
-        let hay_manager = manager_of(app, ws_de_foco(app).as_deref()).is_some();
+        let hay_manager = manager_of(app, focus_key(app).as_deref()).is_some();
         AgentForm {
             agent: launch::Agent::Claude,
             model: launch::DEFAULT_MODEL.into(),
@@ -1729,7 +1783,18 @@ fn pedir_mover(app: &mut App, ids: Vec<u32>, destino: String) -> Task<Message> {
     let Some(&referencia) = ids.first() else { return Task::none() };
     app.mover_pendiente = Some((destino.clone(), referencia));
     let paneles = ids.iter().map(|id| id.to_string()).collect();
-    send_request(Request::SetWorkspace { panes: paneles, workspace: destino }, Message::PestanaMovida)
+    send_request(Request::SetWorkspace { panes: paneles, workspace: destino, sin_proyecto: false }, Message::PestanaMovida)
+}
+
+/// Saca los paneles `ids` (su pestaña) de su workspace: pasan a pestaña aparte, con el proceso vivo.
+fn pedir_sacar(app: &mut App, ids: Vec<u32>) -> Task<Message> {
+    let Some(&referencia) = ids.first() else { return Task::none() };
+    app.mover_pendiente = Some((APARTE.to_string(), referencia));
+    // Lo sacó la persona: no se le ofrece devolverlo a un workspace.
+    let nombres: Vec<String> = app.panes.iter().filter(|p| ids.contains(&p.id)).map(|p| p.name.clone()).collect();
+    app.ofrecido.extend(nombres);
+    let paneles = ids.iter().map(|id| id.to_string()).collect();
+    send_request(Request::SetWorkspace { panes: paneles, workspace: String::new(), sin_proyecto: true }, Message::PestanaMovida)
 }
 
 /// Un menú contextual: de panel, de proyecto o de terminal.
@@ -1775,7 +1840,7 @@ impl Entrada {
 
 /// Nombre del proyecto en la posición `pos` de la barra lateral.
 fn nombre_proyecto_en_barra(app: &App, pos: u32) -> Option<String> {
-    sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().nth(pos as usize).map(|p| p.name)
+    arbol(app).into_iter().nth(pos as usize).map(|p| p.name)
 }
 
 /// Carpeta de un proyecto: la que se le fijó, o la del primer panel que la tiene.
@@ -1783,7 +1848,7 @@ fn ruta_de_proyecto(app: &App, nombre: &str) -> Option<String> {
     if let Some(ruta) = app.explicit.get(nombre) {
         return Some(ruta.clone());
     }
-    sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().find(|p| p.name == nombre)?.workspaces.iter().flat_map(|w| w.panes.iter()).find_map(|p| p.cwd.clone())
+    arbol(app).into_iter().find(|p| p.name == nombre)?.workspaces.iter().flat_map(|w| w.panes.iter()).find_map(|p| p.cwd.clone())
 }
 
 /// Carpeta de un proyecto, o la de casa si no tiene ninguna (para abrir una terminal igualmente).
@@ -1828,9 +1893,19 @@ fn items_menu(app: &App, m: Menu) -> Vec<Entrada> {
         Menu::Contexto(id) => {
             let mut items = vec![entrada("Renombrar…", Message::RenombrarPapel(id))];
             let actual = app.layouts.key_of(id);
-            for k in app.explicit.keys().filter(|k| actual.as_deref() != Some(k.as_str())) {
+            let aparte = actual.as_deref() == Some(APARTE);
+            // Pestaña aparte: «Llevar a» un workspace (o a uno nuevo con su carpeta). Panel de galgo: «Mover a» otro, o
+            // «Sacar a pestaña». El proceso sigue vivo: solo cambia de sitio.
+            let verbo = if aparte { "Llevar a" } else { "Mover a" };
+            for (i, k) in app.explicit.keys().filter(|k| actual.as_deref() != Some(k.as_str())).enumerate() {
                 let visible = app.alias.get(k).cloned().unwrap_or_else(|| k.clone());
-                items.push(entrada(format!("Mover a «{visible}»"), Message::MoverPanelAProyecto(id, k.clone())));
+                let e = entrada(format!("{verbo} «{visible}»"), Message::MoverPanelAProyecto(id, k.clone()));
+                items.push(if i == 0 { e.tras_linea() } else { e });
+            }
+            if aparte {
+                items.push(entrada("Llevar a un workspace nuevo", Message::LlevarANuevo(id)));
+            } else if actual.is_some() {
+                items.push(entrada("Sacar a pestaña", Message::SacarAPestana(id)).tras_linea());
             }
             if let Some(cwd) = app.panes.iter().find(|p| p.id == id).and_then(|p| p.cwd.clone()) {
                 items.push(entrada("Copiar ruta", Message::CopiarTexto(cwd)).tras_linea());
@@ -2383,6 +2458,9 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     if let Some(prev) = app.selected.filter(|p| *p != id) {
         app.panel_anterior = Some(prev);
     }
+    if app.panes.iter().find(|p| p.id == id).is_some_and(|p| !clave_de(app, p).is_empty()) {
+        app.foco_galgo = Some(id);
+    }
     app.selected = Some(id);
     app.layouts.focus(id);
     // Al cambiar de pestaña se redimensionan a la vez todos los paneles visibles de ella (no uno por tick).
@@ -2435,6 +2513,12 @@ fn grid_for(window: (f32, f32)) -> (u16, u16) {
     grid_in(terminal_area(window, 0.0, 0.0))
 }
 
+/// Cuadrícula de una pestaña aparte nueva: la ventana entera bajo la fila de arriba, sin barra lateral.
+fn grid_aparte(app: &App) -> (u16, u16) {
+    let y = area_y();
+    grid_in(layout::Rect { x: 0.0, y, w: app.window.0, h: (app.window.1 - y - status_h()).max(0.0) })
+}
+
 /// Área de los paneles para la ventana actual.
 fn terminal_area_for(app: &App) -> layout::Rect {
     terminal_area(app.window, 0.0, 0.0)
@@ -2471,6 +2555,12 @@ fn origin_in(rect: layout::Rect) -> (f32, f32) {
 
 /// Origen de la cuadrícula del panel enfocado; sin rectángulo conocido, el de referencia.
 fn focus_origin(app: &App) -> (f32, f32) {
+    // Vista de proyecto: la terminal enfocada va bajo el aviso y la pista, no donde la pondría la pestaña.
+    if let Some(key) = proyecto::activa(app) {
+        if app.selected.is_some() {
+            return proyecto::origen(app, &key);
+        }
+    }
     app.selected.and_then(|id| pane_rect(app, id)).map_or(term_origin(), origin_in)
 }
 
@@ -2501,10 +2591,134 @@ fn focus_key(app: &App) -> Option<String> {
     app.selected.and_then(|id| app.layouts.key_of(id))
 }
 
-/// Proyecto (creado a propósito) del panel enfocado. Con pestañas globales la clave de layout es siempre "", así que
-/// lo que antes se leía de `focus_key` como «el proyecto que se ve» sale de aquí.
-pub fn ws_de_foco(app: &App) -> Option<String> {
-    proyecto::activa(app)
+/// Pestañas aparte (como Rex con herdr dentro): la clave de layout «» guarda las terminales completas que no son de
+/// ningún workspace; cada pestaña suya es una pastilla de la fila de arriba. Todo lo demás vive en la pestaña «galgo».
+pub const APARTE: &str = "";
+
+/// ¿Se ve una pestaña aparte (y no la de galgo)?
+pub fn en_aparte(app: &App) -> bool {
+    focus_key(app).as_deref() == Some(APARTE)
+}
+
+/// ¿Hay pestaña «galgo»? Solo si algún panel vive en un workspace: quien no orquesta agentes ve un terminal como Rex.
+pub fn galgo_visible(app: &App) -> bool {
+    app.panes.iter().any(|p| !clave_de(app, p).is_empty())
+}
+
+/// Árbol de la barra lateral: solo los workspaces (las pestañas aparte no salen en ella).
+pub fn arbol(app: &App) -> Vec<sidebar::Project<'_>> {
+    sidebar::tree(&app.panes, &es_proyecto(app)).into_iter().filter(|p| p.name != sidebar::TERMINALES).collect()
+}
+
+/// Agentes de galgo que te necesitan (el «! n» de la pastilla galgo).
+pub fn necesitan_en_galgo(app: &App) -> usize {
+    app.panes.iter().filter(|p| !clave_de(app, p).is_empty() && p.status == Status::Blocked).count()
+}
+
+/// Posición en la fila de arriba de lo que se ve: 0 = galgo (si está), luego las pestañas aparte.
+fn posicion_en_fila(app: &App) -> usize {
+    let g = usize::from(galgo_visible(app));
+    if en_aparte(app) {
+        g + app.layouts.by_key.get(APARTE).map_or(0, |ws| ws.active)
+    } else {
+        0
+    }
+}
+
+/// Va a la posición `i` de la fila de arriba (galgo o una pestaña aparte).
+fn ir_a_posicion(app: &mut App, i: usize) -> Task<Message> {
+    let g = usize::from(galgo_visible(app));
+    if g == 1 && i == 0 {
+        return update(app, Message::IrAGalgo);
+    }
+    update(app, Message::SelectTabIn(APARTE.to_string(), i - g))
+}
+
+/// Total de posiciones de la fila de arriba.
+fn largo_fila(app: &App) -> usize {
+    usize::from(galgo_visible(app)) + app.layouts.by_key.get(APARTE).map_or(0, |ws| ws.tabs.len())
+}
+
+/// Ordena `app.panes` según el orden de la barra lateral que fijó la persona (los que no están, al final, como venían).
+fn ordenar_paneles(app: &mut App) {
+    if app.orden_agentes.is_empty() {
+        return;
+    }
+    let pos = |n: &str| app.orden_agentes.iter().position(|o| o == n).unwrap_or(usize::MAX);
+    let mut v = std::mem::take(&mut app.panes);
+    v.sort_by_key(|p| pos(&p.name));
+    app.panes = v;
+}
+
+/// Pone a `nombre` delante de `antes` (o al final) en el orden de la barra lateral, y lo guarda.
+fn reordenar_agente(app: &mut App, nombre: &str, antes: Option<&str>) {
+    let mut orden: Vec<String> = app.panes.iter().map(|p| p.name.clone()).collect();
+    // Lo que ya estaba ordenado manda: los nombres conocidos en su orden, los nuevos detrás.
+    let conocido = |n: &String| app.orden_agentes.iter().position(|o| o == n).unwrap_or(usize::MAX);
+    orden.sort_by_key(|n| conocido(n));
+    orden.retain(|n| n != nombre);
+    let i = antes.and_then(|a| orden.iter().position(|n| n == a)).unwrap_or(orden.len());
+    orden.insert(i, nombre.to_string());
+    app.orden_agentes = orden;
+    ordenar_paneles(app);
+    save_pref(app, "orden_agentes", serde_json::json!(app.orden_agentes));
+}
+
+/// Un arrastre en curso: qué panel, desde dónde (para el umbral) y si ya pasó el umbral.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrastre {
+    pub id: u32,
+    pub desde: Option<iced::Point>,
+    pub activo: bool,
+    /// Viene de una pestaña aparte (la fila de arriba) en vez de la barra lateral.
+    pub de_pestana: bool,
+}
+
+/// Dónde caería un arrastre: delante de un agente, al final de un workspace (su cabecera) o en la fila de arriba.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Destino {
+    Antes(u32),
+    Proyecto(String),
+    Fila,
+}
+
+/// Píxeles que hay que mover el puntero para que un clic sostenido sea arrastre.
+const UMBRAL_ARRASTRE: f32 = 5.0;
+
+/// Suelta lo arrastrado en su destino. El proceso sigue vivo: solo cambia de sitio (y de workspace, por el daemon).
+fn soltar_arrastre(app: &mut App) -> Task<Message> {
+    let arr = app.arrastre_agente.take();
+    let destino = app.destino_arrastre.take();
+    let (Some(arr), Some(destino)) = (arr.filter(|a| a.activo), destino) else { return Task::none() };
+    let Some(p) = app.panes.iter().find(|p| p.id == arr.id).cloned() else { return Task::none() };
+    let origen = clave_de(app, &p);
+    match destino {
+        Destino::Fila if !origen.is_empty() => update(app, Message::SacarAPestana(arr.id)),
+        Destino::Fila => Task::none(),
+        Destino::Antes(otro) => {
+            let Some(q) = app.panes.iter().find(|q| q.id == otro).cloned() else { return Task::none() };
+            let k = clave_de(app, &q);
+            if otro == arr.id || k.is_empty() {
+                return Task::none();
+            }
+            if k == origen {
+                reordenar_agente(app, &p.name, Some(&q.name));
+                return Task::none();
+            }
+            app.mover_antes = Some(q.name.clone());
+            let ids = app.layouts.tab_de(arr.id);
+            pedir_mover(app, ids, k)
+        }
+        Destino::Proyecto(nombre) => {
+            let Some(k) = clave_de_proyecto(app, &nombre) else { return Task::none() };
+            if k == origen {
+                reordenar_agente(app, &p.name, None);
+                return Task::none();
+            }
+            let ids = app.layouts.tab_de(arr.id);
+            pedir_mover(app, ids, k)
+        }
+    }
 }
 
 /// ¿Es `workspace` un proyecto que la persona creó (⌘N, un equipo, uno guardado)? Lo demás son terminales sueltas.
@@ -2522,10 +2736,11 @@ pub fn clave_de_proyecto(app: &App, nombre: &str) -> Option<String> {
 
 /// Clave de layout de un panel: la de su equipo, la de su proyecto, o «» (Terminales). No depende de la carpeta ni del
 /// workspace que el daemon deduce de git: abrir una terminal o hacer `cd` no crea ni mueve proyectos.
-/// Pestañas globales (como Rex): todas las pestañas viven en una sola fila, la clave de layout "". El proyecto de un
-/// panel (su workspace) solo lo agrupa en la barra lateral y tiñe su pestaña.
-pub fn clave_de(_app: &App, _p: &PaneInfo) -> String {
-    String::new()
+pub fn clave_de(app: &App, p: &PaneInfo) -> String {
+    if let Some(g) = app.grupo_de_equipo.get(&p.name) {
+        return g.clone();
+    }
+    p.workspace.clone().filter(|w| app.explicit.contains_key(w)).unwrap_or_default()
 }
 
 /// Pares (id, clave de workspace) de todos los paneles, para alinear el layout.
@@ -3213,8 +3428,13 @@ fn layout_resizes(app: &mut App) -> Vec<Request> {
     let Some(key) = focus_key(app) else { return Vec::new() };
     let rects = visible_rects(app, &key);
     let mut out = Vec::new();
+    let proyecto = proyecto::activa(app);
     for (id, rect) in rects {
-        let grid = grid_in(rect);
+        // Un proyecto dimensiona su panel enfocado a la columna centrada, no a la pestaña.
+        let grid = match &proyecto {
+            Some(key) if app.selected == Some(id) => proyecto::grid(app, key),
+            _ => grid_in(rect),
+        };
         // Igual al tamaño vigente: nada que enviar ni que esperar. Un panel que nació con este tamaño (el daemon lo
         // lanzó así) ya tiene su tamaño real: se marca como enviado, o su primera lectura se tomaría por «sin cambios».
         if app.sizes.get(&id) == Some(&grid) {
@@ -3260,7 +3480,10 @@ fn asentar(app: &mut App) -> Vec<Request> {
 fn grid_objetivo(app: &App, id: u32) -> Option<(u16, u16)> {
     let key = focus_key(app)?;
     let rect = visible_rects(app, &key).into_iter().find(|(p, _)| *p == id)?.1;
-    Some(grid_in(rect))
+    Some(match proyecto::activa(app) {
+        Some(k) if app.selected == Some(id) => proyecto::grid(app, &k),
+        _ => grid_in(rect),
+    })
 }
 
 /// ¿Se pinta una pantalla de `id` que llegó con `rows`×`cols`? Si es de un tamaño provisional (el panel aún no tiene
@@ -3431,9 +3654,17 @@ fn cerrar_proyecto_confirmado(app: &mut App, key: String) -> Task<Message> {
 pub const TEXTO_PERSONA_NO_RECONOCIDA: &str = "galgo no reconoce esta ventana como la persona: reinicia galgo desde la app para que el daemon la acepte";
 
 fn update(app: &mut App, message: Message) -> Task<Message> {
-    // Soltar el botón termina el arrastre de una pestaña, caiga donde caiga.
+    // Soltar el botón termina el arrastre de una pestaña, caiga donde caiga. Un agente arrastrado (o una pestaña aparte
+    // soltada sobre un workspace de la barra lateral) va a su destino.
     if matches!(message, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)))) {
         app.arrastre_pestana = None;
+        if app.arrastre_agente.is_some() {
+            let t = soltar_arrastre(app);
+            app.arrastre_agente = None;
+            app.destino_arrastre = None;
+            let resto = update_medido(app, message);
+            return Task::batch([t, resto]);
+        }
     }
     let t = std::time::Instant::now();
     let task = update_medido(app, message);
@@ -3508,8 +3739,10 @@ fn intentar_restaurar(app: &mut App) -> Task<Message> {
         app.explicit.extend(automaticos);
     }
     app.layouts.cargar(r.by_key);
-    // Pestañas globales: lo guardado por proyecto (versiones anteriores) pasa a la única fila, sin perder ninguna.
-    app.layouts.unir_en_global();
+    // Pestañas aparte: lo guardado con la fila global (todo en «») se reparte. Los agentes y terminales de workspaces
+    // vuelven a su workspace (dentro de galgo) y las terminales sueltas se quedan como pestañas aparte. Una pestaña con
+    // paneles de los dos lados se parte; ninguno se pierde.
+    app.layouts.separar_mezcladas(&pane_nombres(app));
     // El panel que tenía el foco vuelve a tenerlo (si ya está; si no, el primero, como siempre).
     // Solo un panel vivo: un fantasma (terminado) no se enfoca al volver; el foco inicial elige uno vivo.
     if let Some(id) = v.get("foco").and_then(serde_json::Value::as_str).and_then(|n| ids.get(n)).filter(|id| app.panes.iter().any(|p| p.id == **id && p.status != Status::Exited)) {
@@ -3657,27 +3890,6 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             }
         }
-        Message::PruebasFila => {
-            let nombre = |id: u32| app.panes.iter().find(|p| p.id == id).map_or("?".to_string(), |p| p.name.clone());
-            let fila: Vec<String> = pestanas::del_espacio(app)
-                .into_iter()
-                .map(|(_, id)| if app.layouts.tab_de(id).contains(&app.selected.unwrap_or(0)) { format!("[{}]", nombre(id)) } else { nombre(id) })
-                .collect();
-            eprintln!("fila ({} pestañas, {} filas): {}", fila.len(), app.layouts.by_key.len(), fila.join(" "));
-            Task::none()
-        }
-        Message::PruebasBarraAgente(nombre) => match app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) {
-            Some(id) => update_inner(app, Message::BarraClicAgente(id)),
-            None => Task::none(),
-        },
-        Message::PruebasArrastrarPestana(a, b) => {
-            let id = |n: &str| app.panes.iter().find(|p| p.name == n).map(|p| p.id);
-            let (Some(a), Some(b)) = (id(&a), id(&b)) else { return Task::none() };
-            let i = pestanas::del_espacio(app).iter().position(|(_, t)| app.layouts.tab_de(*t).contains(&a)).unwrap_or(0);
-            let _ = update_inner(app, Message::PestanaPulsada(String::new(), i, a));
-            let _ = update_inner(app, Message::PestanaSobre(b));
-            update_inner(app, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))))
-        }
         Message::MedirEnfocar(nombre, quedan) => match app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) {
             Some(id) => update_inner(app, Message::Select(id)),
             None if quedan > 0 => Task::perform(async { tokio::time::sleep(Duration::from_millis(200)).await }, move |_| Message::MedirEnfocar(nombre.clone(), quedan - 1)),
@@ -3795,11 +4007,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RielPasa(nombre) => {
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo) {
+                if let Some(n) = nombre.clone() {
+                    app.destino_arrastre = Some(Destino::Proyecto(n));
+                }
+            }
             app.riel_pasa = nombre;
             Task::none()
         }
         Message::RielPasaPrimero => {
-            let primero = sidebar::tree(&app.panes, &es_proyecto(app)).first().map(|p| p.name.clone());
+            let primero = arbol(app).first().map(|p| p.name.clone());
             app.riel_pasa = primero;
             Task::none()
         }
@@ -3808,7 +4025,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::RielMenuPrimero => {
-            let primero = sidebar::tree(&app.panes, &es_proyecto(app)).first().map(|p| p.name.clone());
+            let primero = arbol(app).first().map(|p| p.name.clone());
             app.riel_menu = primero;
             Task::none()
         }
@@ -3816,7 +4033,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.riel_menu = None;
             update(app, Message::CloseWorkspace(nombre))
         }
-        Message::CerrarProyectoEnfocado => match ws_de_foco(app) {
+        Message::CerrarProyectoEnfocado => match focus_key(app) {
             Some(key) => update(app, Message::CloseWorkspace(key)),
             None => Task::none(),
         },
@@ -3983,13 +4200,133 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             repedir.unwrap_or_else(Task::none)
         }
         Message::NextTab(delta) => {
-            let Some(key) = focus_key(app) else { return Task::none() };
-            app.layouts.cycle(&key, delta);
-            match app.layouts.active_tab(&key).map(|t| t.focus) {
+            // ⌘[ ⌘]: la fila de arriba (galgo y las pestañas aparte), con vuelta al principio.
+            let n = largo_fila(app);
+            if n == 0 {
+                return Task::none();
+            }
+            let i = (posicion_en_fila(app) as isize + delta as isize).rem_euclid(n as isize) as usize;
+            ir_a_posicion(app, i)
+        }
+        Message::IrAGalgo => {
+            let en_galgo = |app: &App, id: u32| app.panes.iter().any(|p| p.id == id && !clave_de(app, p).is_empty());
+            let destino = app.foco_galgo.filter(|id| en_galgo(app, *id)).or_else(|| arbol(app).first().and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id));
+            match destino {
                 Some(id) => select(app, id),
                 None => Task::none(),
             }
         }
+        Message::SaltoAtencion => {
+            // Vuelta: si seguimos en el agente al que se saltó, ⌘⇧J devuelve adonde estábamos.
+            if let Some((origen, destino)) = app.volver_salto {
+                if app.selected == Some(destino) && app.panes.iter().any(|p| p.id == origen) {
+                    app.volver_salto = None;
+                    return select(app, origen);
+                }
+            }
+            let espera = |p: &PaneInfo| proyecto::marca(p, app.attention.is_unread(p.id)) == proyecto::Marca::Espera;
+            let objetivo = arbol(app).iter().flat_map(|pr| pr.workspaces.iter().flat_map(|w| w.panes.iter())).find(|p| Some(p.id) != app.selected && espera(p)).map(|p| p.id);
+            match objetivo {
+                Some(id) => {
+                    app.volver_salto = app.selected.map(|o| (o, id));
+                    select(app, id)
+                }
+                None => Task::none(),
+            }
+        }
+        Message::ReabrirPestana => {
+            let Some(cwd) = app.cerradas.pop() else { return Task::none() };
+            let cwd = if Path::new(&cwd).is_dir() { cwd } else { home_dir() };
+            let (rows, cols) = grid_aparte(app);
+            let name = launch::free_name("shell", &names(app));
+            let req = launch::shell_request(&name, &login_shell(), &cwd, None, rows, cols);
+            spawn_task(app, req)
+        }
+        Message::SacarAPestana(id) => {
+            app.menu = None;
+            let Some(p) = app.panes.iter().find(|p| p.id == id) else { return Task::none() };
+            if clave_de(app, p).is_empty() {
+                return Task::none();
+            }
+            let ids = app.layouts.tab_de(id);
+            pedir_sacar(app, if ids.is_empty() { vec![id] } else { ids })
+        }
+        Message::LlevarANuevo(id) => {
+            app.menu = None;
+            app.oferta = None;
+            let Some(p) = app.panes.iter().find(|p| p.id == id).cloned() else { return Task::none() };
+            let cwd = p.cwd.clone().unwrap_or_else(home_dir);
+            let base = Path::new(&cwd).file_name().map(|f| f.to_string_lossy().into_owned()).filter(|f| !f.is_empty()).unwrap_or_else(|| p.name.clone());
+            let mut nombre = base.clone();
+            let mut n = 2;
+            while app.explicit.contains_key(&nombre) {
+                nombre = format!("{base}-{n}");
+                n += 1;
+            }
+            app.explicit.insert(nombre.clone(), cwd);
+            app.creado_para_mover = Some(nombre.clone());
+            let ids = app.layouts.tab_de(id);
+            pedir_mover(app, if ids.is_empty() { vec![id] } else { ids }, nombre)
+        }
+        Message::OfertaCerrar => {
+            app.oferta = None;
+            Task::none()
+        }
+        Message::AgenteSobre(id) => {
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo) {
+                app.destino_arrastre = Some(Destino::Antes(id));
+            }
+            Task::none()
+        }
+        Message::FilaSobre(dentro) => {
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo && !a.de_pestana) {
+                app.destino_arrastre = if dentro { Some(Destino::Fila) } else { None };
+            }
+            Task::none()
+        }
+        Message::PruebasFila => {
+            let nombre = |id: u32| app.panes.iter().find(|p| p.id == id).map_or("?".to_string(), |p| p.name.clone());
+            let mut fila: Vec<String> = Vec::new();
+            if galgo_visible(app) {
+                fila.push(if en_aparte(app) { "◆galgo".into() } else { "[◆galgo]".into() });
+            }
+            for (_, id) in pestanas::del_espacio(app) {
+                let activa = en_aparte(app) && app.layouts.tab_de(id).contains(&app.selected.unwrap_or(0));
+                fila.push(if activa { format!("[{}]", nombre(id)) } else { nombre(id) });
+            }
+            let barra: Vec<String> = arbol(app).iter().map(|p| format!("{}({})", p.name, p.workspaces.iter().flat_map(|w| w.panes.iter()).map(|q| q.name.clone()).collect::<Vec<_>>().join(","))).collect();
+            eprintln!("fila: {} | foco: {} | barra: {}", fila.join(" "), app.selected.map(nombre).unwrap_or_default(), barra.join(" "));
+            Task::none()
+        }
+        Message::PruebasBarraAgente(nombre) => match app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) {
+            Some(id) => update_inner(app, Message::BarraClicAgente(id)),
+            None => Task::none(),
+        },
+        Message::PruebasArrastrarPestana(a, b) => {
+            let id = |n: &str| app.panes.iter().find(|p| p.name == n).map(|p| p.id);
+            let (Some(a), Some(b)) = (id(&a), id(&b)) else { return Task::none() };
+            let i = pestanas::del_espacio(app).iter().position(|(_, t)| app.layouts.tab_de(*t).contains(&a)).unwrap_or(0);
+            let _ = update_inner(app, Message::PestanaPulsada(APARTE.to_string(), i, a));
+            let _ = update_inner(app, Message::PestanaSobre(b));
+            update(app, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))))
+        }
+        Message::PruebasAgarrar(nombre) => {
+            let Some(id) = app.panes.iter().find(|p| p.name == nombre).map(|p| p.id) else { return Task::none() };
+            let de_pestana = app.layouts.key_of(id).as_deref() == Some(APARTE);
+            app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: true, de_pestana });
+            Task::none()
+        }
+        Message::PruebasSobre(tipo, nombre) => {
+            let id = app.panes.iter().find(|p| p.name == nombre).map(|p| p.id);
+            app.destino_arrastre = match (tipo.as_str(), id) {
+                ("agente", Some(id)) => Some(Destino::Antes(id)),
+                ("proyecto", _) => Some(Destino::Proyecto(nombre)),
+                ("fila", _) => Some(Destino::Fila),
+                _ => None,
+            };
+            Task::none()
+        }
+        Message::PruebasSoltar => soltar_arrastre(app),
         Message::SelectTabIn(key, index) => {
             if let Some(ws) = app.layouts.by_key.get_mut(&key) {
                 if index < ws.tabs.len() {
@@ -4536,7 +4873,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SelectProyecto(i) => {
-            let primero = sidebar::tree(&app.panes, &es_proyecto(app)).get(i).and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id);
+            let primero = arbol(app).get(i).and_then(|p| p.workspaces.first()).and_then(|w| w.panes.first()).map(|p| p.id);
             match primero {
                 Some(id) => select(app, id),
                 None => Task::none(),
@@ -4690,7 +5027,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             TeamSource::Preset(i) => {
                 let Some((_, team)) = team::presets().into_iter().nth(i) else { return Task::none() };
                 let cwd = focus_context(app).1.unwrap_or_else(home_dir);
-                let key = ws_de_foco(app);
+                let key = focus_key(app);
                 // review-15 M5: también un integrado se confirma antes de lanzar nada (crea agentes y ramas).
                 let root = repo_root(&cwd);
                 let fp = format!("preset:{i}");
@@ -4698,7 +5035,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 Task::none()
             }
             TeamSource::Repo => {
-                let key = ws_de_foco(app);
+                let key = focus_key(app);
                 let cwd = key.as_deref().and_then(|k| app.explicit.get(k).cloned()).or_else(|| focus_context(app).1).unwrap_or_else(home_dir);
                 let root = repo_root(&cwd);
                 match read_team(&root) {
@@ -4819,7 +5156,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 set_form_error(app, "ya hay un panel con ese nombre");
                 return Task::none();
             }
-            let key = ws_de_foco(app);
+            let key = focus_key(app);
             if let Some(k) = key.as_deref() {
                 fijar_carpeta(app, k);
             }
@@ -4997,8 +5334,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::batch([t, update(app, Message::AskClose)])
         }
         Message::SaltarAEspera => {
-            // ⌘J busca en toda la ventana: las pestañas son globales.
-            let ids: Vec<u32> = app.panes.iter().map(|p| p.id).collect();
+            let ids: Vec<u32> = match proyecto::activa(app) {
+                Some(k) => proyecto::paneles_de(app, &k).iter().map(|p| p.id).collect(),
+                None => app.panes.iter().map(|p| p.id).collect(),
+            };
             let esperan: Vec<u32> = ids
                 .into_iter()
                 .filter(|id| Some(*id) != app.selected)
@@ -5020,7 +5359,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             if claves.is_empty() {
                 return Task::none();
             }
-            let actual = ws_de_foco(app).and_then(|k| claves.iter().position(|c| *c == k)).unwrap_or(0);
+            let actual = focus_key(app).and_then(|k| claves.iter().position(|c| *c == k)).unwrap_or(0);
             let siguiente = (actual as isize + delta).rem_euclid(claves.len() as isize) as usize;
             match proyecto::paneles_de(app, &claves[siguiente]).first() {
                 Some(p) => {
@@ -5034,13 +5373,33 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let Some((destino, referencia)) = app.mover_pendiente.take() else { return Task::none() };
             match res {
                 Ok(_) => {
+                    app.creado_para_mover = None;
                     let ids = app.layouts.mover_pestana(referencia, &destino);
                     for p in app.panes.iter_mut().filter(|p| ids.contains(&p.id)) {
-                        p.workspace = Some(destino.clone());
+                        p.workspace = (!destino.is_empty()).then(|| destino.clone());
+                    }
+                    if app.oferta.is_some_and(|o| ids.contains(&o)) {
+                        app.oferta = None;
+                    }
+                    // Soltado entre filas de otro workspace: queda delante de ese agente.
+                    if let Some(antes) = app.mover_antes.take() {
+                        if let Some(nombre) = app.panes.iter().find(|p| p.id == referencia).map(|p| p.name.clone()) {
+                            reordenar_agente(app, &nombre, Some(&antes));
+                        }
                     }
                     persist_workspaces(app);
+                    // El foco va con lo movido: a su pestaña aparte, o a la pestaña galgo en su workspace.
+                    return select(app, referencia);
                 }
-                Err(e) => app.error = Some(e),
+                Err(e) => {
+                    app.mover_antes = None;
+                    if let Some(k) = app.creado_para_mover.take() {
+                        if !app.panes.iter().any(|p| p.workspace.as_deref() == Some(k.as_str())) {
+                            app.explicit.remove(&k);
+                        }
+                    }
+                    app.error = Some(e)
+                }
             }
             Task::none()
         }
@@ -5143,12 +5502,30 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         if let Some(v) = app.prefs_path.as_ref().and_then(|p| prefs::get(p, "aliases")) {
                             app.alias = serde_json::from_value(v).unwrap_or_default();
                         }
+                        if let Some(v) = app.prefs_path.as_ref().and_then(|p| prefs::get(p, "orden_agentes")) {
+                            app.orden_agentes = serde_json::from_value(v).unwrap_or_default();
+                            ordenar_paneles(app);
+                        }
                         // Sin disposición pendiente: un shell en ~. Con una pendiente, sus paneles se relanzan (no se abre otro).
                         if app.panes.is_empty() && app.ws_pendiente.is_none() && app.layouts.by_key.is_empty() {
                             arranque = Some(open_terminal(app, home_dir()));
                         }
                     }
+                    ordenar_paneles(app);
                     app.layouts.sync_nombrado(&pane_nombres(app));
+                    // Un agente lanzado a mano en una pestaña aparte: su pastilla ya muestra insignia y estado; se ofrece
+                    // una vez, sin bloquear, llevarlo a un workspace.
+                    // Uno nuevo reemplaza a una oferta anterior que no se contestó (la última que apareció es la que se ve).
+                    {
+                        let nuevo = app.panes.iter().find(|p| app.layouts.key_of(p.id).as_deref() == Some(APARTE) && p.status != Status::Exited && pestanas::es_agente(p) && !app.ofrecido.contains(&p.name)).map(|p| (p.id, p.name.clone()));
+                        if let Some((id, nombre)) = nuevo {
+                            app.ofrecido.insert(nombre);
+                            app.oferta = Some(id);
+                        }
+                    }
+                    if app.oferta.is_some_and(|o| app.layouts.key_of(o).as_deref() != Some(APARTE)) {
+                        app.oferta = None;
+                    }
                     app.others.retain(|id, _| app.panes.iter().any(|p| p.id == *id));
                     app.others_gen.retain(|id, _| app.panes.iter().any(|p| p.id == *id));
                     if app.selected.is_some_and(|id| !app.panes.iter().any(|p| p.id == id)) {
@@ -5314,12 +5691,16 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::IrAPestana(n) => {
-            let pestanas = pestanas::del_espacio(app);
-            let i = if n >= 8 { pestanas.len().saturating_sub(1) } else { n };
-            match pestanas.get(i) {
-                Some(&(i, _)) => update(app, Message::SelectTabIn(pestanas::espacio(app), i)),
-                None => Task::none(),
+            // ⌘1…⌘9: la fila de arriba (⌘1 = galgo si la hay; ⌘9, la última).
+            let total = largo_fila(app);
+            if total == 0 {
+                return Task::none();
             }
+            let i = if n >= 8 { total - 1 } else { n };
+            if i >= total {
+                return Task::none();
+            }
+            ir_a_posicion(app, i)
         }
         Message::PillHover(k) => {
             app.pill_hover = k;
@@ -5386,6 +5767,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             let tarea = select(app, id);
             app.pill_click = Some((clave, std::time::Instant::now()));
+            // Un clic sostenido que se mueve unos px es arrastre (reordenar, mover de workspace, sacar a pestaña).
+            app.arrastre_agente = Some(Arrastre { id, desde: app.pointer, activo: false, de_pestana: false });
             tarea
         }
         Message::PillPress(key) => {
@@ -5477,6 +5860,13 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             // El mapa del equipo: Esc o Cmd+Shift+M lo cierran; el resto de teclas no llega al terminal de detrás.
             marca_tecla();
             medir::tecla();
+            // Esc cancela un arrastre en curso (nada cambia de sitio).
+            if app.arrastre_agente.as_ref().is_some_and(|a| a.activo) && matches!(&key, Key::Named(Named::Escape)) {
+                app.arrastre_agente = None;
+                app.destino_arrastre = None;
+                app.arrastre_pestana = None;
+                return Task::none();
+            }
             if app.mapa {
                 return match &key {
                     Key::Named(Named::Escape) => update(app, Message::ToggleMapa),
@@ -5509,14 +5899,14 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     _ => Task::none(),
                 };
             }
-            // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+J cierran; nada llega al terminal.
+            // «Quién me necesita» abierta: flechas eligen, Enter va al agente, Esc o Cmd+Shift+I cierran; nada llega al terminal.
             if let Some(cursor) = app.quien {
                 return match &key {
                     Key::Named(Named::Escape) => update(app, Message::CloseQuien),
                     Key::Named(Named::ArrowDown) => update(app, Message::QuienMove(1)),
                     Key::Named(Named::ArrowUp) => update(app, Message::QuienMove(-1)),
                     Key::Named(Named::Enter) => update(app, Message::QuienPick(cursor)),
-                    _ if modifiers.command() && modifiers.shift() && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("j")) => update(app, Message::CloseQuien),
+                    _ if modifiers.command() && modifiers.shift() && matches!(&key, Key::Character(c) if c.as_str().eq_ignore_ascii_case("i")) => update(app, Message::CloseQuien),
                     _ => Task::none(),
                 };
             }
@@ -5847,6 +6237,22 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::Event(Event::Mouse(mouse::Event::CursorMoved { position })) => {
             app.pointer = Some(position);
+            // Arrastre de un agente (barra lateral) o de una pestaña aparte fuera de la fila: pasa a activo tras unos px.
+            if app.arrastre_agente.is_none() {
+                if let Some(id) = app.arrastre_pestana {
+                    if position.y > TABS_H {
+                        app.arrastre_agente = Some(Arrastre { id, desde: None, activo: true, de_pestana: true });
+                    }
+                }
+            }
+            if let Some(a) = app.arrastre_agente.as_mut() {
+                if !a.activo {
+                    a.activo = a.desde.map_or(true, |d| (d.x - position.x).hypot(d.y - position.y) >= UMBRAL_ARRASTRE);
+                }
+                if a.activo {
+                    return Task::none();
+                }
+            }
             if app.barra_arrastre {
                 barra_ancho_set(position.x);
                 return Task::none();
@@ -5982,6 +6388,15 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.cierre_ultimo = app.panes.len() == 1 && app.selected.is_some();
             // M1: el foco se decide antes de cerrar, mientras el panel y su hermano aún están en el layout.
             app.pending_focus = app.selected.and_then(|id| successor(app, id));
+            // ⌘⇧T: la carpeta de una pestaña aparte que se va entera (su último panel) se recuerda para reabrirla.
+            if let Some(id) = app.selected.filter(|id| app.layouts.key_of(*id).as_deref() == Some(APARTE) && app.layouts.tab_de(*id).len() <= 1) {
+                if let Some(cwd) = app.panes.iter().find(|p| p.id == id).and_then(|p| p.cwd.clone()) {
+                    app.cerradas.push(cwd);
+                    if app.cerradas.len() > 20 {
+                        app.cerradas.remove(0);
+                    }
+                }
+            }
             match app.selected {
                 Some(id) => send_request(Request::Kill { pane: id.to_string(), remove: true, descartar }, Message::Killed),
                 None => Task::none(),
@@ -6390,7 +6805,7 @@ fn resaltar(app: &mut App, ids: Vec<u32>) -> Task<Message> {
 
 /// Vueltas del proyecto enfocado, si tiene iteración visible (con jefe y al menos una vuelta, o en pausa).
 fn vueltas_de_foco(app: &App) -> Option<&galgo_proto::VueltasInfo> {
-    let ws = ws_de_foco(app)?;
+    let ws = focus_key(app)?;
     app.vueltas.iter().find(|v| v.workspace.as_deref() == Some(ws.as_str()) && v.jefe.is_some() && (v.en_pausa || v.vuelta > 0))
 }
 
@@ -6516,7 +6931,7 @@ fn terminal_vacia(app: &App) -> bool {
     if vivo(sel) && shown(app).is_none() {
         return true;
     }
-    otros_visibles_todos(app).into_iter().any(|id| vivo(id) && !app.others.contains_key(&id))
+    proyecto::activa(app).is_none() && otros_visibles_todos(app).into_iter().any(|id| vivo(id) && !app.others.contains_key(&id))
 }
 
 /// Paneles visibles de la pestaña activa sin el foco (estén o no pidiéndose).
@@ -6536,9 +6951,13 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     } else if app.panes.is_empty() && app.ws_pendiente.is_none() {
         chrome::welcome_view(app)
     } else {
-        // Pestañas globales: el área es siempre la pestaña activa de la fila (con sus splits). Los proyectos se ven
-        // en la barra lateral, no cambian la vista.
-        let area: Element<'_, Message> = chrome::layout_view(app);
+        // Un proyecto con nombre enseña su vista (equipo, aviso y terminal en columna); el resto, el área de paneles.
+        // Pestaña aparte: su terminal completa (con sus splits). Pestaña galgo: el workspace elegido en la barra lateral.
+        let area: Element<'_, Message> = match proyecto::activa(app).filter(|_| !en_aparte(app)) {
+            Some(key) => proyecto::vista(app, &key),
+            None => chrome::layout_view(app),
+        };
+        let area = chrome::con_oferta(app, area);
         let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::fondo()))];
         if marco().status {
             col = col.push(chrome::status_bar(app));
@@ -6572,6 +6991,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     ])
     .into();
     let base = aviso_sobre(app, base);
+    let base = chrome::fantasma_arrastre(app, base);
     let base = chrome::menu_contexto_overlay(app, base);
     if app.settings.is_some() {
         return chrome::floating(base, chrome::settings_panel(app), 820.0, Message::CloseSettings);
@@ -7451,10 +7871,10 @@ mod tests {
         };
         let _ = update(&mut app, Message::Panes(Ok(vec![en_nexo(1, "shell")])));
         assert!(!app.ws_restored && app.ws_pendiente.is_some(), "espera a claude");
-        assert!(app.layouts.by_key.get("").map_or(true, |w| w.tabs[0].root.ids().len() < 2), "el split no se aplica a medias");
+        assert!(app.layouts.by_key.get("nexo").map_or(true, |w| w.tabs[0].root.ids().len() < 2), "el split no se aplica a medias");
         let _ = update(&mut app, Message::Panes(Ok(vec![en_nexo(1, "shell"), en_nexo(2, "claude")])));
         assert!(app.ws_restored && app.ws_pendiente.is_none());
-        assert_eq!(app.layouts.by_key.get("").expect("la pestaña vuelve, en la fila global").tabs[0].root.ids().len(), 2);
+        assert_eq!(app.layouts.by_key.get("nexo").expect("la pestaña vuelve").tabs[0].root.ids().len(), 2);
     }
 
     /// P0: una pestaña de otro workspace (deducido por git, no creado por el usuario) se puede enfocar desde la barra plana.
@@ -7567,7 +7987,7 @@ mod tests {
         let panes: Vec<PaneInfo> = nombres.iter().enumerate().map(|(i, n)| en_nexo(i as u32 + 1, n)).collect();
         let _ = update(&mut app, Message::Panes(Ok(panes)));
         assert!(app.ws_restored, "la disposición se aplica sin esperar");
-        let ws = app.layouts.by_key.get("").expect("la fila global existe");
+        let ws = app.layouts.by_key.get("nexo").expect("la clave nexo existe");
         assert_eq!(ws.tabs.len(), 6, "las seis pestañas vuelven");
     }
 
@@ -7643,7 +8063,7 @@ mod tests {
         };
         app.explicit.insert("nexo".into(), "/tmp/nexo".into());
         let _ = update(&mut app, Message::Panes(Ok(vec![en_nexo(1, "shell"), en_nexo(2, "claude")])));
-        app.layouts.by_key.get_mut("").unwrap().tabs.retain(|t| t.focus != 2);
+        app.layouts.by_key.get_mut("nexo").unwrap().tabs.retain(|t| t.focus != 2);
         app.layouts.split(1, true, 2);
         let _ = update(&mut app, Message::Echo);
         let guardado = prefs::get(&prefs_path, "workspaces").expect("el estado se guarda");
@@ -7652,7 +8072,7 @@ mod tests {
         let mut nueva = App { prefs_path: Some(prefs_path.clone()), ..Default::default() };
         let _ = update(&mut nueva, Message::Panes(Ok(vec![en_nexo(1, "shell"), en_nexo(2, "claude")])));
         assert_eq!(nueva.explicit.get("nexo").map(String::as_str), Some("/tmp/nexo"));
-        let ws = nueva.layouts.by_key.get("").expect("la pestaña vuelve a la fila global");
+        let ws = nueva.layouts.by_key.get("nexo").expect("el workspace vuelve");
         assert_eq!(ws.tabs[0].root.ids().len(), 2, "el split vuelve con sus dos paneles");
         // Cerrar el grupo con paneles vivos: pide confirmación; cancelar no cierra; confirmar sí.
         let _ = update(&mut nueva, Message::CloseWorkspace("nexo".into()));
@@ -8201,9 +8621,9 @@ mod tests {
         assert_eq!(glifos_de_texto(runs)[0].t, "● hola");
     }
 
-    /// Un equipo es una pestaña más de la fila global (con su proyecto solo como etiqueta).
+    /// Un equipo es una pestaña del grupo que se ve: el panel del jefe va al grupo de la pantalla, no a uno propio.
     #[test]
-    fn el_equipo_va_a_la_fila_global() {
+    fn el_equipo_va_al_grupo_que_se_ve() {
         let mut app = App { panes: vec![pane_info(3, "shell", Status::Idle)], ..Default::default() };
         app.panes[0].workspace = Some("nexo/main".into());
         app.grupo_de_equipo.insert("jefe".into(), "nexo/main".into());
@@ -8211,7 +8631,7 @@ mod tests {
         jefe.workspace = Some("equipo".into());
         app.panes.push(jefe);
         let nombres = pane_nombres(&app);
-        assert!(nombres.iter().all(|(_, k, _)| k.is_empty()), "una sola fila: {nombres:?}");
+        assert_eq!(nombres.iter().find(|(id, _, _)| *id == 7).map(|(_, k, _)| k.as_str()), Some("nexo/main"));
     }
 
     /// Un segundo equipo en la misma carpeta no se mezcla con el primero: workspace y nombres distintos.
@@ -8651,7 +9071,7 @@ mod tests {
         let restantes = app.panes.clone();
         let _ = update(&mut app, Message::Panes(Ok(restantes)));
         assert_eq!(app.selected, Some(1), "el hermano del split, no el primero de la lista");
-        assert_eq!(app.layouts.key_of(1).as_deref(), Some(""), "la fila global");
+        assert_eq!(app.layouts.key_of(1).as_deref(), Some("r/main"));
     }
 
     /// r13 M3: al dividir, el panel original se redimensiona a su mitad (no se queda con toda la ventana).
@@ -9912,19 +10332,21 @@ mod capas_tests {
         }))
     }
 
-    /// «Quién me necesita»: Cmd+Shift+J la abre y la cierra; con ella abierta, lo que se escribe no llega a ningún panel.
+    /// «Quién me necesita»: Cmd+Shift+I la abre y la cierra (⌘⇧J es el salto al agente); con ella abierta, lo que se
+    /// escribe no llega a ningún panel.
     #[test]
     fn quien_me_necesita_se_abre_y_se_cierra_sin_dejar_escribir() {
         let cmd_shift = keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT;
         let mut app = App::default();
-        assert!(matches!(shortcut(&Key::Character("J".into()), cmd_shift), Some(Message::OpenQuien)));
+        assert!(matches!(shortcut(&Key::Character("I".into()), cmd_shift), Some(Message::OpenQuien)));
+        assert!(matches!(shortcut(&Key::Character("J".into()), cmd_shift), Some(Message::SaltoAtencion)));
         let _ = update(&mut app, Message::OpenQuien);
         assert_eq!(app.quien, Some(0));
         let _ = update(&mut app, tecla(Key::Character("x".into()), keyboard::Modifiers::empty()));
         assert_eq!(app.quien, Some(0), "una letra no mueve ni cierra la vista");
         assert!(app.palette.is_none() && app.menu.is_none());
-        let _ = update(&mut app, tecla(Key::Character("J".into()), cmd_shift));
-        assert_eq!(app.quien, None, "Cmd+Shift+J la cierra");
+        let _ = update(&mut app, tecla(Key::Character("I".into()), cmd_shift));
+        assert_eq!(app.quien, None, "Cmd+Shift+I la cierra");
         let _ = update(&mut app, Message::OpenQuien);
         let _ = update(&mut app, tecla(Key::Named(Named::Escape), keyboard::Modifiers::empty()));
         assert_eq!(app.quien, None, "Esc la cierra");
@@ -9992,52 +10414,16 @@ mod pestanas_tests {
         assert!(app.explicit.is_empty(), "ningún proyecto nuevo");
         let arbol = sidebar::tree(&app.panes, &es_proyecto(&app));
         assert_eq!(arbol.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), [sidebar::TERMINALES]);
-        // Con el foco en un agente de un proyecto, ⌘T tampoco entra en él: pestaña suelta, al final de la fila global.
+        // Desde un agente de un workspace (pestaña galgo), ⌘T también es una pestaña aparte, sin workspace.
         app.explicit.insert("boda".into(), carpeta.clone());
         app.panes.push(en(3, "jefe", Some("boda"), &carpeta));
         app.layouts.sync_nombrado(&pane_nombres(&app));
         let _ = update(&mut app, Message::Select(3));
         match peticion_pestana(&app) {
-            Request::Spawn { workspace, suelto, .. } => assert!(workspace.is_none() && suelto, "nunca en el proyecto"),
+            Request::Spawn { workspace, suelto, .. } => assert!(workspace.is_none() && suelto),
             otra => panic!("{otra:?}"),
         }
-        let _ = update(&mut app, Message::NewTab);
-        llega(&mut app, en(4, "shell-3", None, &carpeta));
-        let fila: Vec<u32> = app.layouts.by_key[""].tabs.iter().map(|t| t.focus).collect();
-        assert_eq!(fila, [1, 2, 3, 4], "al final de la única fila");
-        assert_eq!(app.selected, Some(4), "y enfocada");
-        assert_eq!(app.layouts.by_key.len(), 1, "una sola fila");
         assert_eq!(app.explicit.len(), 1);
-        let arbol = sidebar::tree(&app.panes, &es_proyecto(&app));
-        let terminales = arbol.iter().find(|p| p.name == sidebar::TERMINALES).unwrap();
-        assert!(terminales.workspaces.iter().flat_map(|w| w.panes.iter()).any(|p| p.id == 4), "en Terminales");
-    }
-
-    /// Elegir un proyecto en la barra lateral (o un agente) enfoca su pestaña; la fila no cambia.
-    #[test]
-    fn la_fila_no_cambia_al_elegir_proyecto() {
-        let mut app = App { window: (1100.0, 700.0), ..Default::default() };
-        app.explicit.insert("boda".into(), "/tmp".into());
-        app.explicit.insert("inventia".into(), "/tmp".into());
-        let panes = vec![en(1, "s", None, "/tmp"), en(2, "jefe", Some("boda"), "/tmp"), en(3, "plan", Some("inventia"), "/tmp"), en(4, "rev", Some("inventia"), "/tmp")];
-        let _ = update(&mut app, Message::Panes(Ok(panes)));
-        let _ = update(&mut app, Message::Select(1));
-        let fila = |app: &App| pestanas::del_espacio(app).iter().map(|(_, id)| *id).collect::<Vec<_>>();
-        let antes = fila(&app);
-        assert_eq!(antes.len(), 4);
-        let _ = update(&mut app, Message::BarraClicAgente(4));
-        assert_eq!(app.selected, Some(4), "clic en la barra lateral enfoca su pestaña");
-        assert_eq!(fila(&app), antes);
-        let _ = update(&mut app, Message::SelectProyecto(0));
-        assert_eq!(app.selected, Some(2), "⌥1: primera pestaña del primer proyecto (boda)");
-        assert_eq!(fila(&app), antes, "la fila no cambia");
-        let _ = update(&mut app, Message::IrAPestana(0));
-        assert_eq!(app.selected, Some(antes[0]), "⌘1 es la primera de la fila global, no del proyecto");
-        let _ = update(&mut app, Message::IrAPestana(8));
-        assert_eq!(app.selected, Some(antes[3]), "⌘9 la última");
-        assert_eq!(proyecto::activa(&app).as_deref(), Some("inventia"), "el proyecto del foco, para ⌘⇧W y ⌘⇧A");
-        let _ = update(&mut app, Message::Select(1));
-        assert_eq!(proyecto::activa(&app), None, "una terminal suelta no tiene proyecto");
     }
 
     /// Hacer `cd` dentro de una pestaña no la mueve ni crea grupos: ni en el layout ni en la barra lateral.
@@ -10070,7 +10456,7 @@ mod pestanas_tests {
         agente.agent = true;
         agente.programa = Some("claude".into());
         assert_eq!(pestanas::titulo(&app, &agente), "revisor");
-        assert_eq!(pestanas::globo(&app, &shell), "shell · vim ~/.config/rex\nsin proyecto (Terminales)", "el globo junta nombre y título");
+        assert_eq!(pestanas::globo(&app, &shell), "shell · vim ~/.config/rex\npestaña aparte (sin workspace)", "el globo junta nombre y título");
         app.roles.insert("shell".into(), "servidor".into());
         assert_eq!(pestanas::titulo(&app, &shell), "servidor", "renombrada");
     }
@@ -10129,7 +10515,7 @@ mod pestanas_tests {
                 { "key": "", "explicit": false, "folder": null, "active": 0, "tabs": [{ "focus": "s", "tree": { "leaf": "s" }, "orden": 0 }] },
                 { "key": "nexo/main", "explicit": false, "folder": null, "active": 1, "tabs": [
                     { "focus": "a", "tree": { "leaf": "a" }, "orden": 1 }, { "focus": "b", "tree": { "leaf": "b" }, "orden": 2 }] }
-            ], "panes": {}, "foco": "b" });
+            ], "panes": {} });
             if marca {
                 v["pestanas"] = serde_json::json!(1);
             }
@@ -10140,12 +10526,9 @@ mod pestanas_tests {
             assert_eq!(app.explicit.contains_key("nexo/main"), promovido);
             if promovido {
                 assert_eq!(app.explicit["nexo/main"], "/tmp/nexo");
-                // Pestañas globales: las del proyecto primero (orden de la barra lateral), luego Terminales; ninguna se
-                // pierde, y la que tenía el foco queda activa.
-                assert_eq!(app.layouts.by_key.len(), 1, "una sola fila");
-                let ws = &app.layouts.by_key[""];
-                assert_eq!(ws.tabs.iter().map(|t| t.focus).collect::<Vec<_>>(), [2, 3, 1], "mismo orden, por proyecto");
-                assert!(app.selected == Some(3) || app.pending_focus == Some(3), "el foco guardado vuelve");
+                let ws = &app.layouts.by_key["nexo/main"];
+                assert_eq!(ws.tabs.iter().map(|t| t.focus).collect::<Vec<_>>(), [2, 3], "mismo orden");
+                assert_eq!(ws.active, 1, "la misma pestaña activa");
                 let nombres: Vec<String> = sidebar::tree(&app.panes, &es_proyecto(&app)).into_iter().map(|p| p.name).collect();
                 assert_eq!(nombres, ["nexo", sidebar::TERMINALES]);
             } else {
@@ -10514,5 +10897,319 @@ mod menu_escape_tests {
         let _ = update(&mut app, tecla(Key::Named(Named::Escape)));
         assert!(app.palette.is_none(), "Esc cierra la paleta");
         let _ = update(&mut app, cmd("d"));
+    }
+}
+
+/// Pestañas aparte (como Rex con herdr dentro): galgo es una pestaña; ⌘T abre terminales completas aparte.
+#[cfg(test)]
+mod aparte_tests {
+    use super::*;
+    use crate::tests::pane_info;
+
+    fn en(id: u32, nombre: &str, ws: Option<&str>, cwd: &str) -> PaneInfo {
+        let mut p = pane_info(id, nombre, Status::Idle);
+        p.workspace = ws.map(str::to_string);
+        p.cwd = Some(cwd.into());
+        p
+    }
+
+    /// Dos workspaces (boda: jefe; nexo: coord, plan) y una terminal aparte (shell), con el foco en la aparte.
+    fn app_con_galgo() -> App {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut app = App { window: (1200.0, 800.0), ..Default::default() };
+        app.explicit.insert("boda".into(), tmp.clone());
+        app.explicit.insert("nexo".into(), tmp.clone());
+        app.panes = vec![en(1, "jefe", Some("boda"), &tmp), en(2, "coord", Some("nexo"), &tmp), en(3, "plan", Some("nexo"), &tmp), en(4, "shell", None, &tmp)];
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let _ = update(&mut app, Message::Select(4));
+        app
+    }
+
+    fn fila(app: &App) -> Vec<u32> {
+        pestanas::del_espacio(app).into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// ⌘T desde galgo y desde una aparte: siempre una pestaña aparte nueva, sin workspace, al final y enfocada. Las
+    /// aparte no salen en la barra lateral (ya no hay «Terminales»).
+    #[test]
+    fn cmd_t_desde_galgo_y_desde_aparte_crea_aparte() {
+        let mut app = app_con_galgo();
+        for desde in [1, 4] {
+            let _ = update(&mut app, Message::Select(desde));
+            match peticion_pestana(&app) {
+                Request::Spawn { workspace, suelto, .. } => assert!(workspace.is_none() && suelto, "desde {desde}"),
+                otra => panic!("{otra:?}"),
+            }
+        }
+        let _ = update(&mut app, Message::Select(2));
+        let _ = update(&mut app, Message::NewTab);
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let _ = update(&mut app, Message::PaneLaunched(Ok(serde_json::to_value(en(5, "shell-2", None, &tmp)).unwrap())));
+        assert_eq!(app.selected, Some(5));
+        assert!(en_aparte(&app), "se ve la pestaña nueva, no galgo");
+        assert_eq!(fila(&app), [4, 5], "al final de la fila");
+        assert_eq!(app.explicit.len(), 2, "ningún workspace nuevo");
+        let nombres: Vec<String> = arbol(&app).iter().map(|p| p.name.clone()).collect();
+        assert_eq!(nombres, ["boda", "nexo"], "la barra lateral solo tiene workspaces");
+        assert!(!marco_para(&App { sidebar: true, ..app_clon(&app) }).sidebar, "una aparte no lleva barra lateral");
+    }
+
+    fn app_clon(app: &App) -> App {
+        let mut b = App { window: app.window, selected: app.selected, panes: app.panes.clone(), explicit: app.explicit.clone(), ..Default::default() };
+        b.layouts.sync_nombrado(&pane_nombres(&b));
+        b.layouts.focus(app.selected.unwrap_or(0));
+        b
+    }
+
+    /// Elegir un agente o un workspace en la barra lateral cambia el contenido de galgo, no la fila. ⌘1 = galgo,
+    /// ⌘2… las aparte; ⌘] da la vuelta; ⌥1 es el primer workspace.
+    #[test]
+    fn elegir_workspace_no_toca_la_fila() {
+        let mut app = app_con_galgo();
+        let antes = fila(&app);
+        app.pill_click = None;
+        let _ = update(&mut app, Message::BarraClicAgente(2));
+        assert_eq!((app.selected, en_aparte(&app)), (Some(2), false), "galgo, en nexo");
+        assert_eq!(fila(&app), antes);
+        let _ = update(&mut app, Message::SelectProyecto(0));
+        assert_eq!(app.selected, Some(1), "⌥1: boda");
+        assert_eq!(fila(&app), antes);
+        let _ = update(&mut app, Message::IrAPestana(1));
+        assert_eq!(app.selected, Some(4), "⌘2: la primera aparte");
+        let _ = update(&mut app, Message::IrAPestana(0));
+        assert_eq!(app.selected, Some(1), "⌘1: galgo, donde estaba");
+        let _ = update(&mut app, Message::NextTab(1));
+        assert_eq!(app.selected, Some(4));
+        let _ = update(&mut app, Message::NextTab(1));
+        assert_eq!(app.selected, Some(1), "⌘] da la vuelta a galgo");
+        let _ = update(&mut app, Message::NextTab(-1));
+        assert_eq!(app.selected, Some(4), "⌘[ desde galgo va a la última");
+    }
+
+    /// Sin workspaces no hay pestaña galgo: ⌘1 es la primera aparte (galgo como Rex).
+    #[test]
+    fn sin_workspaces_no_hay_galgo() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut app = App { panes: vec![en(1, "shell", None, &tmp), en(2, "shell-2", None, &tmp)], ..Default::default() };
+        app.layouts.sync_nombrado(&pane_nombres(&app));
+        let _ = update(&mut app, Message::Select(2));
+        assert!(!galgo_visible(&app));
+        let _ = update(&mut app, Message::IrAPestana(0));
+        assert_eq!(app.selected, Some(1));
+    }
+
+    /// ⌘⇧J: desde una aparte, al agente que te necesita (galgo, su workspace, su panel); otra vez, de vuelta.
+    #[test]
+    fn salto_de_atencion_ida_y_vuelta() {
+        let mut app = app_con_galgo();
+        app.panes[2].status = Status::Blocked;
+        assert_eq!(necesitan_en_galgo(&app), 1, "«! 1» en la pastilla galgo");
+        let _ = update(&mut app, Message::SaltoAtencion);
+        assert_eq!(app.selected, Some(3));
+        assert!(!en_aparte(&app));
+        let _ = update(&mut app, Message::SaltoAtencion);
+        assert_eq!(app.selected, Some(4), "vuelve adonde estaba");
+    }
+
+    /// Mover en los dos sentidos: el mismo panel (mismo id, el proceso no se toca), solo cambia de sitio.
+    #[test]
+    fn sacar_y_llevar_conservan_el_panel() {
+        let mut app = app_con_galgo();
+        let _ = update(&mut app, Message::SacarAPestana(2));
+        assert_eq!(app.mover_pendiente, Some((String::new(), 2)));
+        let _ = update(&mut app, Message::PestanaMovida(Ok(serde_json::json!({}))));
+        assert_eq!(app.layouts.key_of(2).as_deref(), Some(""));
+        assert_eq!(app.panes.iter().find(|p| p.id == 2).unwrap().workspace, None);
+        assert!(en_aparte(&app) && app.selected == Some(2), "se ve en su pestaña aparte");
+        assert_eq!(fila(&app), [4, 2]);
+        let todos = app.panes.clone();
+        let _ = update(&mut app, Message::Panes(Ok(todos)));
+        assert_eq!(app.oferta, None, "lo sacó la persona: no se le ofrece devolverlo");
+        let _ = update(&mut app, Message::MoverPanelAProyecto(2, "boda".into()));
+        let _ = update(&mut app, Message::PestanaMovida(Ok(serde_json::json!({}))));
+        assert_eq!(app.layouts.key_of(2).as_deref(), Some("boda"));
+        assert!(!en_aparte(&app) && app.selected == Some(2), "galgo, en boda");
+        assert!(app.panes.iter().any(|p| p.id == 2), "el mismo panel");
+        // A un workspace nuevo con su carpeta; si el daemon se niega, no queda un workspace vacío.
+        let _ = update(&mut app, Message::LlevarANuevo(4));
+        let nuevo = app.mover_pendiente.as_ref().map(|(d, _)| d.clone()).unwrap();
+        assert!(app.explicit.contains_key(&nuevo));
+        let _ = update(&mut app, Message::PestanaMovida(Err("tiene tareas abiertas".into())));
+        assert!(!app.explicit.contains_key(&nuevo), "se deshace");
+        assert_eq!(app.layouts.key_of(4).as_deref(), Some(""));
+    }
+
+    /// ⌘⇧T reabre la última pestaña aparte cerrada, en su carpeta.
+    #[test]
+    fn reabrir_la_ultima_pestana_cerrada() {
+        let mut app = app_con_galgo();
+        let _ = update(&mut app, Message::ConfirmClose);
+        assert_eq!(app.cerradas, [std::env::temp_dir().to_string_lossy().into_owned()]);
+        let _ = update(&mut app, Message::ReabrirPestana);
+        assert!(app.cerradas.is_empty());
+        assert_eq!(app.inflight.len(), 1, "pide un shell nuevo");
+        // Cerrar un agente de galgo no cuenta como pestaña cerrada.
+        let _ = update(&mut app, Message::Select(1));
+        let _ = update(&mut app, Message::ConfirmClose);
+        assert!(app.cerradas.is_empty());
+    }
+
+    /// Un agente lanzado a mano en una pestaña aparte: se ofrece llevarlo a un workspace, una sola vez.
+    #[test]
+    fn detecta_un_agente_suelto_y_lo_ofrece_una_vez() {
+        let mut app = app_con_galgo();
+        let mut todos = app.panes.clone();
+        todos[3].hooked = true;
+        todos[3].programa = Some("claude".into());
+        let _ = update(&mut app, Message::Panes(Ok(todos.clone())));
+        assert_eq!(app.oferta, Some(4));
+        assert_eq!(pestanas::titulo(&app, &todos[3]), format!("claude {}", chrome::tilde(&std::env::temp_dir().to_string_lossy())), "título Rex con el programa");
+        let _ = update(&mut app, Message::OfertaCerrar);
+        let _ = update(&mut app, Message::Panes(Ok(todos)));
+        assert_eq!(app.oferta, None, "una sola vez");
+    }
+
+    /// Migración desde la fila global (main): todo estaba en «», con una pestaña que mezcla un agente de boda y una
+    /// terminal suelta. Los agentes vuelven a su workspace; las sueltas quedan aparte; ningún panel se pierde.
+    #[test]
+    fn migra_desde_la_fila_global() {
+        let dir = std::env::temp_dir().join(format!("galgo-aparte-mig-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let prefs_path = dir.join("gui-prefs.json");
+        let _ = std::fs::remove_file(&prefs_path);
+        let v = serde_json::json!({ "pestanas": 1, "workspaces": [
+            { "key": "", "explicit": false, "folder": null, "active": 1, "tabs": [
+                { "focus": "jefe", "tree": { "leaf": "jefe" }, "orden": 0 },
+                { "focus": "shell", "tree": { "split": { "v": true, "r": 0.5, "a": { "leaf": "shell" }, "b": { "leaf": "coord" } } }, "orden": 1 },
+                { "focus": "suelta", "tree": { "leaf": "suelta" }, "orden": 2 }] },
+            { "key": "boda", "explicit": true, "folder": "/tmp", "active": 0, "tabs": [] },
+            { "key": "nexo", "explicit": true, "folder": "/tmp", "active": 0, "tabs": [] }
+        ], "panes": {}, "foco": "shell" });
+        prefs::set(&prefs_path, "workspaces", v).expect("se escribe");
+        let mut app = App { prefs_path: Some(prefs_path), ..Default::default() };
+        let panes = vec![en(1, "jefe", Some("boda"), "/tmp"), en(2, "shell", None, "/tmp"), en(3, "coord", Some("nexo"), "/tmp"), en(4, "suelta", None, "/tmp")];
+        let _ = update(&mut app, Message::Panes(Ok(panes)));
+        assert!(app.ws_restored);
+        assert_eq!(app.layouts.key_of(1).as_deref(), Some("boda"));
+        assert_eq!(app.layouts.key_of(3).as_deref(), Some("nexo"), "el agente sale del split mezclado a su workspace");
+        assert_eq!(fila(&app), [2, 4], "las sueltas, aparte y en su orden");
+        for id in 1..=4 {
+            assert!(!app.layouts.tab_de(id).is_empty(), "el panel {id} sigue en una pestaña");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Las pestañas aparte (orden, carpeta y splits) vuelven al reiniciar, como los workspaces.
+    #[test]
+    fn las_aparte_vuelven_al_reiniciar() {
+        let dir = std::env::temp_dir().join(format!("galgo-aparte-rei-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let prefs_path = dir.join("gui-prefs.json");
+        let _ = std::fs::remove_file(&prefs_path);
+        let panes = vec![en(1, "jefe", Some("boda"), "/tmp"), en(2, "a", None, "/tmp"), en(3, "b", None, "/var"), en(4, "c", None, "/tmp")];
+        let mut app = App { prefs_path: Some(prefs_path.clone()), ..Default::default() };
+        app.explicit.insert("boda".into(), "/tmp".into());
+        let _ = update(&mut app, Message::Panes(Ok(panes.clone())));
+        app.layouts.by_key.get_mut("").unwrap().tabs.retain(|t| t.focus != 4);
+        app.layouts.split(3, true, 4);
+        app.layouts.llevar_pestana("", 3, 2);
+        let _ = update(&mut app, Message::Echo);
+        persist_workspaces(&mut app);
+        let antes: Vec<Vec<u32>> = app.layouts.by_key[""].tabs.iter().map(|t| t.root.ids()).collect();
+        let mut nueva = App { prefs_path: Some(prefs_path), ..Default::default() };
+        let _ = update(&mut nueva, Message::Panes(Ok(panes)));
+        let despues: Vec<Vec<u32>> = nueva.layouts.by_key[""].tabs.iter().map(|t| t.root.ids()).collect();
+        assert_eq!(despues, antes, "mismo orden y el split");
+        assert_eq!(nueva.layouts.key_of(1).as_deref(), Some("boda"));
+        assert!(nueva.explicit.contains_key("boda"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mover_a(app: &mut App, x: f32, y: f32) {
+        let _ = update(app, Message::Event(Event::Mouse(mouse::Event::CursorMoved { position: iced::Point::new(x, y) })));
+    }
+    fn soltar(app: &mut App) {
+        let _ = update(app, Message::Event(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))));
+    }
+
+    /// Arrastrar en la barra lateral: un clic sin moverse no arrastra; pasado el umbral, soltar sobre otra fila del
+    /// mismo workspace reordena (y se guarda); Esc cancela.
+    #[test]
+    fn arrastrar_reordena_y_esc_cancela() {
+        let dir = std::env::temp_dir().join(format!("galgo-aparte-arr-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let prefs_path = dir.join("gui-prefs.json");
+        let _ = std::fs::remove_file(&prefs_path);
+        let mut app = app_con_galgo();
+        app.prefs_path = Some(prefs_path.clone());
+        let orden = |app: &App| arbol(app).iter().flat_map(|p| p.workspaces.iter().flat_map(|w| w.panes.iter().map(|q| q.name.clone()))).collect::<Vec<_>>();
+        assert_eq!(orden(&app), ["jefe", "coord", "plan"]);
+        // Clic sin mover: no hay arrastre.
+        mover_a(&mut app, 50.0, 100.0);
+        app.pill_click = None;
+        let _ = update(&mut app, Message::BarraClicAgente(3));
+        mover_a(&mut app, 52.0, 101.0);
+        let _ = update(&mut app, Message::AgenteSobre(2));
+        assert_eq!(app.destino_arrastre, None, "por debajo del umbral es un clic");
+        soltar(&mut app);
+        assert_eq!(orden(&app), ["jefe", "coord", "plan"]);
+        // Arrastre: plan delante de coord.
+        app.pill_click = None;
+        let _ = update(&mut app, Message::BarraClicAgente(3));
+        mover_a(&mut app, 50.0, 80.0);
+        let _ = update(&mut app, Message::AgenteSobre(2));
+        assert_eq!(app.destino_arrastre, Some(Destino::Antes(2)));
+        soltar(&mut app);
+        assert_eq!(orden(&app), ["jefe", "plan", "coord"]);
+        assert!(prefs::get(&prefs_path, "orden_agentes").is_some(), "el orden se guarda");
+        // Esc cancela: nada cambia.
+        app.pill_click = None;
+        let _ = update(&mut app, Message::BarraClicAgente(1));
+        mover_a(&mut app, 50.0, 140.0);
+        let _ = update(&mut app, Message::AgenteSobre(3));
+        let _ = update(&mut app, Message::Event(Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Escape), modified_key: Key::Named(Named::Escape), physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified), location: keyboard::Location::Standard, modifiers: keyboard::Modifiers::empty(), text: None })));
+        assert!(app.arrastre_agente.is_none() && app.destino_arrastre.is_none());
+        soltar(&mut app);
+        assert_eq!(orden(&app), ["jefe", "plan", "coord"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Arrastrar a otro workspace (su cabecera) lo mueve; a la fila de arriba, lo saca a pestaña aparte; una pestaña
+    /// aparte soltada sobre un workspace se lleva a él. El movimiento persiste tras reiniciar.
+    #[test]
+    fn arrastrar_mueve_entre_workspaces_y_a_la_fila() {
+        let mut app = app_con_galgo();
+        app.pill_click = None;
+        let _ = update(&mut app, Message::BarraClicAgente(3));
+        mover_a(&mut app, 50.0, 30.0);
+        let _ = update(&mut app, Message::RielPasa(Some("boda".into())));
+        soltar(&mut app);
+        assert_eq!(app.mover_pendiente, Some(("boda".into(), 3)), "pide al daemon moverlo a boda");
+        let _ = update(&mut app, Message::PestanaMovida(Ok(serde_json::json!({}))));
+        assert_eq!(app.layouts.key_of(3).as_deref(), Some("boda"));
+        app.pill_click = None;
+        let _ = update(&mut app, Message::BarraClicAgente(3));
+        mover_a(&mut app, 300.0, 10.0);
+        let _ = update(&mut app, Message::FilaSobre(true));
+        assert_eq!(app.destino_arrastre, Some(Destino::Fila));
+        soltar(&mut app);
+        assert_eq!(app.mover_pendiente, Some((String::new(), 3)), "sacar a pestaña");
+        let _ = update(&mut app, Message::PestanaMovida(Ok(serde_json::json!({}))));
+        assert_eq!(app.layouts.key_of(3).as_deref(), Some(""));
+        // Pestaña aparte arrastrada fuera de la fila hasta un workspace de la barra lateral.
+        let i = pestanas::del_espacio(&app).iter().position(|(_, id)| *id == 4).unwrap();
+        let _ = update(&mut app, Message::PestanaPulsada(String::new(), i, 4));
+        mover_a(&mut app, 60.0, 300.0);
+        let _ = update(&mut app, Message::RielPasa(Some("nexo".into())));
+        soltar(&mut app);
+        assert_eq!(app.mover_pendiente, Some(("nexo".into(), 4)));
+        let _ = update(&mut app, Message::PestanaMovida(Ok(serde_json::json!({}))));
+        assert_eq!(app.layouts.key_of(4).as_deref(), Some("nexo"));
+        // Tras reiniciar, el daemon tiene el workspace nuevo y la GUI lo pone en su sitio.
+        let snap = workspace::snapshot(&app.layouts.by_key, &app.explicit, &|id| app.panes.iter().find(|p| p.id == id).map(|p| p.name.clone()));
+        let ids: std::collections::HashMap<String, u32> = app.panes.iter().map(|p| (p.name.clone(), p.id)).collect();
+        let r = workspace::restore(&snap, &|n| ids.get(n).copied());
+        assert!(r.by_key["nexo"].tabs.iter().any(|t| t.root.ids().contains(&4)));
+        assert!(r.by_key[""].tabs.iter().any(|t| t.root.ids().contains(&3)));
     }
 }

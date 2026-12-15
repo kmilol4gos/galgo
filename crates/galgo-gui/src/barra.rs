@@ -109,21 +109,6 @@ pub fn glifo(programa: &str) -> (&'static str, Option<Color>) {
     }
 }
 
-/// Color de un proyecto: uno de los ANSI de color del tema (rojo…cian), fijo por nombre. Tiñe sus pestañas en la fila
-/// global y su cabecera en la barra lateral, para ver de un vistazo qué pestañas son de qué proyecto.
-pub fn color_proyecto(nombre: &str) -> Color {
-    let h = nombre.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-    theme::paleta().ansi[1 + (h % 6) as usize]
-}
-
-/// Marca del proyecto: una barrita vertical de su color.
-pub fn marca_proyecto<'a>(nombre: &str, alto: f32) -> Element<'a, Message> {
-    let c = color_proyecto(nombre);
-    container(Space::new(Length::Fixed(3.0), Length::Fixed(alto)))
-        .style(move |_| container::Style { background: Some(Background::Color(c)), border: Border { radius: 1.5.into(), ..Default::default() }, ..Default::default() })
-        .into()
-}
-
 /// Insignia redonda del programa (`lado` px) con la marca del estado en la esquina inferior derecha.
 pub fn insignia<'a>(prog: &str, est: Estado, lado: f32) -> Element<'a, Message> {
     let (g, marca) = glifo(prog);
@@ -247,8 +232,18 @@ pub fn fila_agente<'a>(app: &'a App, p: &PaneInfo, holgado: bool) -> Element<'a,
             border: Border { radius: 6.0.into(), ..Default::default() },
             ..Default::default()
         });
-    let fila = mouse_area(celda).on_press(Message::BarraClicAgente(p.id)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(p.id)));
-    tooltip(fila, container(text(tooltip_texto(app, p)).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Right).into()
+    let fila = mouse_area(celda).on_press(Message::BarraClicAgente(p.id)).on_enter(Message::AgenteSobre(p.id)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(p.id)));
+    let fila: Element<'a, Message> = tooltip(fila, container(text(tooltip_texto(app, p)).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Right).into();
+    con_insercion(app, p.id, fila)
+}
+
+/// Arrastrando: la línea de inserción encima de la fila delante de la que caería lo arrastrado.
+pub fn con_insercion<'a>(app: &App, id: u32, fila: Element<'a, Message>) -> Element<'a, Message> {
+    if app.destino_arrastre != Some(crate::Destino::Antes(id)) {
+        return fila;
+    }
+    let linea = container(Space::new(Length::Fill, Length::Fixed(2.0))).style(|_| container::Style { background: Some(Background::Color(theme::acento())), border: Border { radius: 1.0.into(), ..Default::default() }, ..Default::default() });
+    column![linea, fila].into()
 }
 
 /// Cabecera ligera de un proyecto: flecha, nombre, cuántos agentes tiene, aviso «! n» si alguien te necesita y, al
@@ -257,6 +252,8 @@ pub fn cabecera<'a>(app: &'a App, nombre: &str, pos: usize, agentes: &[&PaneInfo
     let activo = crate::proyecto_de_foco(app).as_deref() == Some(nombre);
     let necesitan = agentes.iter().filter(|p| p.status == Status::Blocked).count();
     let sobre = app.riel_pasa.as_deref() == Some(nombre);
+    // Destino de un arrastre: al soltar aquí, lo arrastrado va al final de este workspace.
+    let destino = app.destino_arrastre == Some(crate::Destino::Proyecto(nombre.to_string()));
     let flecha = container(text(if plegado { "▸" } else { "▾" }).size(9.0).color(theme::apagado())).width(Length::Fixed(10.0));
     let etiqueta: Element<'a, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == nombre) {
         Some((_, texto)) => text(format!("{texto}▏")).size(12.5).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None).into(),
@@ -267,8 +264,7 @@ pub fn cabecera<'a>(app: &'a App, nombre: &str, pos: usize, agentes: &[&PaneInfo
             .wrapping(iced::widget::text::Wrapping::None)
             .into(),
     };
-    let marca: Element<'a, Message> = if nombre == sidebar::TERMINALES { Space::with_width(Length::Fixed(3.0)).into() } else { marca_proyecto(nombre, 12.0) };
-    let mut fila = row![flecha, marca, etiqueta, text(agentes.len().to_string()).size(11.0).color(theme::apagado()), Space::with_width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+    let mut fila = row![flecha, etiqueta, text(agentes.len().to_string()).size(11.0).color(theme::apagado()), Space::with_width(Length::Fill)].spacing(6).align_y(Alignment::Center);
     if necesitan > 0 {
         let aviso = container(text(format!("! {necesitan}")).size(10.5).color(theme::lateral()).font(iced::Font { weight: iced::font::Weight::Bold, ..theme::UI_FONT }))
             .padding([1, 6])
@@ -282,8 +278,8 @@ pub fn cabecera<'a>(app: &'a App, nombre: &str, pos: usize, agentes: &[&PaneInfo
         fila = fila.push(tooltip(mas, container(text("Otra terminal aquí").size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Bottom));
     }
     let celda = container(fila).padding(iced::Padding { top: 0.0, bottom: 0.0, left: 8.0, right: 8.0 }).height(Length::Fixed(CABECERA)).width(Length::Fill).align_y(Alignment::Center).style(move |_| container::Style {
-        background: if sobre { Some(Background::Color(theme::hover())) } else { None },
-        border: Border { radius: 6.0.into(), ..Default::default() },
+        background: if sobre || destino { Some(Background::Color(theme::hover())) } else { None },
+        border: Border { color: if destino { theme::acento() } else { Color::TRANSPARENT }, width: if destino { 1.5 } else { 0.0 }, radius: 6.0.into() },
         ..Default::default()
     });
     let mut area = mouse_area(celda)
@@ -358,7 +354,7 @@ fn candidatas(n: &str) -> Vec<String> {
 /// Riel compacto: por proyecto, sus siglas (con conteo y aviso si está plegado) y debajo una insignia por agente con
 /// su estado; clic va al agente y el tooltip dice nombre, estado y tarea.
 pub fn riel<'a>(app: &'a App) -> Element<'a, Message> {
-    let arbol = sidebar::tree(&app.panes, &es_proyecto(app));
+    let arbol = crate::arbol(app);
     let nombres: Vec<String> = arbol.iter().map(|p| p.name.clone()).collect();
     let sig = siglas(&nombres);
     let foco_proyecto = crate::proyecto_de_foco(app);
@@ -372,9 +368,10 @@ pub fn riel<'a>(app: &'a App) -> Element<'a, Message> {
             col = col.push(container(Space::new(Length::Fixed(24.0), Length::Fixed(1.0))).style(|_| container::Style { background: Some(Background::Color(theme::borde())), ..Default::default() }));
         }
         let etiqueta = text(sig[pos].clone()).size(12.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::UI_FONT }).color(if activo { theme::texto() } else { theme::texto_suave() });
+        let destino = app.destino_arrastre == Some(crate::Destino::Proyecto(project.name.clone()));
         let tecla = container(etiqueta).width(Length::Fixed(38.0)).height(Length::Fixed(24.0)).align_x(Alignment::Center).align_y(Alignment::Center).style(move |_| container::Style {
-            background: if activo { Some(Background::Color(theme::elevada())) } else { None },
-            border: Border { color: if activo { theme::borde() } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
+            background: if activo || destino { Some(Background::Color(theme::elevada())) } else { None },
+            border: Border { color: if destino { theme::acento() } else if activo { theme::borde() } else { Color::TRANSPARENT }, width: if destino { 1.5 } else { 1.0 }, radius: 6.0.into() },
             ..Default::default()
         });
         // Plegado: el conteo abajo a la derecha. Alguien espera: punto arriba a la derecha (y «!» en el tooltip).
@@ -418,7 +415,10 @@ pub fn riel<'a>(app: &'a App) -> Element<'a, Message> {
                 border: Border { color: if enfocado { theme::acento() } else { Color::TRANSPARENT }, width: 1.5, radius: 15.0.into() },
                 ..Default::default()
             });
-            let area = mouse_area(ins).on_press(Message::BarraClicAgente(p.id)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(p.id)));
+            let area = mouse_area(ins).on_press(Message::BarraClicAgente(p.id)).on_enter(Message::AgenteSobre(p.id)).on_right_press(Message::AbrirMenu(crate::Menu::Contexto(p.id)));
+            if app.destino_arrastre == Some(crate::Destino::Antes(p.id)) {
+                col = col.push(container(Space::new(Length::Fixed(30.0), Length::Fixed(2.0))).style(|_| container::Style { background: Some(Background::Color(theme::acento())), ..Default::default() }));
+            }
             col = col.push(tooltip(area, container(text(tooltip_texto(app, p)).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), tooltip::Position::Right));
         }
     }
