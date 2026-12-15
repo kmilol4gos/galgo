@@ -884,7 +884,8 @@ enum Message {
     TeamRootFound(TeamSource, Option<String>, String),
     TeamConfirm,
     TeamCancel,
-    TeamLaunched(String, Option<String>, Vec<(String, Result<PaneInfo, String>)>),
+    /// Clave, manager, resultados por agente y aviso (p. ej. «no es un repo»). El aviso lo calcula el hilo de bloqueo.
+    TeamLaunched(String, Option<String>, Vec<(String, Result<PaneInfo, String>)>, Option<String>),
     /// «+ Agente…»: abre el formulario, y sus campos.
     OpenAgentForm,
     AgentFormPick(launch::Agent),
@@ -1527,6 +1528,11 @@ fn es_repo(root: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Aviso cuando un equipo pide worktrees fuera de un repo git (se lanzan en la carpeta).
+fn aviso_fuera_de_repo(root: &str, en_repo: bool, algun_aislado: bool) -> Option<String> {
+    (!en_repo && algun_aislado).then(|| format!("{root} no es un repo git: los agentes con worktree se lanzan en esa carpeta"))
+}
+
 /// Nombre de rama libre en el repo de `root`, a partir de `base`: `base`, `base-2`, `base-3`… (una rama existente no se
 /// reutiliza: el daemon la rechazaría).
 fn rama_libre(root: &str, base: &str) -> String {
@@ -1626,14 +1632,10 @@ fn launch_team(app: &mut App, key: Option<String>, root: String, team: team::Tea
         }
     };
     let (rows, cols) = grid_for(app.window);
-    // Fuera de un repo git no hay worktrees: los workers se lanzan en la carpeta, y se avisa (review-15 M5).
-    let en_repo = es_repo(&root);
-    if !en_repo && team.agents.iter().any(|a| a.isolation == launch::Isolation::Worktree) {
-        app.error = Some(format!("{root} no es un repo git: los agentes con worktree se lanzan en esa carpeta"));
-    }
     let mut reservados: Vec<String> = Vec::new();
     let mut manager_name: Option<String> = None;
-    let mut trabajos = Vec::new();
+    // Lo que toca git (¿es repo?, rama libre) se resuelve en el hilo de bloqueo, no en la UI.
+    let mut planes: Vec<(String, Vec<String>, Option<String>, bool)> = Vec::new();
     let mut prompts: Vec<(String, String)> = Vec::new();
     let ordenados = team.agents.iter().filter(|a| a.role == launch::Role::Manager).chain(team.agents.iter().filter(|a| a.role != launch::Role::Manager));
     for a in ordenados {
@@ -1644,37 +1646,43 @@ fn launch_team(app: &mut App, key: Option<String>, root: String, team: team::Tea
             manager_name = Some(nombre.clone());
         }
         let cmd = a.provider.command_with(&login_shell(), a.model.as_deref());
-        // Worktree: la rama es libre en el repo (`nombre`, `nombre-2`…), no una que ya existe.
-        let worktree = (a.isolation == launch::Isolation::Worktree && en_repo).then(|| rama_libre(&root, &nombre));
-        let req = launch::agent_request(&nombre, cmd, &root, Some(key.clone()), manager, worktree, rows, cols);
+        let aislado = a.isolation == launch::Isolation::Worktree;
         app.roles.insert(nombre.clone(), a.role.label().to_string());
         reservados.push(nombre.clone());
         if let Some(texto) = a.prompt.clone() {
             prompts.push((nombre.clone(), texto));
         }
-        trabajos.push((nombre, req));
+        planes.push((nombre, cmd, manager, aislado));
     }
     // El prompt no se envía con el arranque: espera a que el agente avise por hook (ver `prompts_task`).
     app.prompts_pending.extend(prompts);
     app.inflight.extend(reservados.iter().cloned());
     let clave = key.clone();
+    let root_bg = root.clone();
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                trabajos
+                // Fuera de un repo git no hay worktrees: los workers se lanzan en la carpeta, y se avisa (review-15 M5).
+                let en_repo = es_repo(&root_bg);
+                let aviso = aviso_fuera_de_repo(&root_bg, en_repo, planes.iter().any(|p| p.3));
+                let resultados = planes
                     .into_iter()
-                    .map(|(nombre, req)| {
+                    .map(|(nombre, cmd, manager, aislado)| {
+                        // Worktree: la rama es libre en el repo (`nombre`, `nombre-2`…), no una que ya existe.
+                        let worktree = (aislado && en_repo).then(|| rama_libre(&root_bg, &nombre));
+                        let req = launch::agent_request(&nombre, cmd, &root_bg, Some(key.clone()), manager, worktree, rows, cols);
                         let r = request(req).and_then(|d| serde_json::from_value::<PaneInfo>(d).map_err(|e| e.to_string()));
                         (nombre, r)
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (aviso, resultados)
             })
             .await
             .map_err(|e| e.to_string())
         },
         move |res| match res {
-            Ok(resultados) => Message::TeamLaunched(clave.clone(), manager_name.clone(), resultados),
-            Err(e) => Message::TeamLaunched(clave.clone(), None, vec![(String::new(), Err(e))]),
+            Ok((aviso, resultados)) => Message::TeamLaunched(clave.clone(), manager_name.clone(), resultados, aviso),
+            Err(e) => Message::TeamLaunched(clave.clone(), None, vec![(String::new(), Err(e))], None),
         },
     )
 }
@@ -2529,6 +2537,7 @@ fn login_shell() -> String {
 
 fn send_text(app: &mut App, text: String) {
     let Some(id) = app.selected else { return };
+    medir::tecla_texto();
     *ultima_tecla().lock().unwrap() = Some((id, std::time::Instant::now()));
     let req = if text == "\r" {
         Request::Send { pane: id.to_string(), text: String::new(), enter: true }
@@ -3853,6 +3862,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
             base.portapapeles = None;
             actual = Some(base);
         }
+        medir::aviso_recibido();
         match aviso {
             Aviso::Delta(_) => unreachable!("aplicado arriba"),
             Aviso::Cambio(gen) => {
@@ -3866,6 +3876,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
                     if salida.send(Message::PaneSnapshot(pane, snap)).await.is_err() {
                         return WatchEnd::Cerrado;
                     }
+                    medir::aviso_enviado();
                 } else {
                     sustituir_pendiente(&mut pendiente, snap);
                 }
@@ -4719,6 +4730,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
         }
         Message::PaneSnapshot(id, mut snap) => {
+            medir::aviso_tipo(false);
+            medir::aviso_aplicado();
             app.watch_down = false;
             // El portapapeles (OSC 52) se aplica aunque la vista se descarte: el daemon ya lo dio por entregado.
             let copiar = match snap.portapapeles.take() {
@@ -4755,6 +4768,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::PaneChanged(id, gen) => {
+            medir::aviso_tipo(true);
+            medir::aviso_aplicado();
             app.watch_down = false;
             if app.selected == Some(id) && app.snap_gen != Some(gen) {
                 if app.loading {
@@ -6034,7 +6049,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.team_pending = None;
             Task::none()
         }
-        Message::TeamLaunched(key, manager, resultados) => {
+        Message::TeamLaunched(key, manager, resultados, aviso) => {
+            if let Some(aviso) = aviso {
+                app.error = Some(aviso);
+            }
             let mut manager_id = None;
             let mut trabajadores = Vec::new();
             for (nombre, r) in resultados {
@@ -8305,6 +8323,10 @@ fn filtrar_presentacion() {
 fn main() -> iced::Result {
     T0.get_or_init(std::time::Instant::now);
     filtrar_presentacion();
+    // Medida tecla → píxel (solo con GALGO_GUI_MEDIR): el fotograma presentado cierra cada eco.
+    if medir::activo() {
+        let _ = iced_winit::program::TRAS_PRESENTAR.set(medir::presentado);
+    }
     // Un pánico deja su motivo en galgo-gui.log, junto al socket (~/.galgo, o la carpeta del daemon aislado). La GUI
     // que cae no se lleva al daemon ni a los agentes: al reabrirla, todo sigue.
     let log = galgo_proto::socket_path().parent().map(|d| d.join("galgo-gui.log"));
@@ -8351,7 +8373,9 @@ fn main() -> iced::Result {
             // Banco de rendimiento: medidas por segundo (solo con GALGO_GUI_MEDIR), y en la GUI de pruebas, sus órdenes
             // y el latido (cada 20 ms mientras está activo).
             if medir::activo() { iced::time::every(Duration::from_secs(1)).map(|_| Message::MedirVolcar) } else { Subscription::none() },
-            if medir::activo() { iced::window::frames().map(|_| Message::MedirFotograma) } else { Subscription::none() },
+            // Solo para la medida de gesto (rueda): un mensaje por fotograma mantiene la UI despierta a 60 Hz y falsea la
+            // medida de tecla→píxel. Por eso va con su propia variable.
+            if medir::gestos_activo() { iced::window::frames().map(|_| Message::MedirFotograma) } else { Subscription::none() },
             ordenes_de_pruebas(),
             if app.latido { iced::time::every(Duration::from_millis(20)).map(Message::Latido) } else { Subscription::none() },
         ]))
@@ -9351,7 +9375,7 @@ mod tests {
         let mut codex = pane_info(11, "codex", Status::Idle);
         codex.workspace = Some("cotiza".into());
         app.explicit.insert("cotiza".into(), "/tmp/cotiza".into());
-        let _ = update(&mut app, Message::TeamLaunched("cotiza".into(), Some("jefe".into()), vec![("jefe".into(), Ok(jefe)), ("codex".into(), Ok(codex))]));
+        let _ = update(&mut app, Message::TeamLaunched("cotiza".into(), Some("jefe".into()), vec![("jefe".into(), Ok(jefe)), ("codex".into(), Ok(codex))], None));
         let ws = app.layouts.by_key.get("cotiza").expect("el workspace tiene su pestaña");
         let tab = ws.tabs.last().unwrap();
         assert_eq!(tab.root.ids(), vec![10, 11]);
@@ -9484,6 +9508,12 @@ mod tests {
         let mut app = App::default();
         let team = team::parse("[[agent]]\nname=\"w\"\nprovider=\"codex\"\nrole=\"worker\"\nisolation=\"worktree\"").unwrap();
         let _ = launch_team(&mut app, None, root.clone(), team);
+        // El aviso lo calcula el hilo de bloqueo y llega con el mensaje del equipo.
+        let aviso = aviso_fuera_de_repo(&root, es_repo(&root), true);
+        assert!(aviso.as_deref().is_some_and(|e| e.contains("no es un repo git")), "{aviso:?}");
+        assert!(aviso_fuera_de_repo(&root, true, true).is_none(), "en un repo no avisa");
+        assert!(aviso_fuera_de_repo(&root, false, false).is_none(), "sin worktrees no avisa");
+        let _ = update(&mut app, Message::TeamLaunched("w".into(), None, vec![], aviso));
         assert!(app.error.as_deref().is_some_and(|e| e.contains("no es un repo git")), "{:?}", app.error);
         let _ = std::fs::remove_dir_all(&dir);
     }

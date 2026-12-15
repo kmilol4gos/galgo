@@ -4,6 +4,9 @@ mod window_manager;
 
 pub use state::State;
 
+/// Gancho de medida: se llama tras cada fotograma presentado (en pantalla). Sin registrar, no hace nada.
+pub static TRAS_PRESENTAR: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
 use crate::conversion;
 use crate::core;
 use crate::core::mouse;
@@ -917,6 +920,10 @@ async fn run_instance<P, C>(
                         ) {
                             Ok(()) => {
                                 debug.render_finished();
+                                // Gancho de medida (la GUI lo registra con GALGO_GUI_MEDIR): el fotograma ya está en pantalla.
+                                if let Some(tras) = TRAS_PRESENTAR.get() {
+                                    tras();
+                                }
                             }
                             Err(error) => match error {
                                 // This is an unrecoverable error.

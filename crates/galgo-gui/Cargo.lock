@@ -1179,6 +1179,7 @@ dependencies = [
  "iced_graphics",
  "iced_runtime",
  "iced_tiny_skia",
+ "iced_winit",
  "libc",
  "regex",
  "serde",

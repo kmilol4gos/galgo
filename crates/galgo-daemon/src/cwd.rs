@@ -29,6 +29,32 @@ pub fn cwd_de_pid(pid: i32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Hijos directos de un proceso. macOS: `proc_listchildpids` (libproc; sin recorrer la tabla de procesos, ~30 µs). En
+/// otros sistemas, `pgrep -P`.
+#[cfg(target_os = "macos")]
+pub fn hijos_de(pid: i32) -> Vec<i32> {
+    use std::os::raw::{c_int, c_void};
+    extern "C" {
+        fn proc_listchildpids(ppid: c_int, buffer: *mut c_void, buffersize: c_int) -> c_int;
+    }
+    let mut buf = vec![0 as c_int; 256];
+    // Devuelve el número de pids escritos (no bytes).
+    // SAFETY: el búfer tiene `buffersize` bytes reales; la librería no escribe más que eso.
+    let n = unsafe { proc_listchildpids(pid, buf.as_mut_ptr() as *mut c_void, (buf.len() * std::mem::size_of::<c_int>()) as c_int) };
+    let n = n.max(0) as usize;
+    buf.truncate(n.min(256));
+    buf.into_iter().filter(|p| *p > 0).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hijos_de(pid: i32) -> Vec<i32> {
+    std::process::Command::new("pgrep")
+        .args(["-P", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<i32>().ok()).collect())
+        .unwrap_or_default()
+}
+
 /// Ruta completa del ejecutable de un proceso. macOS: `proc_pidpath`; Linux: `/proc/<pid>/exe`.
 #[cfg(target_os = "macos")]
 pub fn ruta_de_pid(pid: i32) -> Option<String> {

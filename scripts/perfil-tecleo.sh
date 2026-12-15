@@ -30,6 +30,14 @@ python3 - "$M" "$ETQ" <<'PY'
 import json, sys
 ls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 lat = sorted(x for l in ls for x in l["latencias"])
-def pct(p): return round(lat[min(len(lat) - 1, int(p * len(lat)))], 1) if lat else None
-print(sys.argv[2], "n=", len(lat), "p50=", pct(0.5), "p95=", pct(0.95), "latido_max=", max([l["latido_max_ms"] for l in ls] or [0]))
+pix = sorted(x for l in ls for x in l.get("pixeles", []))
+def pct(v, p): return round(v[min(len(v) - 1, int(p * len(v)))], 1) if v else None
+print(sys.argv[2], "vista_n=", len(lat), "vista_p50=", pct(lat, 0.5), "vista_p95=", pct(lat, 0.95),
+      "pixel_n=", len(pix), "pixel_p50=", pct(pix, 0.5), "pixel_p95=", pct(pix, 0.95), "latido_max=", max([l["latido_max_ms"] for l in ls] or [0]))
+et = [e for l in ls for e in l.get("etapas", [])]
+ta = sorted(e[0] for e in et); am = sorted(e[1] for e in et)
+print(sys.argv[2], "avisos_vista=", sum(l.get("avisos_vista", 0) for l in ls), "avisos_cambio=", sum(l.get("avisos_cambio", 0) for l in ls))
+sa = sorted(x for l in ls for x in l.get("send_a_aplica", []))
+print(sys.argv[2], "send_a_aplica_p50=", pct(sa, 0.5), "p95=", pct(sa, 0.95), "n=", len(sa))
+print(sys.argv[2], "tecla_aviso_p50=", pct(ta, 0.5), "tecla_aviso_p95=", pct(ta, 0.95), "aviso_mensaje_p50=", pct(am, 0.5), "aviso_mensaje_p95=", pct(am, 0.95), "n=", len(et))
 PY

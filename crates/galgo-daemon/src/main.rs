@@ -372,12 +372,7 @@ impl Pane {
     /// Un agente entre los descendientes del shell del panel (ver `agente_en_salida_ps`).
     fn agente_en_descendencia(&self) -> bool {
         let Some(pid) = self.pid else { return false };
-        let salida = Command::new("ps")
-            .args(["-A", "-o", "pid=,ppid=,args="])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        agente_en_salida_ps(&salida, pid)
+        agente_entre_descendientes(pid)
     }
 
     /// El proceso en primer plano del pty es un agente (por su ruta o su línea de órdenes), o es el propio panel lanzado
@@ -2232,6 +2227,27 @@ fn agente_en_salida_ps(salida: &str, raiz: u32) -> bool {
                 }
                 pendientes.push(*hijo);
             }
+        }
+    }
+    false
+}
+
+/// Un agente entre los descendientes de `raiz`, recorriendo el árbol con `cwd::hijos_de` (los hijos de cada nodo) y pidiendo
+/// los argumentos solo de los hijos. Antes se leía toda la tabla con `ps -A` en cada Enter: decenas de ms dentro del
+/// bloqueo del estado. Un shell sin hijos cuesta una sola llamada, y la lectura es exacta (sin caché que se quede vieja).
+fn agente_entre_descendientes(raiz: u32) -> bool {
+    let mut pendientes = vec![raiz];
+    let mut vistos = std::collections::HashSet::new();
+    while let Some(padre) = pendientes.pop() {
+        for hijo in cwd::hijos_de(padre as i32) {
+            let hijo = hijo as u32;
+            if !vistos.insert(hijo) {
+                continue;
+            }
+            if args_de_pid(hijo as i32).is_some_and(|a| es_agente_args(&a)) {
+                return true;
+            }
+            pendientes.push(hijo);
         }
     }
     false

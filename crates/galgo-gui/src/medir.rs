@@ -30,6 +30,8 @@ struct Segundo {
     huecos: Vec<f64>,
     /// Gesto (rueda) → fotograma: ms desde el evento hasta el primer fotograma que lo pinta.
     gestos: Vec<f64>,
+    /// Tecla → píxel: ms desde la tecla hasta el fotograma presentado que ya muestra su eco.
+    pixeles: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -45,6 +47,9 @@ struct Estado {
     /// Muescas de rueda recibidas y aún sin vista; y las que ya tienen vista aplicada (el siguiente fotograma las cierra).
     gesto_pendientes: Vec<Instant>,
     gesto_con_vista: Vec<Instant>,
+    /// Teclas sin eco aún; y las que ya tienen su pantalla aplicada (el siguiente fotograma presentado las cierra).
+    tecla_pix_pendientes: Vec<Instant>,
+    tecla_pix_con_vista: Vec<Instant>,
 }
 
 thread_local! {
@@ -53,6 +58,11 @@ thread_local! {
 
 pub fn activo() -> bool {
     RUTA.get_or_init(|| std::env::var_os("GALGO_GUI_MEDIR").map(Into::into)).is_some()
+}
+
+/// La medida de gesto de rueda con fotogramas (`GALGO_GUI_MEDIR_GESTOS=1`). Aparte, porque pide un mensaje por fotograma.
+pub fn gestos_activo() -> bool {
+    activo() && std::env::var_os("GALGO_GUI_MEDIR_GESTOS").is_some()
 }
 
 fn con(f: impl FnOnce(&mut Estado)) {
@@ -96,6 +106,60 @@ pub fn vista_hecha(desde: Instant) {
     });
 }
 
+/// Teclas de texto (cualquier hilo) y avisos del daemon recibidos (hilo del `watch`), en orden de llegada.
+static TECLAS: std::sync::Mutex<std::collections::VecDeque<Instant>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+static AVISOS: std::sync::Mutex<std::collections::VecDeque<Instant>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+/// Etapas por aviso: (tecla → aviso del daemon, aviso → mensaje aplicado en la UI), en ms. NaN = aún sin cerrar.
+static ETAPAS: std::sync::Mutex<Vec<(f64, f64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Un aviso del daemon (cambio o vista) llega al hilo de la suscripción: se empareja con la última tecla de texto.
+pub fn aviso_recibido() {
+    if !activo() {
+        return;
+    }
+    let ahora = Instant::now();
+    AVISOS.lock().unwrap().push_back(ahora);
+    let tecla = TECLAS.lock().unwrap().iter().rev().find(|t| **t <= ahora).copied();
+    if let Some(t) = tecla {
+        ETAPAS.lock().unwrap().push(((ahora - t).as_secs_f64() * 1000.0, f64::NAN));
+    }
+}
+
+/// Un mensaje de aviso del daemon se aplica en la UI: cierra el aviso más antiguo sin cerrar.
+pub fn aviso_aplicado() {
+    if !activo() {
+        return;
+    }
+    let Some(a) = AVISOS.lock().unwrap().pop_front() else { return };
+    let ms = a.elapsed().as_secs_f64() * 1000.0;
+    if let Some(x) = ETAPAS.lock().unwrap().iter_mut().rev().find(|x| x.1.is_nan()) {
+        x.1 = ms;
+    }
+    if let Some(e) = ENVIADOS.lock().unwrap().pop_front() {
+        SEND_A_APLICA.lock().unwrap().push(e.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+/// Qué aviso llegó a la UI: 0 = vista empujada (delta o vista entera), 1 = solo «cambió» (hay que pedir la pantalla).
+static AVISOS_TIPO: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+pub fn aviso_tipo(cambio: bool) {
+    if activo() {
+        AVISOS_TIPO[usize::from(cambio)].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// El hilo del `watch` acaba de entregar el aviso a la UI (el envío ha vuelto de `send`).
+pub fn aviso_enviado() {
+    if activo() {
+        ENVIADOS.lock().unwrap().push_back(Instant::now());
+    }
+}
+
+static ENVIADOS: std::sync::Mutex<std::collections::VecDeque<Instant>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+/// Entrega a la UI: envío completado → mensaje aplicado (ms).
+static SEND_A_APLICA: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
+
 /// Llegó una tecla que va al terminal.
 pub fn tecla() {
     con(|e| {
@@ -104,11 +168,32 @@ pub fn tecla() {
     });
 }
 
-/// Se aplicó una pantalla nueva del panel enfocado.
+/// Se escribió texto (o Enter) en el panel enfocado: su eco debe aparecer en pantalla (tecla → píxel).
+pub fn tecla_texto() {
+    if activo() {
+        TECLAS.lock().unwrap().push_back(Instant::now());
+    }
+    con(|e| e.tecla_pix_pendientes.push(Instant::now()));
+}
+
+/// Se aplicó una pantalla nueva del panel enfocado. Las teclas sin eco que ya llegaron pasan a «con vista»: su píxel es el
+/// siguiente fotograma presentado. Una tecla de hace más de 2 s no es el eco de esta pantalla: se descarta.
 pub fn pantalla() {
     con(|e| {
         if e.tecla.is_some() {
             e.pantalla_tras_tecla = true;
+        }
+        e.tecla_pix_pendientes.retain(|t| t.elapsed().as_millis() < 2000);
+        let pendientes = std::mem::take(&mut e.tecla_pix_pendientes);
+        e.tecla_pix_con_vista.extend(pendientes);
+    });
+}
+
+/// Se presentó un fotograma en pantalla (gancho de iced_winit): cierra las teclas cuya vista ya se aplicó.
+pub fn presentado() {
+    con(|e| {
+        for t in e.tecla_pix_con_vista.drain(..) {
+            e.seg.pixeles.push((t.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0);
         }
     });
 }
@@ -165,6 +250,11 @@ pub fn volcar() {
         "bytes_formados": c.bytes_formados,
         "cambios": seg.cambios,
         "gestos": seg.gestos,
+        "pixeles": seg.pixeles,
+        "avisos_vista": AVISOS_TIPO[0].swap(0, Ordering::Relaxed),
+        "avisos_cambio": AVISOS_TIPO[1].swap(0, Ordering::Relaxed),
+        "send_a_aplica": SEND_A_APLICA.lock().unwrap().drain(..).collect::<Vec<_>>(),
+        "etapas": ETAPAS.lock().unwrap().drain(..).filter(|(_, b)| !b.is_nan()).map(|(a, b)| serde_json::json!([a, b])).collect::<Vec<_>>(),
         "huecos": seg.huecos,
         "vacio_ms": vacia.round(),
     });
