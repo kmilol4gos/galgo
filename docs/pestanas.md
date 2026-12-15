@@ -13,14 +13,18 @@ abría la pestaña en el proyecto del panel enfocado. Ahora, como en Rex:
   etiqueta del proyecto. En la pestaña, una **barrita del color del proyecto** (el mismo color que su cabecera en la
   barra lateral; los colores salen de la paleta ANSI del tema) y la insignia de programa + estado de la barra lateral.
   Al pasar el puntero, la × ocupa el sitio de la insignia (el título no pierde ancho).
+- **Título de una terminal sin agente, estilo Rex**: programa + ruta con ~ («zsh ~/Development/inventia»), recortada
+  por la izquierda por carpetas enteras («zsh …/inventia»); nunca solo el nombre de la carpeta, que se confundiría con
+  un proyecto del mismo nombre. Las pestañas sueltas no llevan barrita de color. El globo de cada pestaña junta el
+  nombre de la barra lateral y el título («shell-2 · zsh ~/Development/inventia») y dice su proyecto o «sin proyecto
+  (Terminales)».
 - ⌘D divide dentro de la pestaña; ⌘W cierra el panel y la pestaña si era el último. **⌘1…⌘9** van a la pestaña n de
   la fila global (⌘9 la última); ⌘[ ⌘] anterior/siguiente.
 - **⌥1…⌥9 se mantiene**: primera pestaña del proyecto n de la barra lateral. No confunde (⌘ = posición en la fila,
   ⌥ = proyecto) y es la única forma de saltar a un proyecto sin ratón.
 - Las acciones de proyecto (⌘⇧W cerrar proyecto, ⌘⇧A agregar agente, retomar, equipo) usan el proyecto del panel
   enfocado (`proyecto::activa` / `ws_de_foco`). Ya no hay vista especial de proyecto.
-- **Muchas pestañas (20+)**: se encogen como en Safari hasta 120 px (título corto, la última carpeta o el nombre,
-  legible) y, si aun así no caben, «‹ n» / «n ›» a los lados dicen cuántas quedan fuera; un clic va a la vecina oculta,
+- **Muchas pestañas (20+)**: se encogen como en Safari hasta 150 px (lo justo para «zsh …/carpeta») y, si aun así no caben, «‹ n» / «n ›» a los lados dicen cuántas quedan fuera; un clic va a la vecina oculta,
   y la activa siempre está a la vista (por eso una pestaña nueva se ve al instante). Elegido frente a un scroll
   horizontal libre porque en una barra de título no hay rueda horizontal cómoda en un ratón normal, el scroll puede
   dejar la activa fuera de la vista, y los contadores dicen cuánto hay sin ocupar espacio; ⌘1…9, ⌘[ ⌘] y la barra

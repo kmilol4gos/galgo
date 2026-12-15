@@ -13,13 +13,11 @@ use iced::{Alignment, Background, Border, Color, Length};
 /// Alto de una pastilla (la franja mide `TABS_H`).
 const ALTO: f32 = 28.0;
 /// Ancho de una pastilla: el que reparte el hueco, entre estos límites.
-pub const ANCHO_MIN: f32 = 120.0;
+pub const ANCHO_MIN: f32 = 150.0;
 pub const ANCHO_MAX: f32 = 230.0;
 const SEP: f32 = 4.0;
 /// Lo que ocupa una pastilla además del título: márgenes, marca del proyecto e insignia (la × va en su sitio).
 const FIJO: f32 = 8.0 + 3.0 + 7.0 + 18.0 + 7.0 + 6.0;
-/// Por debajo de este ancho la pastilla lleva el título corto (la última carpeta, o el nombre).
-const ESTRECHA: f32 = 150.0;
 /// Ancho medio de un carácter del título (SF Pro a 12,5 px).
 const ANCHO_CHAR: f32 = 5.9;
 
@@ -76,20 +74,22 @@ pub fn titulo(app: &App, p: &PaneInfo) -> String {
     }
 }
 
-/// Título corto, para una pastilla estrecha: el nombre que le dio la persona o el del agente, o la última carpeta.
-pub fn titulo_corto(app: &App, p: &PaneInfo) -> String {
-    if app.roles.contains_key(&p.name) || es_agente(p) {
-        return titulo(app, p);
+/// Texto del globo de una pestaña: el nombre del panel (el que se ve en la barra lateral, p. ej. «shell-2»), el título
+/// completo si es otro, y el proyecto si tiene. Así la barra lateral y la pestaña nunca se contradicen.
+pub fn globo(app: &App, p: &PaneInfo) -> String {
+    let t = titulo(app, p);
+    let mut g = if t == p.name { t } else { format!("{} · {t}", p.name) };
+    if let Some(w) = p.workspace.as_deref().filter(|w| app.explicit.contains_key(*w)) {
+        g.push_str(&format!("\nproyecto {}", sidebar::split_label(Some(w)).0));
+    } else if !es_agente(p) {
+        g.push_str("\nsin proyecto (Terminales)");
     }
-    match p.cwd.as_deref().map(chrome::tilde) {
-        Some(c) if c == "~" => c,
-        Some(c) => c.rsplit('/').next().unwrap_or(&c).to_string(),
-        None => titulo(app, p),
-    }
+    g
 }
 
-/// Título recortado a `max` caracteres: la carpeta se recorta por la izquierda (su final es lo que distingue); un nombre,
-/// por la derecha.
+/// Título recortado a `max` caracteres: la carpeta se recorta por la izquierda por carpetas enteras (su final es lo
+/// que distingue) y el programa se queda siempre: una terminal nunca se titula solo con el nombre de su carpeta, que se
+/// confundiría con un proyecto del mismo nombre. Un nombre, por la derecha.
 fn titulo_recortado(titulo: &str, max: usize) -> String {
     if titulo.chars().count() <= max {
         return titulo.to_string();
@@ -97,10 +97,13 @@ fn titulo_recortado(titulo: &str, max: usize) -> String {
     match titulo.split_once(' ') {
         Some((programa, carpeta)) if carpeta.starts_with('~') || carpeta.starts_with('/') => {
             let queda = max.saturating_sub(programa.chars().count() + 1);
-            if queda >= 4 {
-                format!("{programa} {}", recortar_izquierda(carpeta, queda))
+            let r = recortar_izquierda(carpeta, queda);
+            if r.starts_with("…/") || r == carpeta {
+                format!("{programa} {r}")
             } else {
-                sidebar::recortar(titulo, max)
+                // Ni la última carpeta entera cabe: «…/» y su comienzo, recortado por la derecha.
+                let ultima = carpeta.rsplit('/').next().unwrap_or(carpeta);
+                format!("{programa} …/{}", sidebar::recortar(ultima, queda.saturating_sub(2).max(2)))
             }
         }
         _ => sidebar::recortar(titulo, max),
@@ -134,15 +137,13 @@ fn icono<'a>() -> Element<'a, Message> {
 
 fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho: f32) -> Element<'a, Message> {
     let pane = app.panes.iter().find(|p| p.id == id);
-    let estrecha = ancho < ESTRECHA;
     let max = ((ancho - FIJO) / ANCHO_CHAR).max(3.0) as usize;
     let encima = app.pestana_hover == Some(id);
     let editando = app.papel_en_edicion.as_ref().filter(|(e, _)| *e == id).map(|(_, t)| t.clone());
     let (nombre, color) = match (&editando, pane) {
         (Some(t), _) => (format!("{t}▏"), theme::acento()),
         (None, Some(p)) => {
-            let t = if estrecha { titulo_corto(app, p) } else { titulo(app, p) };
-            (titulo_recortado(&t, max), if activa { theme::texto() } else { theme::texto_suave() })
+            (titulo_recortado(&titulo(app, p), max), if activa { theme::texto() } else { theme::texto_suave() })
         }
         (None, None) => ("…".into(), theme::apagado()),
     };
@@ -189,7 +190,12 @@ fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho:
     if app.arrastre_pestana.is_some_and(|a| a != id) {
         area = area.on_enter(Message::PestanaSobre(id));
     }
-    area.into()
+    match pane.filter(|_| editando.is_none() && app.arrastre_pestana.is_none()) {
+        Some(p) => iced::widget::tooltip(area, container(text(globo(app, p)).size(theme::SMALL_SIZE)).padding([4, 8]).style(theme::overlay), iced::widget::tooltip::Position::Bottom)
+            .gap(4)
+            .into(),
+        None => area.into(),
+    }
 }
 
 /// Las pastillas del espacio visible que caben en `hueco` px, y el «+» de pestaña nueva.
@@ -244,13 +250,22 @@ mod tests {
         assert_eq!(recortar_izquierda("~/una-carpeta-larguisima", 8).chars().count(), 8, "sin carpeta que quepa, por caracteres");
         assert_eq!(titulo_recortado("bash ~/Development/inventia/cotizador/servicios/facturacion", 30), "bash …/servicios/facturacion");
         assert_eq!(titulo_recortado("revisor-de-codigo", 8), "revisor…");
+        // Una terminal nunca queda solo con el nombre de su carpeta (se confundiría con el proyecto «inventia»).
+        for max in 6..40 {
+            let t = titulo_recortado("zsh ~/Development/inventia", max);
+            assert!(t.starts_with("zsh "), "{max}: {t}");
+            assert_ne!(t, "inventia");
+        }
+        assert_eq!(titulo_recortado("zsh ~/Development/inventia", 16), "zsh …/inventia", "por carpetas enteras");
+        assert_eq!(titulo_recortado("zsh ~/Development/plataforma-sii", 14), "zsh …/platafo…");
+        assert_eq!(titulo_recortado("zsh ~", 10), "zsh ~");
     }
 
     /// Con muchas pestañas se encogen, sin bajar del mínimo ni pasar del máximo.
     #[test]
     fn las_pestanas_se_encogen_entre_limites() {
         assert_eq!(ancho_de(1, 1000.0), ANCHO_MAX);
-        assert!((ancho_de(8, 1000.0) - (1000.0 / 8.0 - SEP)).abs() < 0.01);
+        assert!((ancho_de(5, 1000.0) - (1000.0 / 5.0 - SEP)).abs() < 0.01);
         let anchos = vec![ancho_de(4, 840.0); 4];
         assert_eq!(chrome::ventana_visible(&anchos, 0, 840.0), None, "cuatro caben en 840 px");
         assert_eq!(ancho_de(40, 1000.0), ANCHO_MIN);

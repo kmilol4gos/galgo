@@ -10070,7 +10070,7 @@ mod pestanas_tests {
         agente.agent = true;
         agente.programa = Some("claude".into());
         assert_eq!(pestanas::titulo(&app, &agente), "revisor");
-        assert_eq!(pestanas::titulo_corto(&app, &shell), "rex", "estrecha: la última carpeta");
+        assert_eq!(pestanas::globo(&app, &shell), "shell · vim ~/.config/rex\nsin proyecto (Terminales)", "el globo junta nombre y título");
         app.roles.insert("shell".into(), "servidor".into());
         assert_eq!(pestanas::titulo(&app, &shell), "servidor", "renombrada");
     }
