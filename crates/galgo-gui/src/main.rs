@@ -7390,8 +7390,26 @@ fn es_reinicio(restaurado: bool, hay_paneles: bool, antes: Option<(u64, u64)>, a
     restaurado && hay_paneles && antes.is_some() && ahora.is_some() && antes != ahora
 }
 
+/// Modo de presentación que se deja pasar por `ICED_PRESENT_MODE`. Solo `vsync` y `fifo`: wgpu los soporta en cualquier
+/// superficie. Otros (`fifo_relaxed`, `mailbox`, `immediate`…) no siempre existen y, si faltan, wgpu aborta la GUI al
+/// configurar la superficie; sin ellos, iced usa su modo por defecto (vsync).
+fn presentacion_segura(valor: &str) -> bool {
+    matches!(valor.trim().to_ascii_lowercase().as_str(), "vsync" | "fifo")
+}
+
+/// Quita un `ICED_PRESENT_MODE` que no es seguro antes de que iced cree la ventana (ver `presentacion_segura`).
+fn filtrar_presentacion() {
+    if let Ok(valor) = std::env::var("ICED_PRESENT_MODE") {
+        if !presentacion_segura(&valor) {
+            traza(&format!("ICED_PRESENT_MODE={valor} no es seguro: se usa el modo por defecto"));
+            std::env::remove_var("ICED_PRESENT_MODE");
+        }
+    }
+}
+
 fn main() -> iced::Result {
     T0.get_or_init(std::time::Instant::now);
+    filtrar_presentacion();
     // Un pánico deja su motivo en galgo-gui.log, junto al socket (~/.galgo, o la carpeta del daemon aislado). La GUI
     // que cae no se lleva al daemon ni a los agentes: al reabrirla, todo sigue.
     let log = galgo_proto::socket_path().parent().map(|d| d.join("galgo-gui.log"));
@@ -11606,5 +11624,19 @@ mod edicion_tests {
         app.renombrando = Some(("beta".into(), "otro".into()));
         let _ = renombrar_tecla(&mut app, &Key::Named(Named::Escape), None);
         assert!(app.renombrando.is_none() && app.alias.get("beta").is_none());
+    }
+}
+
+#[cfg(test)]
+mod presentacion_tests {
+    use super::presentacion_segura;
+
+    #[test]
+    fn solo_los_modos_que_wgpu_garantiza_pasan() {
+        assert!(presentacion_segura("fifo"));
+        assert!(presentacion_segura(" VSYNC "));
+        assert!(!presentacion_segura("fifo_relaxed"), "puede no existir en la superficie y abortar");
+        assert!(!presentacion_segura("mailbox"));
+        assert!(!presentacion_segura("immediate"));
     }
 }

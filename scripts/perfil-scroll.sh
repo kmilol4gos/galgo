@@ -1,7 +1,8 @@
 #!/bin/bash
 # Scroll de 10.000 líneas de historial con la rueda durante S segundos: vistas por segundo, bloqueos del hilo de la UI
 # (latido máximo), CPU de la GUI. Daemon y GUI aislados. Variables de entorno de la GUI (p. ej. ICED_PRESENT_MODE) se pasan.
-# Uso: scripts/perfil-scroll.sh <galgo-gui> <etiqueta> [segundos]
+# Uso: [VENTANA="ANCHO ALTO"] scripts/perfil-scroll.sh <galgo-gui> <etiqueta> [segundos]
+#   VENTANA fija el tamaño de la ventana (lógico) antes de medir.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 GUI=${1:?uso: perfil-scroll.sh <galgo-gui> <etiqueta> [segundos]}; ETQ=${2:?falta la etiqueta}; S=${3:-7}
@@ -16,6 +17,7 @@ sleep 4
 env GALGO_BIN="$G" GALGO_GUI_MEDIR="$M" GALGO_GUI_ORDENES="$O" "$GUI" > "$T/gui.log" 2>&1 &
 GP=$!
 sleep 9
+[ -n "${VENTANA:-}" ] && echo "ventana $VENTANA" >> "$O" && sleep 2
 echo "enfocar hist" >> "$O"; sleep 2
 cpu() { ps -o time= -p "$1" 2>/dev/null | python3 -c 'import sys
 t=sys.stdin.read().strip()
@@ -31,6 +33,8 @@ ruta, etq, t0, t1, c0, c1 = sys.argv[1], sys.argv[2], *map(float, sys.argv[3:])
 ls = [json.loads(l) for l in open(ruta) if l.strip()]
 ls = [l for l in ls if t0 <= l["unix"] <= t1]
 dur = max(t1 - t0, 1)
-print(f"{etq}: vistas/s={sum(l['vistas'] for l in ls)/dur:.1f} latido_max_ms={max([l['latido_max_ms'] for l in ls] or [0]):.1f} "
+mx = lambda k: max([l.get(k, 0) for l in ls] or [0])
+print(f"{etq}: vistas/s={sum(l['vistas'] for l in ls)/dur:.1f} latido_max_ms={mx('latido_max_ms'):.1f} "
+      f"update_max_ms={mx('max_update_ms'):.1f} view_max_ms={mx('max_view_ms'):.1f} lentos={sum(l.get('lentos', 0) for l in ls)} "
       f"cpu_gui={(c1-c0)/dur*100:.1f}% filas_rehechas/s={sum(l['filas_rehechas'] for l in ls)/dur:.1f}")
 PY
