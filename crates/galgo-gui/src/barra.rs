@@ -203,7 +203,7 @@ pub fn fila_agente<'a>(app: &'a App, p: &PaneInfo, holgado: bool) -> Element<'a,
     let dos = con_segunda(app, p, holgado);
     let ancho_texto = barra_ancho() - 16.0 - 18.0 - 23.0 - 8.0 - 10.0;
     let nombre: Element<'a, Message> = match app.papel_en_edicion.as_ref().filter(|(id, _)| *id == p.id) {
-        Some((_, texto)) => text(format!("{texto}▏")).size(12.5).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None).into(),
+        Some((_, texto)) => crate::edicion::campo(texto, 12.5, 20.0, app.seleccion_edicion, app.aviso_edicion, Message::EdicionDentro(true), Message::EdicionDentro(false)),
         None => {
             let n = app.roles.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
             let peso = if enfocado { iced::font::Weight::Semibold } else { iced::font::Weight::Normal };
@@ -256,7 +256,7 @@ pub fn cabecera<'a>(app: &'a App, nombre: &str, pos: usize, agentes: &[&PaneInfo
     let destino = app.destino_arrastre == Some(crate::Destino::Proyecto(nombre.to_string()));
     let flecha = container(text(if plegado { "▸" } else { "▾" }).size(9.0).color(theme::apagado())).width(Length::Fixed(10.0));
     let etiqueta: Element<'a, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == nombre) {
-        Some((_, texto)) => text(format!("{texto}▏")).size(12.5).color(theme::acento()).wrapping(iced::widget::text::Wrapping::None).into(),
+        Some((_, texto)) => crate::edicion::campo(texto, 12.5, 22.0, app.seleccion_edicion, app.aviso_edicion, Message::EdicionDentro(true), Message::EdicionDentro(false)),
         None => text(recortar_px(nombre, barra_ancho() - 16.0 - 24.0 - 10.0 - 70.0, 12.5))
             .size(12.5)
             .font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::UI_FONT })

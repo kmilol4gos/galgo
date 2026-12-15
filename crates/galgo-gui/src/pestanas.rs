@@ -146,7 +146,7 @@ fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho:
     let encima = app.pestana_hover == Some(id);
     let editando = app.papel_en_edicion.as_ref().filter(|(e, _)| *e == id).map(|(_, t)| t.clone());
     let (nombre, color) = match (&editando, pane) {
-        (Some(t), _) => (format!("{t}▏"), theme::acento()),
+        (Some(t), _) => (t.clone(), theme::acento()),
         (None, Some(p)) => {
             (titulo_recortado(&titulo(app, p), max), if activa { theme::texto() } else { theme::texto_suave() })
         }
@@ -165,7 +165,11 @@ fn pastilla<'a>(app: &'a App, key: &str, i: usize, id: u32, activa: bool, ancho:
             None => icono(),
         }
     });
-    fila = fila.push(text(nombre).size(12.5).color(color).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill));
+    fila = fila.push(if editando.is_some() {
+        crate::edicion::campo(&nombre, 12.5, ALTO - 6.0, app.seleccion_edicion, app.aviso_edicion, Message::EdicionDentro(true), Message::EdicionDentro(false))
+    } else {
+        text(nombre).size(12.5).color(color).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into()
+    });
     let fondo = if activa {
         Some(Background::Color(theme::superficie()))
     } else if encima {

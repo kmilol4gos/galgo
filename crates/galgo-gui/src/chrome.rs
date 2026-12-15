@@ -263,7 +263,7 @@ fn group_pill<'a>(app: &'a App, key: String, _pestanas: Vec<Element<'a, Message>
     // puntero, en un hueco fijo, para que nada se mueva.
     let visible = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
     let nombre: Element<'_, Message> = match app.renombrando.as_ref().filter(|(k, _)| *k == key) {
-        Some((_, texto)) => text(format!("{texto}▏")).size(theme::SMALL_SIZE + 1.0).color(theme::acento()).into(),
+        Some((_, texto)) => crate::edicion::campo(texto, theme::SMALL_SIZE + 1.0, 24.0, app.seleccion_edicion, app.aviso_edicion, Message::EdicionDentro(true), Message::EdicionDentro(false)),
         None => {
             // Nombre largo: se corta con «…» y el nombre entero sale al pasar el puntero.
             let corto = crate::sidebar::recortar(&visible, 18);
@@ -349,16 +349,8 @@ fn proyecto_control(_app: &App) -> Element<'_, Message> {
 
 /// Diálogo sencillo para escribir un texto: título, campo y «Enter crea · Esc cancela». El cursor es una barra dibujada
 /// (no un carácter de fuente), así no se rompe con ninguna tipografía.
-pub fn campo_dialogo<'a>(titulo: &str, etiqueta: &str, texto: &str, accion: &str) -> Element<'a, Message> {
-    let cursor = container(Space::new(Length::Fixed(2.0), Length::Fixed(16.0))).style(theme::surface(theme::acento()));
-    let campo = container(row![text(texto.to_string()).size(theme::BODY_SIZE + 1.0).color(theme::texto()), cursor].spacing(1).align_y(Alignment::Center))
-        .padding([8, 10])
-        .width(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(iced::Background::Color(theme::fondo())),
-            border: iced::Border { color: theme::borde(), width: 1.0, radius: theme::RADIUS.into() },
-            ..Default::default()
-        });
+pub fn campo_dialogo<'a>(titulo: &str, etiqueta: &str, texto: &str, accion: &str, seleccion: bool, aviso: Option<&str>) -> Element<'a, Message> {
+    let campo = crate::edicion::campo(texto, theme::BODY_SIZE + 1.0, 34.0, seleccion, aviso, Message::EdicionDentro(true), Message::EdicionDentro(false));
     let panel = column![
         text(titulo.to_string()).size(theme::TITLE_SIZE).color(theme::texto()),
         text(etiqueta.to_string()).size(theme::SMALL_SIZE).color(theme::apagado()),

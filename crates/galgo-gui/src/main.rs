@@ -21,6 +21,7 @@ mod fonts;
 mod git_estado;
 mod layout;
 mod palette;
+mod edicion;
 mod proyecto;
 mod pestanas;
 mod proyecto_nuevo;
@@ -541,6 +542,12 @@ struct App {
     menu_en: Option<(f32, f32)>,
     /// Papel de un panel en edición (lo que se muestra antes del agente): panel y texto.
     papel_en_edicion: Option<(u32, String)>,
+    /// Renombrar en curso: el texto va seleccionado hasta la primera tecla (lo que se escribe lo reemplaza).
+    seleccion_edicion: bool,
+    /// El puntero está sobre el campo de renombrar: un clic fuera guarda; uno dentro, no.
+    edicion_dentro: bool,
+    /// Por qué no se guardó el último intento (nombre vacío o repetido); se muestra en el campo.
+    aviso_edicion: Option<&'static str>,
     /// Redimensionados vistos pero aún no enviados: panel → (tamaño, desde cuándo se pidió). Solo se envían estables.
     resize_pendiente: std::collections::HashMap<u32, ((u16, u16), std::time::Instant)>,
     /// Paneles cuyo tamaño real ya salió hacia el daemon. Hasta entonces su pantalla (a 140×40 o al tamaño provisional)
@@ -895,6 +902,8 @@ enum Message {
     AgregarAgente(String),
     /// Menú contextual de un panel: renombrar su papel, moverlo a otro proyecto (con su pestaña), o cerrarlo.
     RenombrarPapel(u32),
+    /// El puntero entra (true) o sale (false) del campo de renombrar.
+    EdicionDentro(bool),
     PapelConfirmado,
     CancelarPapel,
     MoverPanelAProyecto(u32, String),
@@ -2162,6 +2171,24 @@ enum ScreenReply {
 /// Intervalo mínimo entre dos repintados pedidos al daemon para el panel enfocado: como mucho 10 por segundo. Un
 /// panel con ~20 líneas/s no repinta a esa tasa; con el intervalo, el coste de la GUI queda acotado por panel.
 const INTERVALO_PANTALLA: std::time::Duration = std::time::Duration::from_millis(100);
+/// Con una tecla reciente en el panel (`VENTANA_TECLEO`), su eco no espera al intervalo de arriba: casi un fotograma.
+/// Así escribir rápido se siente al instante, y un panel que solo imprime sigue a `INTERVALO_PANTALLA`.
+const INTERVALO_TECLEO: std::time::Duration = std::time::Duration::from_millis(16);
+const VENTANA_TECLEO: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Última tecla enviada a un panel (lo escribe `send_text`, lo lee el intervalo de sus vistas).
+fn ultima_tecla() -> &'static Mutex<Option<(u32, std::time::Instant)>> {
+    static T: OnceLock<Mutex<Option<(u32, std::time::Instant)>>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(None))
+}
+
+/// Intervalo mínimo entre dos vistas del panel `pane`: el corto mientras se escribe en él, si no el normal.
+fn intervalo_de(pane: u32) -> std::time::Duration {
+    match *ultima_tecla().lock().unwrap() {
+        Some((p, t)) if p == pane && t.elapsed() < VENTANA_TECLEO => INTERVALO_TECLEO,
+        _ => INTERVALO_PANTALLA,
+    }
+}
 
 /// Aplica una vista completa del panel enfocado (la empuja el daemon o llega de una lectura).
 fn aplicar_vista(app: &mut App, id: u32, mut snap: Snapshot) -> Task<Message> {
@@ -2179,8 +2206,8 @@ fn aplicar_vista(app: &mut App, id: u32, mut snap: Snapshot) -> Task<Message> {
 }
 
 /// ¿Ha pasado el intervalo mínimo desde el último repintado? Sin repintado previo, sí.
-fn intervalo_cumplido(ultimo: Option<std::time::Instant>, ahora: std::time::Instant) -> bool {
-    ultimo.map_or(true, |u| ahora.duration_since(u) >= INTERVALO_PANTALLA)
+fn intervalo_cumplido(ultimo: Option<std::time::Instant>, ahora: std::time::Instant, intervalo: std::time::Duration) -> bool {
+    ultimo.map_or(true, |u| ahora.duration_since(u) >= intervalo)
 }
 
 /// Pide la pantalla del panel enfocado respetando el límite de tasa. Si hay una lectura en vuelo, marca que hay que
@@ -2192,7 +2219,7 @@ fn pedir_pantalla(app: &mut App, id: u32) -> Task<Message> {
     }
     let ahora = std::time::Instant::now();
     if let Some(ultimo) = app.ultimo_pedido {
-        let falta = INTERVALO_PANTALLA.saturating_sub(ahora.duration_since(ultimo));
+        let falta = intervalo_de(id).saturating_sub(ahora.duration_since(ultimo));
         if !falta.is_zero() {
             if app.pantalla_diferida {
                 return Task::none();
@@ -2262,6 +2289,7 @@ fn login_shell() -> String {
 
 fn send_text(app: &mut App, text: String) {
     let Some(id) = app.selected else { return };
+    *ultima_tecla().lock().unwrap() = Some((id, std::time::Instant::now()));
     let req = if text == "\r" {
         Request::Send { pane: id.to_string(), text: String::new(), enter: true }
     } else {
@@ -2408,32 +2436,107 @@ fn buscar_cambio(app: &mut App) -> Task<Message> {
 /// Teclado durante el renombrado de una píldora: Enter guarda (vacío = quitar el nombre), Esc cancela.
 fn renombrar_tecla(app: &mut App, key: &Key, text: Option<&str>) -> Task<Message> {
     match key {
-        Key::Named(Named::Escape) => app.renombrando = None,
-        Key::Named(Named::Enter) => {
-            if let Some((clave, texto)) = app.renombrando.take() {
-                let nombre = texto.trim().to_string();
-                if nombre.is_empty() || nombre == clave {
-                    app.alias.remove(&clave);
-                } else {
-                    app.alias.insert(clave, nombre);
-                }
-                if let Some(path) = app.prefs_path.clone() {
-                    prefs::guardar(&path, "aliases", serde_json::to_value(&app.alias).unwrap_or_default());
-                }
-            }
-        }
+        Key::Named(Named::Escape) => cancelar_edicion(app),
+        Key::Named(Named::Enter) => confirmar_proyecto(app),
         Key::Named(Named::Backspace) => {
+            let entera = app.seleccion_edicion;
             if let Some((_, t)) = app.renombrando.as_mut() {
-                t.pop();
+                if entera {
+                    t.clear();
+                } else {
+                    t.pop();
+                }
             }
+            app.seleccion_edicion = false;
+            app.aviso_edicion = None;
         }
         _ => {
+            let entera = app.seleccion_edicion;
             if let (Some(t), Some((_, buf))) = (text.filter(|t| !t.chars().any(char::is_control)), app.renombrando.as_mut()) {
+                if entera {
+                    buf.clear();
+                }
                 buf.push_str(t);
+                app.seleccion_edicion = false;
+                app.aviso_edicion = None;
             }
         }
     }
     Task::none()
+}
+
+/// Empieza a renombrar: el texto entero queda seleccionado y sin aviso.
+fn empezar_edicion(app: &mut App) {
+    app.seleccion_edicion = true;
+    app.aviso_edicion = None;
+    app.edicion_dentro = false;
+}
+
+/// Sale del renombrar sin guardar.
+fn cancelar_edicion(app: &mut App) {
+    app.papel_en_edicion = None;
+    app.renombrando = None;
+    app.seleccion_edicion = false;
+    app.aviso_edicion = None;
+}
+
+/// Guarda el nombre de un panel. Si no sirve (vacío), se queda editando con el aviso.
+fn confirmar_papel(app: &mut App) {
+    let Some((id, texto)) = app.papel_en_edicion.clone() else { return };
+    match edicion::validar_papel(&texto) {
+        Err(aviso) => app.aviso_edicion = Some(aviso),
+        Ok(limpio) => {
+            app.papel_en_edicion = None;
+            app.seleccion_edicion = false;
+            app.aviso_edicion = None;
+            if let Some(p) = app.panes.iter().find(|p| p.id == id) {
+                app.roles.insert(p.name.clone(), limpio);
+                persist_workspaces(app);
+            }
+        }
+    }
+}
+
+/// Guarda el nombre de un proyecto. Vacío o repetido entre los proyectos: se queda editando con el aviso.
+fn confirmar_proyecto(app: &mut App) {
+    let Some((clave, texto)) = app.renombrando.clone() else { return };
+    let actual = app.alias.get(&clave).cloned().unwrap_or_else(|| clave.clone());
+    let otros: Vec<String> = app
+        .explicit
+        .keys()
+        .filter(|k| k.as_str() != clave.as_str())
+        .map(|k| app.alias.get(k).cloned().unwrap_or_else(|| k.clone()))
+        .collect();
+    match edicion::validar_proyecto(&texto, &actual, otros.iter().map(String::as_str)) {
+        Err(aviso) => app.aviso_edicion = Some(aviso),
+        Ok(nombre) => {
+            app.renombrando = None;
+            app.seleccion_edicion = false;
+            app.aviso_edicion = None;
+            if nombre == clave {
+                app.alias.remove(&clave);
+            } else {
+                app.alias.insert(clave, nombre);
+            }
+            if let Some(path) = app.prefs_path.clone() {
+                prefs::guardar(&path, "aliases", serde_json::to_value(&app.alias).unwrap_or_default());
+            }
+        }
+    }
+}
+
+/// Un clic fuera del campo de renombrar guarda lo escrito si vale; si no, cancela sin avisar.
+fn guardar_al_salir(app: &mut App) {
+    if app.papel_en_edicion.is_some() {
+        confirmar_papel(app);
+        app.papel_en_edicion = None;
+    }
+    if app.renombrando.is_some() {
+        confirmar_proyecto(app);
+        app.renombrando = None;
+    }
+    app.seleccion_edicion = false;
+    app.aviso_edicion = None;
 }
 
 fn back_to_live(app: &mut App) {
@@ -3165,7 +3268,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
     let mut actual: Option<Snapshot> = None;
     loop {
         let proximo = match (&pendiente, ultimo_envio) {
-            (Some(_), Some(u)) => Some(u + INTERVALO_PANTALLA),
+            (Some(_), Some(u)) => Some(u + intervalo_de(pane)),
             (Some(_), None) => Some(std::time::Instant::now()),
             _ => None,
         };
@@ -3218,7 +3321,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
                 }
             }
             Aviso::Vista(snap) => {
-                if intervalo_cumplido(ultimo_envio, std::time::Instant::now()) && pendiente.is_none() {
+                if intervalo_cumplido(ultimo_envio, std::time::Instant::now(), intervalo_de(pane)) && pendiente.is_none() {
                     ultimo_envio = Some(std::time::Instant::now());
                     if salida.send(Message::PaneSnapshot(pane, snap)).await.is_err() {
                         return WatchEnd::Cerrado;
@@ -3753,6 +3856,13 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             let resto = update_medido(app, message);
             return Task::batch([t, resto]);
         }
+    }
+    // Un clic fuera del campo de renombrar lo guarda (o cancela si el nombre no vale); el clic sigue su curso.
+    if matches!(message, Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))))
+        && !app.edicion_dentro
+        && (app.papel_en_edicion.is_some() || app.renombrando.is_some())
+    {
+        guardar_al_salir(app);
     }
     let t = std::time::Instant::now();
     let task = update_medido(app, message);
@@ -5414,21 +5524,19 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let Some(p) = app.panes.iter().find(|p| p.id == id) else { return Task::none() };
             let actual = app.roles.get(&p.name).cloned().unwrap_or_else(|| p.name.clone());
             app.papel_en_edicion = Some((id, actual));
+            empezar_edicion(app);
             Task::none()
         }
         Message::PapelConfirmado => {
-            let Some((id, texto)) = app.papel_en_edicion.take() else { return Task::none() };
-            let limpio: String = texto.trim().chars().filter(|c| !c.is_control()).take(24).collect();
-            if let Some(p) = app.panes.iter().find(|p| p.id == id) {
-                if !limpio.is_empty() {
-                    app.roles.insert(p.name.clone(), limpio);
-                    persist_workspaces(app);
-                }
-            }
+            confirmar_papel(app);
             Task::none()
         }
         Message::CancelarPapel => {
-            app.papel_en_edicion = None;
+            cancelar_edicion(app);
+            Task::none()
+        }
+        Message::EdicionDentro(dentro) => {
+            app.edicion_dentro = dentro;
             Task::none()
         }
         Message::CerrarPanel(id) => {
@@ -5825,6 +5933,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::RenombrarProyecto(key) => {
             let texto = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
             app.renombrando = Some((key, texto));
+            empezar_edicion(app);
             Task::none()
         }
         Message::AbrirMenuTerminal(id) => {
@@ -5893,6 +6002,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 app.pill_click = None;
                 let texto = app.alias.get(&key).cloned().unwrap_or_else(|| key.clone());
                 app.renombrando = Some((key, texto));
+                empezar_edicion(app);
             } else {
                 app.pill_click = Some((key, std::time::Instant::now()));
             }
@@ -6042,15 +6152,28 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     Key::Named(Named::Enter) => update(app, Message::PapelConfirmado),
                     Key::Named(Named::Escape) => update(app, Message::CancelarPapel),
                     Key::Named(Named::Backspace) => {
+                        let entera = app.seleccion_edicion;
                         if let Some((_, t)) = app.papel_en_edicion.as_mut() {
-                            t.pop();
+                            if entera {
+                                t.clear();
+                            } else {
+                                t.pop();
+                            }
                         }
+                        app.seleccion_edicion = false;
+                        app.aviso_edicion = None;
                         Task::none()
                     }
                     _ => {
                         if !modifiers.command() {
+                            let entera = app.seleccion_edicion;
                             if let (Some(t), Some((_, buf))) = (text.as_deref().filter(|t| !t.chars().any(char::is_control)), app.papel_en_edicion.as_mut()) {
+                                if entera {
+                                    buf.clear();
+                                }
                                 buf.push_str(t);
+                                app.seleccion_edicion = false;
+                                app.aviso_edicion = None;
                             }
                         }
                         Task::none()
@@ -7134,7 +7257,7 @@ fn view_medida(app: &App) -> Element<'_, Message> {
     if let Some((id, papel)) = app.papel_en_edicion.as_ref().filter(|_| !app.sidebar) {
         let nombre = app.panes.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
         let etiqueta = format!("Papel de «{nombre}» (lo que se muestra antes del agente)");
-        let panel = chrome::campo_dialogo("Renombrar", &etiqueta, papel, "Enter guarda");
+        let panel = chrome::campo_dialogo("Renombrar", &etiqueta, papel, "Enter guarda", app.seleccion_edicion, app.aviso_edicion);
         return chrome::floating(base, panel, 380.0, Message::CancelarPapel);
     }
     if app.mapa {
@@ -7507,7 +7630,7 @@ mod tests {
         assert_eq!(selection_text(&s, sel), "https://ej\nemplo.com\nabc");
     }
 
-    /// Doble clic en una píldora abre el renombrado; lo escrito es el nuevo nombre; Esc cancela; un nombre vacío lo quita.
+    /// Doble clic en una píldora abre el renombrado con el nombre seleccionado; lo escrito es el nuevo nombre; Esc cancela.
     #[test]
     fn el_doble_clic_renombra_la_pildora() {
         let mut app = App { window: (1100.0, 700.0), ..Default::default() };
@@ -7518,21 +7641,22 @@ mod tests {
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Backspace), None)));
         let _ = update(&mut app, Message::Event(key_press(Key::Character("x".into()), Some("x"))));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert_eq!(app.alias.get("proyecto").map(String::as_str), Some("proyectx"));
+        // Al entrar, el nombre va seleccionado: Backspace lo borra entero y lo escrito lo reemplaza.
+        assert_eq!(app.alias.get("proyecto").map(String::as_str), Some("x"));
         // Esc cancela sin tocar el nombre.
         let _ = update(&mut app, Message::PillPress("proyecto".into()));
         let _ = update(&mut app, Message::PillPress("proyecto".into()));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Escape), None)));
         assert!(app.renombrando.is_none());
-        assert_eq!(app.alias.get("proyecto").map(String::as_str), Some("proyectx"));
-        // Un nombre vacío quita el alias y vuelve la clave.
+        assert_eq!(app.alias.get("proyecto").map(String::as_str), Some("x"), "Esc no toca el nombre guardado");
+        // Un nombre vacío no se guarda: se queda editando con el aviso, y el alias sigue.
         let _ = update(&mut app, Message::PillPress("proyecto".into()));
         let _ = update(&mut app, Message::PillPress("proyecto".into()));
-        for _ in 0..8 {
-            let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Backspace), None)));
-        }
+        let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Backspace), None)));
         let _ = update(&mut app, Message::Event(key_press(Key::Named(Named::Enter), None)));
-        assert!(app.alias.get("proyecto").is_none());
+        assert!(app.renombrando.is_some(), "vacío: sigue editando");
+        assert_eq!(app.aviso_edicion, Some("Escribe un nombre"));
+        assert_eq!(app.alias.get("proyecto").map(String::as_str), Some("x"));
     }
 
     /// Cerrar pide confirmación siempre que el proceso siga vivo (también en Done o Failed); un terminado no.
@@ -9432,9 +9556,10 @@ mod tests {
     #[test]
     fn el_limite_de_tasa_espacia_los_repintados() {
         let t0 = std::time::Instant::now();
-        assert!(intervalo_cumplido(None, t0), "sin repintado previo, se envía ya");
-        assert!(!intervalo_cumplido(Some(t0), t0 + std::time::Duration::from_millis(40)), "a 40 ms no");
-        assert!(intervalo_cumplido(Some(t0), t0 + INTERVALO_PANTALLA), "al cumplirse el intervalo, sí");
+        assert!(intervalo_cumplido(None, t0, INTERVALO_PANTALLA), "sin repintado previo, se envía ya");
+        assert!(!intervalo_cumplido(Some(t0), t0 + std::time::Duration::from_millis(40), INTERVALO_PANTALLA), "a 40 ms no");
+        assert!(intervalo_cumplido(Some(t0), t0 + INTERVALO_PANTALLA, INTERVALO_PANTALLA), "al cumplirse el intervalo, sí");
+        assert!(intervalo_cumplido(Some(t0), t0 + INTERVALO_TECLEO, INTERVALO_TECLEO), "con tecla, el eco va a 16 ms");
         assert!(INTERVALO_PANTALLA.as_millis() >= 50, "como mucho 20 por segundo");
     }
 
@@ -11414,5 +11539,64 @@ mod aparte_tests {
         let _ = update(&mut app, Message::Select(4));
         assert!(proyecto::aviso(&app).is_none(), "en una aparte, el aviso es el «! 1» de la pastilla galgo");
     }
+}
 
+#[cfg(test)]
+mod edicion_tests {
+    use super::*;
+
+    fn app_con_proyectos() -> App {
+        let mut app = App::default();
+        app.explicit.insert("alfa".into(), "/a".into());
+        app.explicit.insert("beta".into(), "/b".into());
+        app
+    }
+
+    /// Un nombre repetido no se guarda: se queda editando con el aviso, sin tocar el alias.
+    #[test]
+    fn renombrar_proyecto_repetido_avisa_y_sigue_editando() {
+        let mut app = app_con_proyectos();
+        app.renombrando = Some(("alfa".into(), "beta".into()));
+        confirmar_proyecto(&mut app);
+        assert_eq!(app.renombrando.as_ref().map(|(k, _)| k.as_str()), Some("alfa"), "sigue editando");
+        assert_eq!(app.aviso_edicion, Some("Ya hay un proyecto con ese nombre"));
+        assert!(app.alias.get("alfa").is_none());
+    }
+
+    #[test]
+    fn renombrar_proyecto_con_nombre_valido_guarda() {
+        let mut app = app_con_proyectos();
+        app.renombrando = Some(("alfa".into(), "gamma".into()));
+        confirmar_proyecto(&mut app);
+        assert!(app.renombrando.is_none());
+        assert_eq!(app.alias.get("alfa").map(String::as_str), Some("gamma"));
+    }
+
+    /// Al entrar, el texto va seleccionado: la primera tecla lo reemplaza entero.
+    #[test]
+    fn la_primera_tecla_reemplaza_el_texto_seleccionado() {
+        let mut app = app_con_proyectos();
+        app.renombrando = Some(("alfa".into(), "alfa".into()));
+        empezar_edicion(&mut app);
+        let _ = renombrar_tecla(&mut app, &Key::Character("x".into()), Some("x"));
+        assert_eq!(app.renombrando.as_ref().map(|(_, t)| t.as_str()), Some("x"));
+        assert!(!app.seleccion_edicion);
+    }
+
+    /// Un clic fuera guarda un nombre válido y cancela uno que no vale; Esc cancela siempre.
+    #[test]
+    fn clic_fuera_guarda_si_vale_y_cancela_si_no() {
+        let mut app = app_con_proyectos();
+        app.renombrando = Some(("alfa".into(), "beta".into()));
+        guardar_al_salir(&mut app);
+        assert!(app.renombrando.is_none() && app.alias.get("alfa").is_none(), "repetido: se cancela");
+
+        app.renombrando = Some(("alfa".into(), "delta".into()));
+        guardar_al_salir(&mut app);
+        assert_eq!(app.alias.get("alfa").map(String::as_str), Some("delta"));
+
+        app.renombrando = Some(("beta".into(), "otro".into()));
+        let _ = renombrar_tecla(&mut app, &Key::Named(Named::Escape), None);
+        assert!(app.renombrando.is_none() && app.alias.get("beta").is_none());
+    }
 }
