@@ -37,3 +37,11 @@ Estos caracteres llevan presentación de emoji por defecto (`Emoji_Presentation=
 pero Claude los escribe como texto. `cell::ancho` los cuenta como una celda (`screen.rs` `calculate_width`, `cell.rs` `set`,
 `capture.rs`). La lista es una copia de `galgo_proto::presentacion_texto`; el test
 `los_simbolos_de_texto_ocupan_una_celda_en_el_parser` de galgo-daemon comprueba que coinciden.
+
+## Historial absoluto (`Screen::historia`)
+`ScrollbackState` lleva `total` (filas que entraron al historial menos las que volvieron a la pantalla al crecer de alto)
+y `epoca` (sube al reescribirse el historial: reflow y `CSI 3 J`). `total` es el índice absoluto de la fila 0 de la
+pantalla principal; con la misma época, la fila `i` del historial es siempre la `total - scrollback_len + i`, aunque lo
+más antiguo se descarte. El daemon lo usa para servir tramos del historial por índice y la GUI para guardarlos
+(scroll local, ver docs/scroll-local.md). Cambios en `src/grid.rs` (`scroll_up`, `set_size`, `reflow_historial`,
+`erase_all_scrollback`, `historia`) y `src/screen.rs` (`historia`). Pruebas: `cargo test -p vt100 historia`.

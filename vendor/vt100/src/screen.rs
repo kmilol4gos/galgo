@@ -188,6 +188,14 @@ impl Screen {
         self.grid_mut().erase_all_scrollback(|_| {});
     }
 
+    /// GALGO (historial absoluto): índice absoluto de la fila 0 de la pantalla principal (filas que entraron al
+    /// historial) y época del historial (cambia al reescribirse: reflow, borrado). Con la misma época, la fila `i` del
+    /// historial (0 = la más antigua guardada) es siempre la absoluta `total - scrollback_len + i`.
+    #[must_use]
+    pub fn historia(&self) -> (u64, u64) {
+        self.grid.historia()
+    }
+
     /// Returns the current position in the scrollback.
     ///
     /// This position indicates the offset from the top of the screen, and is

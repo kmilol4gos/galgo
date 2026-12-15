@@ -651,6 +651,28 @@ fn node_view<'a>(app: &'a App, node: &'a layout::Node, split: bool, path: &mut l
     }
 }
 
+/// «↓ n líneas nuevas» del panel enfocado mientras está desplazado y llega salida: un clic vuelve al final.
+pub fn indicador_nuevas(app: &App) -> Option<Element<'static, Message>> {
+    if app.nuevas == 0 || (app.scroll == 0 && app.scroll_px == 0.0) {
+        return None;
+    }
+    let n = app.nuevas;
+    let texto_n = if n == 1 { "↓ 1 línea nueva".to_string() } else { format!("↓ {n} líneas nuevas") };
+    let boton = button(text(texto_n).size(theme::SMALL_SIZE).color(theme::sobre_acento()).wrapping(iced::widget::text::Wrapping::None))
+        .on_press(Message::IrAlFinal)
+        .padding([4, 12])
+        .style(theme::primary);
+    Some(
+        container(boton)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Bottom)
+            .padding([10, 16])
+            .into(),
+    )
+}
+
 /// ¿Muestra este panel la pista de «cd» (terminal recién creada de un proyecto en la personal)?
 pub fn pista_de(app: &App, id: u32) -> bool {
     app.pista_cd.as_deref().is_some_and(|n| app.panes.iter().any(|p| p.id == id && p.name == n))
@@ -698,10 +720,13 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
             // Con `lazy`, el árbol de la pantalla solo se reconstruye cuando cambia lo que se muestra (y en cada fase del cursor).
             Some(snap) => {
                 let buscando = app.buscar.as_ref().map(|b| (b.pane, b.consulta.clone(), b.actual, b.resultados.len()));
-                let key = (theme::generacion(), app.selected, app.snap_gen, app.snap_offset, app.sel, app.sel_snap.as_ref().map(|s| s.gen), app.focused, zoom(), blink_on(), buscando);
+                // El desfase de píxeles y la fila de encima (scroll suave) también cambian el dibujo.
+                let previa = crate::fila_previa(app);
+                let key = (theme::generacion(), app.selected, app.snap_gen, app.snap_offset, app.sel, app.sel_snap.as_ref().map(|s| s.gen), app.focused, zoom(), blink_on(), buscando, (app.scroll_px.to_bits(), previa.is_some()));
                 let sel = app.sel;
                 let resaltes = resaltes_de(app, snap);
-                lazy(key, move |_| screen_view(id, snap, sel, style, &resaltes)).into()
+                let desfase = app.scroll_px;
+                lazy(key, move |_| crate::screen_view_desfase(id, snap, sel, style, &resaltes, previa.as_deref(), desfase)).into()
             }
             None => vacio_terminal(),
         }
@@ -710,6 +735,11 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
             Some(snap) => screen_view(id, snap, None, CursorStyle::Off, &[]),
             None => vacio_terminal(),
         }
+    };
+    // Desplazado con salida nueva: «↓ n líneas nuevas» abajo a la derecha.
+    let inner: Element<'_, Message> = match indicador_nuevas(app).filter(|_| focused) {
+        Some(ind) => stack(vec![inner, ind]).into(),
+        None => inner,
     };
     // Con la búsqueda abierta en este panel, su barra va encima, arriba a la derecha.
     let inner: Element<'_, Message> = match (focused, app.buscar.as_ref()) {

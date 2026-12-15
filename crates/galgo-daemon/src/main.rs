@@ -2917,6 +2917,7 @@ impl Daemon {
             Request::Send { pane, .. }
             | Request::Read { pane, .. }
             | Request::Snapshot { pane, .. }
+            | Request::Historial { pane, .. }
             | Request::Resize { pane, .. }
             | Request::Watch { pane, .. }
             | Request::Kill { pane, .. }
@@ -3153,6 +3154,18 @@ impl Daemon {
                 }
                 let (snap, _) = captura_vista(&screen, &gen, &portapapeles, offset);
                 Ok(serde_json::to_value(snap)?)
+            }
+            Request::Historial { pane, desde, hasta } => {
+                let screen = {
+                    let st = self.state.lock().unwrap();
+                    let p = &st.panes[&st.resolve(&pane)?];
+                    if p.ghost {
+                        return Err(no_proceso(&p.name));
+                    }
+                    Arc::clone(&p.screen)
+                };
+                let tramo = tramo_historial(&mut screen.lock().unwrap(), desde, hasta);
+                Ok(serde_json::to_value(tramo)?)
             }
             Request::Resize { pane, rows, cols } => {
                 check_size(rows, cols)?;
@@ -4939,8 +4952,39 @@ fn captura_vista(
     snap.scrollback = parser.screen().scrollback() as u16;
     snap.scrollback_max = parser.screen().scrollback_len() as u16;
     snap.bracketed_paste = parser.screen().bracketed_paste();
+    let (total, epoca) = parser.screen().historia();
+    snap.historia = Some(total);
+    snap.epoca = epoca;
     parser.screen_mut().set_scrollback(0);
     (snap, bruta)
+}
+
+/// Filas del historial principal `[desde, hasta)` por índice absoluto (ver `vt100::Screen::historia`), como mucho
+/// `MAX_HISTORIAL`. Lo ya descartado (más antiguo que el historial guardado) no se devuelve: `desde` sube. En la
+/// pantalla alternativa no hay historial que leer (el de la principal no se ve): tramo vacío.
+fn tramo_historial(parser: &mut vt100::Parser, desde: u64, hasta: u64) -> galgo_proto::TramoHistorial {
+    let (total, epoca) = parser.screen().historia();
+    let cols = parser.screen().size().1.get();
+    let alt = parser.screen().alternate_screen();
+    let len = if alt { 0 } else { parser.screen().scrollback_len() as u64 };
+    let primera = total.saturating_sub(len);
+    let desde = desde.max(primera);
+    let hasta = hasta.min(total).min(desde.saturating_add(galgo_proto::MAX_HISTORIAL));
+    let mut tramo = galgo_proto::TramoHistorial { total, epoca, cols, desde, lineas: Vec::new(), wrapped: Vec::new() };
+    let filas = u64::from(parser.screen().size().0.get());
+    // Se lee por páginas con el desplazamiento: con `k` filas hacia atrás, la fila `r` de la vista es la `total - k + r`.
+    let mut abs = desde;
+    while abs < hasta {
+        let k = total - abs;
+        parser.screen_mut().set_scrollback(k as usize);
+        let pagina = snapshot(parser.screen());
+        let n = (hasta - abs).min(filas).min(k) as usize;
+        tramo.lineas.extend(pagina.lines.into_iter().take(n));
+        tramo.wrapped.extend(pagina.wrapped.into_iter().take(n));
+        abs += n as u64;
+    }
+    parser.screen_mut().set_scrollback(0);
+    tramo
 }
 
 fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
@@ -5001,6 +5045,8 @@ fn snapshot(screen: &vt100::Screen) -> galgo_proto::Snapshot {
         mouse_sgr: screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Sgr,
         alt_screen: screen.alternate_screen(),
         portapapeles: None,
+        historia: None,
+        epoca: 0,
     }
 }
 
@@ -8631,5 +8677,51 @@ mod urgentes_tests {
             // Antes (bloque <dato-de-agente> y cabecera larga): de 169 a 380. Lo fijo de galgo ya no pasa de ~30.
             assert!(n <= 150, "{tipo}: {n} caracteres: {texto}");
         }
+    }
+}
+
+#[cfg(test)]
+mod historial_tests {
+    use super::*;
+    use std::num::NonZeroU16;
+
+    fn texto(f: &[galgo_proto::Run]) -> String {
+        f.iter().map(|r| r.t.as_str()).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn el_tramo_devuelve_las_filas_por_indice_absoluto_y_recorta_a_lo_guardado() {
+        let mut p = vt100::Parser::new(NonZeroU16::new(4).unwrap(), NonZeroU16::new(30).unwrap(), 50);
+        for i in 0..100 {
+            p.process(format!("linea {i}\r\n").as_bytes());
+        }
+        let (total, _) = p.screen().historia();
+        assert_eq!(total, 97);
+        // Pedido entero dentro del historial, a caballo de varias páginas de 4 filas.
+        let t = tramo_historial(&mut p, 60, 71);
+        assert_eq!((t.desde, t.lineas.len(), t.total, t.cols), (60, 11, 97, 30));
+        for (i, f) in t.lineas.iter().enumerate() {
+            assert_eq!(texto(f), format!("linea {}", 60 + i));
+        }
+        // Lo ya descartado no vuelve (el historial guarda 50) y la pantalla no es historial.
+        let t = tramo_historial(&mut p, 0, 500);
+        assert_eq!((t.desde, t.lineas.len()), (47, 50));
+        assert_eq!(texto(&t.lineas[49]), "linea 96");
+        // La vista del panel sigue en vivo.
+        assert_eq!(p.screen().scrollback(), 0);
+        // La captura de la vista lleva el índice y la época.
+        let (snap, _) = captura_vista(&Mutex::new(p), &AtomicU64::new(1), &Mutex::new(None), 0);
+        assert_eq!((snap.historia, snap.epoca), (Some(97), 0));
+    }
+
+    #[test]
+    fn en_la_pantalla_alternativa_no_hay_historial_que_leer() {
+        let mut p = vt100::Parser::new(NonZeroU16::new(4).unwrap(), NonZeroU16::new(30).unwrap(), 50);
+        for i in 0..20 {
+            p.process(format!("linea {i}\r\n").as_bytes());
+        }
+        p.process(b"\x1b[?1049h");
+        let t = tramo_historial(&mut p, 0, 10);
+        assert!(t.lineas.is_empty());
     }
 }

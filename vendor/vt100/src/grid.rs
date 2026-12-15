@@ -22,6 +22,11 @@ struct ScrollbackState {
     /// The number of rows of scrollback there *would* be if the scrollback
     /// capacity were unlimited.
     unbounded_len: usize,
+    /// GALGO (historial absoluto, ver PATCH-GALGO.md): filas que han entrado al historial menos las que volvieron a la
+    /// pantalla. Es el índice absoluto de la fila 0 de la pantalla: la fila `i` del historial es la `total - len + i`.
+    total: u64,
+    /// GALGO: cambia cuando el contenido del historial se reescribe (reflow, borrado): los índices anteriores no valen.
+    epoca: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +44,8 @@ impl Grid {
                 capacity,
                 offset: 0,
                 unbounded_len: 0,
+                total: 0,
+                epoca: 0,
             }),
         };
         Self {
@@ -135,6 +142,7 @@ impl Grid {
             self.rows.splice(0..0, pulled);
             self.rows.resize_with(size.rows().into(), new_row);
             scrollback.unbounded_len -= usize::from(num_pulled);
+            scrollback.total = scrollback.total.saturating_sub(u64::from(num_pulled));
             num_pulled
         } else {
             self.rows.resize_with(size.rows().into(), new_row);
@@ -208,6 +216,8 @@ impl Grid {
             historial.pop_front();
         }
         scrollback.unbounded_len = historial.len();
+        scrollback.total = historial.len() as u64;
+        scrollback.epoca += 1;
         scrollback.rows = historial;
         scrollback.offset = 0;
         superior.extend(bloque);
@@ -304,6 +314,11 @@ impl Grid {
 
     pub fn scrollback(&self) -> usize {
         self.scrollback.as_ref().map_or(0, |s| s.offset)
+    }
+
+    /// GALGO: (índice absoluto de la fila 0 de la pantalla, época del historial).
+    pub fn historia(&self) -> (u64, u64) {
+        self.scrollback.as_ref().map_or((0, 0), |s| (s.total, s.epoca))
     }
 
     /// Ensures every visible row of scrollback is at least the width of the
@@ -643,6 +658,8 @@ impl Grid {
             }
             scrollback.unbounded_len = 0;
             scrollback.offset = 0;
+            scrollback.total = 0;
+            scrollback.epoca += 1;
         }
     }
 
@@ -745,6 +762,7 @@ impl Grid {
         {
             scrollback.unbounded_len =
                 scrollback.unbounded_len.saturating_add(num_removed);
+            scrollback.total += num_removed as u64;
 
             // Number of rows that will be pushed to the scrollback.
             let num_pushed = count.min(scrollback.capacity);
@@ -1419,5 +1437,64 @@ mod reflow_tests {
         let mediana = tiempos[tiempos.len() / 2];
         let max = tiempos[tiempos.len() - 1];
         println!("reflow historial 2000 filas x ancho 200<->120: mediana {:?}, máximo {:?} (200 cambios)", mediana, max);
+    }
+}
+
+#[cfg(test)]
+mod historia_tests {
+    use crate::Parser;
+    use core::num::NonZeroU16;
+
+    fn nz(n: u16) -> NonZeroU16 {
+        NonZeroU16::new(n).unwrap()
+    }
+
+    /// Texto de la fila absoluta `abs` (del historial), leída por el desplazamiento como hace el daemon.
+    fn fila_abs(p: &mut Parser, abs: u64) -> String {
+        let (total, _) = p.screen().historia();
+        let k = (total - abs) as usize;
+        p.screen_mut().set_scrollback(k);
+        let t = p.screen().contents_between(0, 0, 0, 20);
+        p.screen_mut().set_scrollback(0);
+        t.trim_end().to_string()
+    }
+
+    #[test]
+    fn el_indice_absoluto_sigue_a_cada_linea_aunque_el_historial_se_llene() {
+        let mut p = Parser::new(nz(3), nz(20), 5);
+        for i in 0..4 {
+            p.process(format!("l{i}\r\n").as_bytes());
+        }
+        // l0, l1 subieron al historial; la pantalla es l2, l3 y el prompt vacío.
+        assert_eq!(p.screen().historia(), (2, 0));
+        assert_eq!(fila_abs(&mut p, 0), "l0");
+        assert_eq!(fila_abs(&mut p, 1), "l1");
+        for i in 4..20 {
+            p.process(format!("l{i}\r\n").as_bytes());
+        }
+        // El historial (5) ya descartó lo antiguo, pero cada fila conserva su índice: la absoluta n es «ln».
+        let (total, epoca) = p.screen().historia();
+        assert_eq!((total, epoca), (18, 0));
+        assert_eq!(p.screen().scrollback_len(), 5);
+        for abs in total - 5..total {
+            assert_eq!(fila_abs(&mut p, abs), format!("l{abs}"));
+        }
+    }
+
+    #[test]
+    fn crecer_de_alto_devuelve_filas_y_el_reflow_o_borrar_cambian_la_epoca() {
+        let mut p = Parser::new(nz(3), nz(20), 50);
+        for i in 0..10 {
+            p.process(format!("l{i}\r\n").as_bytes());
+        }
+        assert_eq!(p.screen().historia(), (8, 0));
+        // Dos filas bajan del historial a la pantalla: el índice baja con ellas, y las que quedan no cambian.
+        p.set_size(nz(5), nz(20));
+        assert_eq!(p.screen().historia(), (6, 0));
+        assert_eq!(fila_abs(&mut p, 5), "l5");
+        p.set_size(nz(5), nz(12));
+        assert_eq!(p.screen().historia().1, 1, "el reflow reescribe el historial");
+        p.process(b"\x1b[3J");
+        assert_eq!(p.screen().historia(), (0, 2), "borrar el historial empieza de cero");
     }
 }

@@ -22,6 +22,8 @@ pub const TEMAS_INCLUIDOS: [&str; 15] = [
 
 /// rechaza sin romper nada) no la cambia, y entonces actualizar la app no obliga a reiniciar las terminales.
 pub const PROTOCOLO: u32 = 1;
+/// Filas que devuelve como mucho una petición `Historial`.
+pub const MAX_HISTORIAL: u64 = 1000;
 
 pub mod opencode;
 pub mod orquestacion;
@@ -331,6 +333,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
     },
+    /// Filas del historial `[desde, hasta)` por índice absoluto (ver `Snapshot::historia`), como mucho
+    /// `MAX_HISTORIAL`. Responde un `TramoHistorial`. Solo lee: no cambia la vista de nadie.
+    Historial {
+        pane: String,
+        desde: u64,
+        hasta: u64,
+    },
     /// Cambia el tamaño del PTY y de la pantalla.
     Resize {
         pane: String,
@@ -633,6 +642,28 @@ pub struct Snapshot {
     /// entrega; el cliente lo escribe en el portapapeles del sistema y nunca lo lee de vuelta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portapapeles: Option<String>,
+    /// Índice absoluto de la fila 0 de la pantalla en vivo (filas que han entrado al historial). Con la misma `epoca`,
+    /// una fila del historial no cambia nunca: la GUI la guarda por este índice y desplaza sin preguntar al daemon.
+    /// `None` en un daemon que no lo sabe (entonces no hay `Historial`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub historia: Option<u64>,
+    /// Época del historial: cambia cuando se reescribe (reflow al cambiar el ancho, borrado con `CSI 3 J`).
+    #[serde(default)]
+    pub epoca: u64,
+}
+
+/// Filas del historial de un panel por índice absoluto (respuesta de `Request::Historial`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TramoHistorial {
+    /// Índice absoluto de la fila 0 de la pantalla (las filas del historial son las menores).
+    pub total: u64,
+    pub epoca: u64,
+    pub cols: u16,
+    /// Índice absoluto de `lineas[0]` (puede ser mayor que el pedido: lo más antiguo ya se descartó).
+    pub desde: u64,
+    pub lineas: Vec<Vec<Run>>,
+    /// Por fila: continúa en la siguiente (soft wrap).
+    pub wrapped: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

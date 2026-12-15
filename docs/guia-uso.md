@@ -157,7 +157,7 @@ Arriba, la fila de pestañas de la ventana: la primera, «◆ galgo», tiene la 
 | Editar la línea | `Opt+←/→` salta palabras, `Opt+Borrar` borra una palabra, `Cmd+←/→` va al inicio/fin, `Cmd+Borrar` borra hasta el inicio, `Shift+Enter` es un salto de línea (Claude Code). |
 | Seleccionar / copiar | Arrastra dentro de la cuadrícula; `Cmd+C` copia la selección. |
 | Pegar | `Cmd+V`; se respeta bracketed paste cuando el programa lo activa. |
-| Consultar historial | Rueda o trackpad sobre la cuadrícula; no sobre la barra lateral. |
+| Consultar historial | Rueda (3 líneas por muesca) o trackpad (suave, por píxel) sobre la cuadrícula; no sobre la barra lateral. Con salida nueva, la vista no se mueve y aparece «↓ n líneas nuevas» (clic o escribir: vuelve al final). |
 | Salir de una selección congelada | `Esc`. También vuelve al escribir o interactuar con la pantalla. |
 | Interrumpir el programa del panel | `Ctrl+C` se envía al panel; es distinto de copiar con `Cmd+C`. |
 

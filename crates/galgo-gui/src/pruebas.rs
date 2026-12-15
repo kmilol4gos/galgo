@@ -88,6 +88,7 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "panico" => panic!("pánico pedido por el guion"),
         "latido" => Task::done(Message::MedirLatido(resto.trim() == "on")),
         "desplazar" => Task::done(Message::MedirDesplazar(resto.trim().parse().unwrap_or(5.0))),
+        "desplazar-a" => Task::done(Message::PruebasDesplazarA(resto.trim().parse().unwrap_or(0.0))),
         "panel" => Task::done(Message::MedirPanel(resto.trim().parse().unwrap_or(0))),
         "enfocar" => Task::done(Message::MedirEnfocar(resto.trim().to_string(), 50)),
         "fila" => Task::done(Message::PruebasFila),

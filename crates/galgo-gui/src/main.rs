@@ -33,6 +33,8 @@ mod panorama;
 mod quien;
 mod prefs;
 mod fila;
+mod historia;
+mod desfase;
 mod medir;
 #[cfg(feature = "pruebas")]
 mod pruebas;
@@ -581,6 +583,20 @@ struct App {
     sizes: std::collections::HashMap<u32, (u16, u16)>,
     /// Líneas hacia atrás que se piden al daemon (0 = en vivo).
     scroll: u16,
+    /// Desfase en píxeles (scroll suave del trackpad) sobre `scroll`: la vista sube `scroll` filas y `scroll_px`
+    /// píxeles más (`0 ≤ scroll_px < line_h`).
+    scroll_px: f32,
+    /// La última pantalla en vivo del panel enfocado mientras se está desplazado (en vivo, la vista es `snap`).
+    vivo: Option<Snapshot>,
+    /// Historial guardado del panel enfocado (ver `historia.rs`): la vista desplazada se compone en local.
+    historial: historia::Cache,
+    historial_en_vuelo: bool,
+    /// Última petición de historial hecha en vivo (sin desplazar): como mucho una por segundo.
+    historial_reposo: Option<std::time::Instant>,
+    /// Líneas que han llegado mientras se está desplazado («↓ n líneas nuevas»).
+    nuevas: u64,
+    /// Factor de escala de la pantalla: los píxeles del trackpad llegan físicos y se desplaza en puntos.
+    escala: f32,
     /// Búsqueda abierta (Cmd+F) en el panel enfocado.
     buscar: Option<Busqueda>,
     /// Identidad del socket del daemon con el que se habló por última vez (para detectar un daemon nuevo).
@@ -775,6 +791,8 @@ enum Message {
     /// Modo pruebas: vuelca la fila de pestañas al registro; clic en un agente de la barra lateral; arrastrar una
     /// pestaña sobre otra (por nombre de panel).
     PruebasFila,
+    /// GUI de pruebas: desplaza el panel enfocado a esta posición en filas (la fracción, en píxeles de desfase).
+    PruebasDesplazarA(f32),
     PruebasBarraAgente(String),
     PruebasArrastrarPestana(String, String),
     /// Paleta: «Equipo: jefe + worker». Abre una pestaña nueva con jefe y worker en modo orquestador.
@@ -791,6 +809,12 @@ enum Message {
     TickList,
     Panes(Result<Vec<PaneInfo>, String>),
     Limits(Result<Vec<Limits>, String>),
+    /// Tramo del historial del panel (respuesta de `Request::Historial`).
+    Historial(u32, Result<galgo_proto::TramoHistorial, String>),
+    /// Factor de escala de la ventana.
+    Escala(f32),
+    /// «↓ n líneas nuevas»: volver al final.
+    IrAlFinal,
     /// Respuesta de una petición de pantalla: id, offset pedido, `since` enviado y el resultado.
     Screen(u32, u16, Option<u64>, Result<ScreenReply, String>),
     Select(u32),
@@ -2368,8 +2392,12 @@ fn ir_a_coincidencia(app: &mut App) -> Task<Message> {
     let id = b.pane;
     let alto = app.snap.as_ref().map_or(24, |s| s.lines.len());
     let k = (b.scrollback + alto / 2).saturating_sub(linea).min(b.scrollback);
-    app.scroll = k as u16;
-    pedir_vista(app, id)
+    if app.selected != Some(id) {
+        app.scroll = k as u16;
+        return pedir_vista(app, id);
+    }
+    // Sin desfase de píxeles: la coincidencia cae en su fila. En local si el historial está guardado.
+    desplazar_a(app, k as u16, 0.0)
 }
 
 /// Pide la vista actual del panel `id` (con su desplazamiento).
@@ -2562,9 +2590,191 @@ fn guardar_al_salir(app: &mut App) {
     app.aviso_edicion = None;
 }
 
+/// Pide el factor de escala de la ventana (cambia al moverla a otra pantalla, que también la redimensiona).
+fn leer_escala() -> Task<Message> {
+    iced::window::get_latest().and_then(iced::window::get_scale_factor).map(Message::Escala)
+}
+
 fn back_to_live(app: &mut App) {
+    if app.scroll != 0 || app.scroll_px > 0.0 {
+        // La vista en vivo es la última que llegó mientras se estaba desplazado.
+        if let Some(v) = app.vivo.take() {
+            app.snap_gen = Some(v.gen);
+            app.snap = Some(v);
+            app.snap_offset = 0;
+        }
+    }
     app.scroll = 0;
+    app.scroll_px = 0.0;
+    app.nuevas = 0;
     clear_selection(app);
+}
+
+/// La pantalla en vivo del panel enfocado: la guardada mientras se está desplazado, o la que se muestra.
+fn vivo(app: &App) -> Option<&Snapshot> {
+    if app.scroll == 0 && app.scroll_px == 0.0 {
+        app.snap.as_ref().filter(|_| app.snap_offset == 0)
+    } else {
+        app.vivo.as_ref()
+    }
+}
+
+/// Margen de historial guardado a cada lado de la vista: dos pantallas.
+fn margen_historial(app: &App) -> u64 {
+    2 * vivo(app).map_or(24, |s| s.lines.len() as u64).max(8)
+}
+
+/// Pide el historial que falta alrededor de la vista (uno a la vez; la respuesta vuelve a mirar).
+fn pedir_historial(app: &mut App) -> Task<Message> {
+    let Some(id) = app.selected else { return Task::none() };
+    if app.historial_en_vuelo {
+        return Task::none();
+    }
+    let margen = margen_historial(app);
+    let Some((epoca, cols)) = vivo(app).filter(|v| v.historia.is_some()).map(|v| (v.epoca, v.cols)) else { return Task::none() };
+    app.historial.validar(id, epoca, cols);
+    let Some(v) = vivo(app) else { return Task::none() };
+    let Some((desde, hasta)) = historia::falta(&app.historial, v, app.scroll, margen) else { return Task::none() };
+    if hasta <= desde {
+        return Task::none();
+    }
+    app.historial_en_vuelo = true;
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let v = request(Request::Historial { pane: id.to_string(), desde, hasta })?;
+                serde_json::from_value::<galgo_proto::TramoHistorial>(v).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        },
+        move |r| Message::Historial(id, r),
+    )
+}
+
+/// En vivo, el historial de encima se pide como mucho una vez por segundo: así el primer gesto ya es local sin que una
+/// salida continua pida historial a cada vista.
+fn pedir_historial_en_reposo(app: &mut App) -> Task<Message> {
+    if app.historial_reposo.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+        return Task::none();
+    }
+    let tarea = pedir_historial(app);
+    if app.historial_en_vuelo {
+        app.historial_reposo = Some(std::time::Instant::now());
+    }
+    tarea
+}
+
+/// Compone en local la vista desplazada (caché + pantalla en vivo). `false` si falta historial.
+fn componer_local(app: &mut App) -> bool {
+    let (Some(id), Some(v)) = (app.selected, app.vivo.as_ref()) else { return false };
+    if app.historial.pane != id {
+        return false;
+    }
+    match historia::componer(&app.historial, v, app.scroll) {
+        Some(snap) => {
+            app.snap_gen = Some(snap.gen);
+            app.snap_offset = app.scroll;
+            app.snap = Some(snap);
+            true
+        }
+        None => false,
+    }
+}
+
+/// La fila que asoma por encima de la vista con un desfase de píxeles.
+pub fn fila_previa(app: &App) -> Option<Vec<galgo_proto::Run>> {
+    if app.scroll_px <= 0.0 || app.historial.pane != app.selected? {
+        return None;
+    }
+    historia::previa(&app.historial, vivo(app)?, app.scroll)
+}
+
+/// Desplaza la vista del panel enfocado a `filas` filas (y `px` píxeles) sobre la pantalla en vivo: en el mismo
+/// fotograma si el historial está guardado; si no, como antes, pidiendo la vista al daemon. Pide lo que falte.
+fn desplazar_a(app: &mut App, filas: u16, px: f32) -> Task<Message> {
+    let Some(id) = app.selected else { return Task::none() };
+    let estaba_en_vivo = app.scroll == 0 && app.scroll_px == 0.0;
+    if filas == 0 && px <= 0.0 {
+        if estaba_en_vivo {
+            return Task::none();
+        }
+        back_to_live(app);
+        medir::gesto_vista();
+        return Task::none();
+    }
+    if estaba_en_vivo {
+        // Al salir de la vista en vivo, la pantalla en vivo se guarda aparte: sobre ella se compone.
+        app.vivo = app.snap.clone().filter(|_| app.snap_offset == 0);
+        app.nuevas = 0;
+    }
+    let max = app.vivo.as_ref().or(app.snap.as_ref()).map_or(0, |s| s.scrollback_max);
+    let filas = filas.min(max);
+    // En lo más alto del historial no hay fila de encima que asome.
+    let px = if filas >= max { 0.0 } else { px.max(0.0) };
+    let cambia_fila = filas != app.scroll;
+    app.scroll = filas;
+    app.scroll_px = px;
+    if cambia_fila {
+        clear_selection(app);
+    }
+    if componer_local(app) {
+        medir::gesto_vista();
+    } else if cambia_fila {
+        // Sin historial guardado: la vista desplazada se pide al daemon, una lectura en vuelo a la vez (la que llegue
+        // tarde pide la última posición).
+        if app.loading {
+            app.refresh_wanted = true;
+        } else {
+            app.loading = true;
+            app.ultimo_pedido = Some(std::time::Instant::now());
+            return Task::batch([load_screen(id, app.scroll, None), pedir_historial(app)]);
+        }
+    } else {
+        medir::gesto_vista();
+    }
+    pedir_historial(app)
+}
+
+/// Llega una pantalla en vivo mientras se está desplazado: la vista sigue mostrando las mismas líneas (sube tantas como
+/// entraron al historial) y cuenta las nuevas.
+fn vivo_desplazado(app: &mut App, snap: Snapshot) -> Task<Message> {
+    let antes = app.vivo.as_ref().and_then(|v| v.historia.map(|h| (h, v.epoca, v.rows)));
+    if let (Some((h0, e0, filas0)), Some(h1)) = (antes, snap.historia) {
+        // Con otro alto, las filas que suben o bajan del historial no son salida nueva: solo se ancla.
+        if e0 == snap.epoca && h1 > h0 && filas0 != snap.rows {
+            app.scroll = (app.scroll as u64 + (h1 - h0)).min(snap.scrollback_max as u64) as u16;
+        } else if e0 == snap.epoca && h1 > h0 {
+            let d = h1 - h0;
+            app.scroll = (app.scroll as u64 + d).min(snap.scrollback_max as u64) as u16;
+            app.nuevas += d;
+        }
+        if e0 == snap.epoca && h1 < h0 {
+            app.historial.recortar(h1);
+        }
+    }
+    app.scroll = app.scroll.min(snap.scrollback_max);
+    if app.scroll >= snap.scrollback_max {
+        app.scroll_px = 0.0;
+    }
+    if app.scroll == 0 && app.scroll_px == 0.0 {
+        // El historial se vació (borrado o pantalla alternativa): de vuelta en vivo.
+        app.vivo = None;
+        app.nuevas = 0;
+        app.snap_gen = Some(snap.gen);
+        app.snap_offset = 0;
+        app.snap = Some(snap);
+        return Task::none();
+    }
+    app.vivo = Some(snap);
+    if !componer_local(app) {
+        if let Some(id) = app.selected.filter(|_| !app.loading) {
+            app.loading = true;
+            app.ultimo_pedido = Some(std::time::Instant::now());
+            return Task::batch([load_screen(id, app.scroll, None), pedir_historial(app)]);
+        }
+    }
+    pedir_historial(app)
 }
 
 /// Selecciona un panel. Mirarlo no cambia su tamaño y lo deja sin marca de "sin leer".
@@ -2582,7 +2792,9 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     }
     // B6: la última pantalla del que pierde el foco pasa a `others`, y el que lo gana se muestra desde ahí (no hay
     // «Esperando salida…» durante un tick).
-    if let (Some(prev), Some(snap)) = (app.selected, app.snap.take()) {
+    // Si estaba desplazado, lo que se guarda es su pantalla en vivo (la que se ve sin foco).
+    let guardada = app.vivo.take().or(app.snap.take());
+    if let (Some(prev), Some(snap)) = (app.selected, guardada) {
         if prev != id {
             app.others.insert(prev, snap);
         }
@@ -2602,6 +2814,9 @@ fn select(app: &mut App, id: u32) -> Task<Message> {
     app.snap_gen = app.snap.as_ref().map(|s| s.gen);
     app.snap_offset = 0;
     app.scroll = 0;
+    app.scroll_px = 0.0;
+    app.nuevas = 0;
+    app.historial_reposo = None;
     app.confirm_close = false;
     app.confirm_descarte = false;
     clear_selection(app);
@@ -3022,7 +3237,9 @@ fn pointer_in_grid(app: &App) -> bool {
 
 fn grid_cell(app: &App, p: Point) -> Option<Cell> {
     let snap = shown(app)?;
-    pixel_to_cell(focus_origin(app), p.x, p.y, (snap.rows, snap.cols))
+    // Con desfase de píxeles, las filas se dibujan `scroll_px` más abajo.
+    let (ox, oy) = focus_origin(app);
+    pixel_to_cell((ox, oy + app.scroll_px), p.x, p.y, (snap.rows, snap.cols))
 }
 
 /// La barra de búsqueda flota arriba a la derecha del panel enfocado: un clic en ella no es un clic en el terminal.
@@ -3054,7 +3271,7 @@ fn shell_en_primer_plano(app: &App) -> bool {
 /// No mira la geometría: quien pulsa la comprueba antes; soltar y arrastrar usan la celda ya conocida.
 fn secuencia_raton_en(app: &App, gesto: raton::Gesto, (fila, col): Cell) -> Option<String> {
     let snap = app.snap.as_ref()?;
-    if app.scroll != 0 || shell_en_primer_plano(app) {
+    if app.scroll != 0 || app.scroll_px > 0.0 || shell_en_primer_plano(app) {
         return None;
     }
     let mods = raton::Mods { shift: app.mods.shift(), alt: app.mods.alt(), ctrl: app.mods.control() };
@@ -4159,7 +4376,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 None => Task::none(),
             };
             // Solo la vista en vivo del panel enfocado; una respuesta más nueva que la guardada es la que vale.
-            if app.selected != Some(id) || app.scroll != 0 {
+            let desplazado = app.scroll != 0 || app.scroll_px > 0.0;
+            if app.selected != Some(id) || (desplazado && snap.historia.is_none()) {
                 traza_una_vez(6, "vista empujada descartada (sin foco o desplazada)");
                 return copiar;
             }
@@ -4167,11 +4385,17 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 traza_una_vez(6, "vista empujada a tamaño provisional: sale el tamaño y se relee");
                 return Task::batch([copiar, releer]);
             }
-            if app.snap_gen.is_some_and(|g| snap.gen <= g) {
+            let ultima = if desplazado { app.vivo.as_ref().map(|v| v.gen) } else { app.snap_gen };
+            if ultima.is_some_and(|g| snap.gen <= g) {
                 return copiar;
             }
+            if desplazado {
+                // Desplazado: la vista se recompone con la pantalla nueva sin moverse de sus líneas.
+                return Task::batch([copiar, vivo_desplazado(app, *snap)]);
+            }
             // El límite de tasa de las vistas empujadas está en la suscripción (`watch_once`): aquí llega una cada 100 ms.
-            Task::batch([copiar, aplicar_vista(app, id, *snap)])
+            let aplicar = aplicar_vista(app, id, *snap);
+            Task::batch([copiar, aplicar, pedir_historial_en_reposo(app)])
         }
         Message::PantallaDiferida(id) => {
             app.pantalla_diferida = false;
@@ -4515,6 +4739,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                 app.destino_arrastre = if dentro { Some(Destino::Fila) } else { None };
             }
             Task::none()
+        }
+        Message::PruebasDesplazarA(filas) => {
+            let f = filas.max(0.0);
+            let tarea = desplazar_a(app, f.floor() as u16, f.fract() * line_h());
+            eprintln!("pruebas: desplazado scroll={} px={:.1} nuevas={} local={}", app.scroll, app.scroll_px, app.nuevas, !app.loading);
+            tarea
         }
         Message::PruebasFila => {
             let nombre = |id: u32| app.panes.iter().find(|p| p.id == id).map_or("?".to_string(), |p| p.name.clone());
@@ -5791,6 +6021,9 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.snap = None;
                         app.snap_gen = None;
                         app.scroll = 0;
+                        app.scroll_px = 0.0;
+                        app.vivo = None;
+                        app.nuevas = 0;
                         app.confirm_close = false;
                         clear_selection(app);
                     }
@@ -5896,12 +6129,22 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                         app.error = None;
                         // El daemon puede haber recortado el desplazamiento al historial disponible.
                         app.scroll = app.scroll.min(snap.scrollback_max);
-                        app.snap_gen = Some(snap.gen);
-                        app.snap_offset = offset;
-                        app.snap = Some(snap);
                         traza_tecla_vista();
                         medir::pantalla();
                         medir::gesto_vista();
+                        let desplazado = app.scroll != 0 || app.scroll_px > 0.0;
+                        if offset == 0 && desplazado {
+                            // Una lectura en vivo mientras se está desplazado: es la pantalla en vivo, no la vista.
+                            if app.vivo.as_ref().map_or(true, |v| snap.gen > v.gen) {
+                                copiar = Task::batch([copiar, vivo_desplazado(app, snap)]);
+                            }
+                        } else if desplazado && componer_local(app) {
+                            // Con el historial guardado manda la vista compuesta en local (anclada a sus líneas).
+                        } else {
+                            app.snap_gen = Some(snap.gen);
+                            app.snap_offset = offset;
+                            app.snap = Some(snap);
+                        }
                     }
                     Err(e) => {
                         app.error = Some(e);
@@ -6102,12 +6345,12 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         Message::Event(Event::Window(iced::window::Event::Resized(size))) => {
             app.window = (size.width, size.height);
             resize_if_needed(app);
-            Task::none()
+            leer_escala()
         }
         Message::Event(Event::Window(iced::window::Event::Opened { size, .. })) => {
             app.window = (size.width, size.height);
             resize_if_needed(app);
-            Task::none()
+            leer_escala()
         }
         Message::Event(Event::Window(iced::window::Event::Focused)) => {
             app.focused = true;
@@ -6415,7 +6658,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.wheel_acc -= steps as f32;
             // Un programa con ratón recibe la rueda como botones 64/65; uno en pantalla alternativa sin ratón, flechas
             // (como Terminal.app). Solo si el puntero está sobre la cuadrícula y no hay historial desplazado.
-            if steps != 0 && app.scroll == 0 && pointer_in_grid(app) {
+            if steps != 0 && app.scroll == 0 && app.scroll_px == 0.0 && pointer_in_grid(app) {
                 let (raton_on, alt) = app.snap.as_ref().filter(|_| !shell_en_primer_plano(app)).map_or((false, false), |s| (s.mouse != MouseTracking::None, s.alt_screen));
                 if raton_on {
                     if let Some((seq, _)) = secuencia_raton_pulsa(app, raton::Gesto::Rueda { arriba: steps > 0 }) {
@@ -6430,27 +6673,54 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
                     return Task::none();
                 }
             }
+            let max = vivo(app).or(app.snap.as_ref()).map_or(0, |s| s.scrollback_max);
+            if let mouse::ScrollDelta::Pixels { y, .. } = delta {
+                // Trackpad: suave por píxel, 1:1 en puntos (como Terminal.app), con la inercia de macOS tal cual llega.
+                // El historial guardado compone la vista en el mismo fotograma (ver `desplazar_a`).
+                app.wheel_acc = 0.0;
+                let lh = line_h();
+                let escala = if app.escala > 0.0 { app.escala } else { 1.0 };
+                let pos = (app.scroll as f32 * lh + app.scroll_px + y / escala).clamp(0.0, max as f32 * lh);
+                let (filas, px) = historia::partir(pos, lh);
+                if filas == app.scroll && (px - app.scroll_px).abs() < 0.01 {
+                    return Task::none();
+                }
+                return desplazar_a(app, filas, px);
+            }
             if steps != 0 {
-                let max = app.snap.as_ref().map_or(0, |s| s.scrollback_max) as i32;
-                let next = (app.scroll as i32 + steps * escala).clamp(0, max);
-                if next as u16 != app.scroll {
-                    app.scroll = next as u16;
-                    clear_selection(app);
-                    // La vista desplazada hay que pedirla al daemon: los empujes solo llevan la pantalla viva. Sin esto,
-                    // un panel en reposo se quedaba con la última pantalla viva pintada (el fotograma mezclado). Se pide
-                    // ya, sin el límite de 100 ms de la vista en vivo (desplazar va a 60 vistas/s, no a 10), con una sola
-                    // lectura en vuelo: la que llegue tarde pide la última posición.
-                    if let Some(id) = app.selected {
-                        if app.loading {
-                            app.refresh_wanted = true;
-                        } else {
-                            app.loading = true;
-                            app.ultimo_pedido = Some(std::time::Instant::now());
-                            return load_screen(id, app.scroll, None);
-                        }
-                    }
+                // Rueda clásica: por líneas, WHEEL_LINES por muesca, sin desfase.
+                let next = (app.scroll as i32 + steps * escala).clamp(0, max as i32) as u16;
+                if next != app.scroll || app.scroll_px > 0.0 {
+                    return desplazar_a(app, next, 0.0);
                 }
             }
+            Task::none()
+        }
+        Message::Historial(id, r) => {
+            app.historial_en_vuelo = false;
+            if app.selected != Some(id) {
+                return Task::none();
+            }
+            match r {
+                Ok(tramo) => {
+                    let centro = vivo(app).and_then(|v| historia::arriba(v, app.scroll)).unwrap_or(tramo.total);
+                    app.historial.insertar(id, tramo, centro);
+                    // Si se está desplazado y la vista aún venía del daemon (o le faltaba la fila de encima), se compone.
+                    if app.scroll != 0 || app.scroll_px > 0.0 {
+                        componer_local(app);
+                    }
+                    pedir_historial(app)
+                }
+                // Un daemon sin `Historial` (o un fallo): se sigue pidiendo la vista desplazada como antes.
+                Err(_) => Task::none(),
+            }
+        }
+        Message::Escala(e) => {
+            app.escala = e;
+            Task::none()
+        }
+        Message::IrAlFinal => {
+            back_to_live(app);
             Task::none()
         }
         Message::Event(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) if app.pointer.and_then(|p| divider_under(app, p)).is_some() => {
@@ -6917,6 +7187,23 @@ pub fn reiniciar_contadores() {
 }
 
 pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: CursorStyle, resaltes: &[(u16, u16, u16, bool)]) -> Element<'static, Message> {
+    screen_view_desfase(id, snap, sel, style, resaltes, None, 0.0)
+}
+
+/// La pantalla con un desfase de `desfase` píxeles hacia abajo (scroll suave): `previa` es la fila de encima de la
+/// vista, que asoma por arriba; la última fila se recorta por abajo. Sin desfase, igual que `screen_view`.
+pub fn screen_view_desfase(
+    id: u32,
+    snap: &Snapshot,
+    sel: Option<Selection>,
+    style: CursorStyle,
+    resaltes: &[(u16, u16, u16, bool)],
+    previa: Option<&[Run]>,
+    desfase: f32,
+) -> Element<'static, Message> {
+    let previa = previa.filter(|_| desfase > 0.0);
+    // Con la fila de encima, la fila r de la vista se dibuja en la posición r + 1 (las cajas también).
+    let extra = previa.is_some() as usize;
     let mut lines = column![].spacing(0);
     // El cursor solo se dibuja en la pantalla en vivo y si el panel lo muestra.
     let live = snap.scrollback == 0 && !snap.cursor_hidden;
@@ -6928,10 +7215,13 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
         };
     let mark = if style == CursorStyle::Idle { Mark::CursorIdle } else { Mark::Cursor };
     let mut capa = cajas::Capa { cw: cell_w(), lh: line_h(), ligero: (font_size() / 12.0).max(1.0), ..Default::default() };
-    for (r, runs) in snap.lines.iter().enumerate() {
-        let cursor = (visible && snap.cursor.0 as usize == r).then_some((snap.cursor.1, mark));
-        let selected = sel.and_then(|s| selected_cols(s, r as u16, snap.cols));
-        let sin_cajas = glifos_de_texto(quitar_cajas(runs, r as u16, &mut capa));
+    let filas = previa.into_iter().map(|f| (None, f)).chain(snap.lines.iter().enumerate().map(|(r, f)| (Some(r), f.as_slice())));
+    for (pos, (fila, runs)) in filas.enumerate() {
+        // `r`: fila de la vista (cursor, selección, resaltes); la de encima no tiene ninguno. `pos`: dónde se dibuja.
+        let r = fila.unwrap_or(usize::MAX);
+        let cursor = (fila.is_some() && visible && snap.cursor.0 as usize == r).then_some((snap.cursor.1, mark));
+        let selected = fila.and_then(|r| sel.and_then(|s| selected_cols(s, r as u16, snap.cols)));
+        let sin_cajas = glifos_de_texto(quitar_cajas(runs, pos as u16, &mut capa));
         let hits: Vec<(u16, u16, bool)> = resaltes.iter().filter(|h| h.0 as usize == r).map(|h| (h.1, h.2, h.3)).collect();
         // Caché por fila: la fila se reconstruye solo si cambia su contenido o lo que la pinta (cursor, selección, resaltes,
         // tamaño de letra). Una tecla cambia una fila; el resto de la pantalla no se vuelve a dar forma de texto.
@@ -6955,11 +7245,11 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
         let cambio = FILAS_PREVIAS.with(|f| {
             let mut f = f.borrow_mut();
             let previas = f.entry(id).or_default();
-            if previas.len() <= r {
-                previas.resize(r + 1, u64::MAX);
+            if previas.len() <= pos {
+                previas.resize(pos + 1, u64::MAX);
             }
-            let cambio = previas[r] != dep;
-            previas[r] = dep;
+            let cambio = previas[pos] != dep;
+            previas[pos] = dep;
             cambio
         });
         if cambio {
@@ -6977,9 +7267,14 @@ pub fn screen_view(id: u32, snap: &Snapshot, sel: Option<Selection>, style: Curs
         }));
     }
     // Las cajas van encima del texto, en la misma rejilla: cada celda ocupa exactamente cw × lh.
-    let (ancho, alto) = (snap.cols as f32 * cell_w(), snap.lines.len() as f32 * line_h());
+    let (ancho, alto) = (snap.cols as f32 * cell_w(), (snap.lines.len() + extra) as f32 * line_h());
     let dibujo = iced::widget::canvas(capa).width(Length::Fixed(ancho)).height(Length::Fixed(alto));
-    iced::widget::Stack::with_children(vec![lines.into(), dibujo.into()]).into()
+    let pantalla: Element<'static, Message> = iced::widget::Stack::with_children(vec![lines.into(), dibujo.into()]).into();
+    if extra == 0 {
+        return pantalla;
+    }
+    // La fila de encima queda `lh - desfase` píxeles por encima del borde: asoma `desfase` píxeles.
+    desfase::Desfase::new(pantalla, desfase - line_h(), snap.lines.len() as f32 * line_h()).into()
 }
 
 /// Texto de lo que se pierde al reiniciar con paneles vivos.
@@ -7619,6 +7914,8 @@ mod tests {
             mouse_sgr: false,
             alt_screen: false,
             portapapeles: None,
+            historia: None,
+            epoca: 0,
         }
     }
 
@@ -9834,6 +10131,144 @@ mod tests {
         assert!(app.loading, "y pide la pantalla con ese desplazamiento");
     }
 
+    /// Panel con 500 líneas de historial (índice absoluto 1000) y una pantalla en vivo de 30 filas «vN»; con
+    /// `guardado`, el historial `[1000 - guardado, 1000)` en la caché, cada fila absoluta n diciendo «hN».
+    fn app_desplazable(guardado: u64) -> App {
+        let filas: Vec<String> = (0..30).map(|r| format!("v{r}")).collect();
+        let lineas: Vec<&str> = filas.iter().map(String::as_str).collect();
+        let mut vivo = snap(&lineas, 80);
+        vivo.scrollback_max = 500;
+        vivo.historia = Some(1000);
+        vivo.gen = 10 << 16;
+        let mut app = App { panes: vec![pane_info(1, "build", Status::Idle)], selected: Some(1), snap: Some(vivo), window: (1200.0, 750.0), escala: 2.0, ..Default::default() };
+        app.snap_gen = Some(10 << 16);
+        app.pointer = Some(Point::new(500.0, 300.0));
+        if guardado > 0 {
+            let a = 1000 - guardado;
+            let tramo = galgo_proto::TramoHistorial {
+                total: 1000,
+                epoca: 0,
+                cols: 80,
+                desde: a,
+                lineas: (a..1000).map(|n| vec![run(&format!("h{n}"))]).collect(),
+                wrapped: vec![false; guardado as usize],
+            };
+            app.historial.insertar(1, tramo, 1000);
+        }
+        app
+    }
+
+    fn fila_texto(s: &Snapshot, r: usize) -> String {
+        s.lines[r].iter().map(|x| x.t.as_str()).collect::<String>().trim_end().to_string()
+    }
+
+    fn trackpad(app: &mut App, puntos: f32) -> Task<Message> {
+        // Llegan píxeles físicos: con escala 2, el doble de los puntos.
+        update(app, Message::Event(Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Pixels { x: 0.0, y: puntos * app.escala } })))
+    }
+
+    /// Con el historial guardado, el trackpad desplaza en local: la vista nueva está ya, sin pedir nada al daemon, y
+    /// lo que no llega a una fila queda como desfase de píxeles con la fila de encima asomando.
+    #[test]
+    fn el_trackpad_desplaza_en_local_y_por_pixel() {
+        let mut app = app_desplazable(200);
+        let lh = line_h();
+        let _ = trackpad(&mut app, 2.0 * lh + lh / 2.0);
+        assert_eq!(app.scroll, 2);
+        assert!((app.scroll_px - lh / 2.0).abs() < 0.05, "media fila de desfase: {}", app.scroll_px);
+        assert!(!app.loading, "no hace falta el daemon");
+        let s = app.snap.as_ref().unwrap();
+        assert_eq!((fila_texto(s, 0), fila_texto(s, 1), fila_texto(s, 2)), ("h998".into(), "h999".into(), "v0".into()));
+        assert_eq!(s.scrollback, 2);
+        let previa = fila_previa(&app).expect("asoma la fila de encima");
+        assert_eq!(previa[0].t, "h997");
+        // La celda bajo el puntero tiene en cuenta el desfase: medio renglón más abajo es aún la misma fila.
+        let (ox, oy) = focus_origin(&app);
+        let p = Point::new(ox + 1.0, oy + lh / 2.0 + 1.0);
+        assert_eq!(grid_cell(&app, p).map(|c| c.0), Some(0));
+        // Volver abajo del todo: la pantalla en vivo, sin desfase.
+        let _ = trackpad(&mut app, -10.0 * lh);
+        assert_eq!((app.scroll, app.scroll_px), (0, 0.0));
+        assert_eq!(fila_texto(app.snap.as_ref().unwrap(), 0), "v0");
+        assert!(app.vivo.is_none());
+    }
+
+    /// La rueda clásica sigue por líneas (WHEEL_LINES por muesca) y sin desfase, también en local.
+    #[test]
+    fn la_rueda_clasica_va_por_lineas() {
+        let mut app = app_desplazable(200);
+        let _ = update(&mut app, Message::Event(Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: 1.0 } })));
+        assert_eq!((app.scroll, app.scroll_px), (WHEEL_LINES as u16, 0.0));
+        assert!(!app.loading);
+        assert_eq!(fila_texto(app.snap.as_ref().unwrap(), 0), "h997");
+    }
+
+    /// Sin historial guardado se pide como antes la vista al daemon, y también el historial que falta.
+    #[test]
+    fn sin_historial_guardado_se_pide_la_vista_y_el_historial() {
+        let mut app = app_desplazable(0);
+        let _ = trackpad(&mut app, 5.0 * line_h());
+        assert_eq!(app.scroll, 5);
+        assert!(app.loading, "la vista desplazada se pide al daemon");
+        assert!(app.historial_en_vuelo, "y el historial alrededor, por adelantado");
+        // Llega el historial: la vista se compone en local aunque la del daemon no haya llegado.
+        let tramo = galgo_proto::TramoHistorial { total: 1000, epoca: 0, cols: 80, desde: 900, lineas: (900..1000).map(|n| vec![run(&format!("h{n}"))]).collect(), wrapped: vec![false; 100] };
+        let _ = update(&mut app, Message::Historial(1, Ok(tramo)));
+        assert_eq!(fila_texto(app.snap.as_ref().unwrap(), 0), "h995");
+    }
+
+    /// Salida nueva mientras se está desplazado: la vista no salta (sube tantas filas como entraron al historial) y
+    /// cuenta las líneas nuevas; «↓ n líneas nuevas» vuelve al final, a la última pantalla.
+    #[test]
+    fn la_salida_en_vivo_no_mueve_la_vista_desplazada() {
+        let mut app = app_desplazable(200);
+        let _ = trackpad(&mut app, 10.0 * line_h());
+        assert_eq!(fila_texto(app.snap.as_ref().unwrap(), 0), "h990");
+        // Entran 5 líneas: la pantalla en vivo nueva tiene índice 1005.
+        let mut nueva = app.vivo.clone().unwrap();
+        nueva.historia = Some(1005);
+        nueva.gen = 11 << 16;
+        nueva.lines[0] = vec![run("nueva")];
+        let _ = update(&mut app, Message::PaneSnapshot(1, Box::new(nueva)));
+        assert_eq!(app.scroll, 15, "la vista sigue en sus líneas");
+        assert_eq!(app.nuevas, 5);
+        assert!(chrome::indicador_nuevas(&app).is_some());
+        // Las filas 1000..1005 aún no están guardadas: se piden (por abajo), y mientras tanto la vista es la del daemon.
+        assert!(app.historial_en_vuelo);
+        let _ = update(&mut app, Message::IrAlFinal);
+        assert_eq!((app.scroll, app.nuevas), (0, 0));
+        assert_eq!(fila_texto(app.snap.as_ref().unwrap(), 0), "nueva", "al final, la última pantalla en vivo");
+        assert!(chrome::indicador_nuevas(&app).is_none());
+    }
+
+    /// Otra época (reflow al cambiar el ancho, historial borrado) invalida lo guardado: no se compone con filas viejas.
+    #[test]
+    fn otra_epoca_no_usa_el_historial_guardado() {
+        let mut app = app_desplazable(200);
+        let _ = trackpad(&mut app, 10.0 * line_h());
+        let mut nueva = app.vivo.clone().unwrap();
+        nueva.epoca = 1;
+        nueva.gen = 12 << 16;
+        let _ = update(&mut app, Message::PaneSnapshot(1, Box::new(nueva)));
+        assert!(app.loading, "la vista se pide al daemon");
+        assert!(app.historial.vacia() || app.historial.epoca == 1);
+        assert_eq!(app.nuevas, 0);
+    }
+
+    /// En la pantalla alternativa (TUIs) la rueda va al programa como antes: flechas, sin desplazar nada.
+    #[test]
+    fn en_pantalla_alternativa_la_rueda_va_al_programa() {
+        let mut app = app_desplazable(200);
+        {
+            let s = app.snap.as_mut().unwrap();
+            s.alt_screen = true;
+            s.scrollback_max = 0;
+        }
+        let _ = trackpad(&mut app, 3.0 * line_h());
+        assert_eq!((app.scroll, app.scroll_px), (0, 0.0));
+        assert!(!app.historial_en_vuelo);
+    }
+
     /// Copiar al seleccionar: un arrastre deja su texto para el portapapeles; un clic sin arrastre o un ajuste apagado no.
     #[test]
     fn copiar_al_seleccionar_solo_tras_arrastrar_y_con_el_ajuste() {
@@ -10108,7 +10543,7 @@ mod render {
 
     fn snap(lines: &[&str], cols: u16) -> Snapshot {
         let run = |t: &str| Run { t: t.into(), fg: galgo_proto::Color::Default, bg: galgo_proto::Color::Default, bold: false, italic: false, underline: false, inverse: false, dim: false, strike: false, blink: false };
-        Snapshot { gen: 0, rows: lines.len() as u16, cols, cursor: (0, 0), cursor_hidden: true, lines: lines.iter().map(|l| vec![run(l)]).collect(), scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None }
+        Snapshot { gen: 0, rows: lines.len() as u16, cols, cursor: (0, 0), cursor_hidden: true, lines: lines.iter().map(|l| vec![run(l)]).collect(), scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0 }
     }
 
     pub fn render(app: &App, (w, h): (u32, u32), path: &std::path::Path) {
@@ -10156,7 +10591,7 @@ mod render {
         let rows = 40u16;
         let mut all = lines;
         while all.len() < rows as usize { all.push(vec![]); }
-        Snapshot { gen: 1, rows, cols, cursor: (1, 52), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None }
+        Snapshot { gen: 1, rows, cols, cursor: (1, 52), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0 }
     }
 
     /// Trabajo de la vista de terminal, en contadores deterministas (no dependen de la carga de la máquina).
@@ -10196,7 +10631,7 @@ mod render {
         let rows = 40u16;
         let mut all = lines;
         while all.len() < rows as usize { all.push(vec![]); }
-        Snapshot { gen: 1, rows, cols, cursor: (3, 23), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None }
+        Snapshot { gen: 1, rows, cols, cursor: (3, 23), cursor_hidden: false, lines: all, scrollback: 0, scrollback_max: 0, bracketed_paste: false, wrapped: vec![], mouse: Default::default(), mouse_sgr: false, alt_screen: false, portapapeles: None, historia: None, epoca: 0 }
     }
 
     fn usage(agent: &str, ctx: f32, cost: f64) -> galgo_usage::PaneUsage {
@@ -10283,6 +10718,8 @@ mod render {
             mouse_sgr: false,
             alt_screen: false,
             portapapeles: None,
+            historia: None,
+            epoca: 0,
         }
     }
 

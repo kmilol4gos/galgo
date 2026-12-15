@@ -89,6 +89,8 @@ mod tests {
             mouse_sgr: false,
             alt_screen: false,
             portapapeles: None,
+            historia: None,
+            epoca: 0,
         }
     }
 
