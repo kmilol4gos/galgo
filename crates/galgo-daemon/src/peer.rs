@@ -2,6 +2,14 @@
 //! solicitud: se deduce del proceso que conectó. Ese proceso pertenece a un panel si su sesión (`getsid`) es el pid
 //! del líder del pty del panel: todo lo que el agente lanza (su shell, la CLI, el MCP) hereda la sesión.
 
+/// El par de este socket corre como el mismo usuario (getpeereid, macOS y Linux). Si no se puede saber, no se acepta.
+pub fn mismo_usuario(fd: std::os::unix::io::RawFd) -> bool {
+    let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
+    // SAFETY: getpeereid escribe en uid/gid, que son variables locales válidas.
+    let r = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+    r == 0 && uid == unsafe { libc::getuid() }
+}
+
 /// Pid del proceso que está al otro extremo de un socket Unix (macOS: `LOCAL_PEERPID`; Linux: `SO_PEERCRED`).
 #[cfg(target_os = "macos")]
 pub fn pid_del_par(fd: std::os::unix::io::RawFd) -> Option<i32> {

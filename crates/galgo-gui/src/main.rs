@@ -551,6 +551,8 @@ struct App {
     edicion_dentro: bool,
     /// Por qué no se guardó el último intento (nombre vacío o repetido); se muestra en el campo.
     aviso_edicion: Option<&'static str>,
+    /// Última vez que una tecla no obtuvo respuesta del daemon (la barra lo avisa unos segundos; no bloquea la ventana).
+    entrada_caida: Option<std::time::Instant>,
     /// Redimensionados vistos pero aún no enviados: panel → (tamaño, desde cuándo se pidió). Solo se envían estables.
     resize_pendiente: std::collections::HashMap<u32, ((u16, u16), std::time::Instant)>,
     /// Paneles cuyo tamaño real ya salió hacia el daemon. Hasta entonces su pantalla (a 140×40 o al tamaño provisional)
@@ -847,6 +849,8 @@ enum Message {
     WatchDown(u32),
     /// Levantar un equipo: el del repo (con confirmación la primera vez) o uno integrado; y su resultado.
     TeamRequested(TeamSource),
+    /// La raíz del repo del equipo, ya buscada en segundo plano (con la fuente y el proyecto de la petición).
+    TeamRootFound(TeamSource, Option<String>, String),
     TeamConfirm,
     TeamCancel,
     TeamLaunched(String, Option<String>, Vec<(String, Result<PaneInfo, String>)>),
@@ -1128,6 +1132,8 @@ enum Message {
     SelectRowAtAlt(usize),
     /// Eco de una tecla: pide solo la pantalla del panel enfocado (B7), sin sondear los demás.
     Echo,
+    /// Una tecla o un pegado no llegó al daemon (plazo vencido o conexión rota). Se avisa discreto; no se reintenta la tecla.
+    EntradaCaida,
     CloseSettings,
     SettingsSection(settings::Section),
     HooksStatus(String),
@@ -1514,6 +1520,24 @@ fn rama_libre(root: &str, base: &str) -> String {
 pub enum TeamSource {
     Repo,
     Preset(usize),
+}
+
+/// Lanza un programa (p. ej. `open`) sin esperar su salida, y recoge su proceso en otro hilo al terminar: no queda como
+/// `<defunct>` ni se bloquea la interfaz.
+fn lanzar_y_olvidar(cmd: &mut std::process::Command) -> std::io::Result<()> {
+    let mut hijo = cmd.spawn()?;
+    std::thread::spawn(move || {
+        let _ = hijo.wait();
+    });
+    Ok(())
+}
+
+/// Carpeta desde la que se busca el equipo: la del integrado (el proyecto enfocado) o la del proyecto del equipo del repo.
+fn cwd_de_equipo(app: &App, source: TeamSource, key: Option<&str>) -> String {
+    match source {
+        TeamSource::Preset(_) => focus_context(app).1.unwrap_or_else(home_dir),
+        TeamSource::Repo => key.and_then(|k| app.explicit.get(k).cloned()).or_else(|| focus_context(app).1).unwrap_or_else(home_dir),
+    }
 }
 
 /// Raíz del repo que contiene `cwd`; si no es un repo, el propio `cwd`.
@@ -2420,9 +2444,47 @@ fn load_screen(id: u32, offset: u16, since: Option<u64>) -> Task<Message> {
 
 /// Envía una petición que no es de teclado (crear, cerrar) fuera del hilo de la interfaz.
 fn send_request(req: Request, to: fn(Result<serde_json::Value, String>) -> Message) -> Task<Message> {
+    // Las teclas (y lo que se pega) van por la cola de entrada, en el orden en que llegan a la interfaz.
+    if matches!(req, Request::Send { .. }) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = canal_entrada().send((req, tx));
+        return Task::perform(async move {
+            let r = tokio::task::spawn_blocking(move || rx.recv()).await.map_err(|e| e.to_string())?;
+            let respuesta = r.map_err(|e| e.to_string())??;
+            como_datos(respuesta)
+        }, move |r| if r.is_err() { Message::EntradaCaida } else { to(r) });
+    }
     Task::perform(async move {
         tokio::task::spawn_blocking(move || request(req)).await.map_err(|e| e.to_string())?
     }, to)
+}
+
+/// Plazo de una tecla: sin respuesta en este tiempo, se avisa y la ventana sigue.
+const PLAZO_ENTRADA: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Una petición de entrada y el canal por el que vuelve su respuesta.
+type PeticionEntrada = (Request, std::sync::mpsc::Sender<Result<galgo_proto::Response, String>>);
+
+/// Hilo de entrada: una sola conexión persistente al daemon para lo que la persona escribe. Las peticiones se atienden
+/// en el orden en que se encolan (las encola la interfaz, en su orden), sin abrir un socket por tecla.
+fn canal_entrada() -> &'static std::sync::mpsc::Sender<PeticionEntrada> {
+    static ENTRADA: std::sync::OnceLock<std::sync::mpsc::Sender<PeticionEntrada>> = std::sync::OnceLock::new();
+    ENTRADA.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<PeticionEntrada>();
+        std::thread::spawn(move || {
+            let mut conexion = client::Persistente::nueva(PLAZO_ENTRADA);
+            for (req, responde) in rx {
+                let r = conexion.request(&req).map_err(|e| format!("{e:#}"));
+                let _ = responde.send(r);
+            }
+        });
+        tx
+    })
+}
+
+/// Datos de una respuesta del daemon, o su error.
+fn como_datos(response: galgo_proto::Response) -> Result<serde_json::Value, String> {
+    if response.ok { Ok(response.data) } else { Err(response.error.unwrap_or_else(|| "Error del daemon".into())) }
 }
 
 fn home_dir() -> String {
@@ -3748,7 +3810,7 @@ async fn watch_once(pane: u32, salida: &mut iced::futures::channel::mpsc::Sender
 /// Abre una URL o una ruta con el visor del sistema (`open`). Un fallo se avisa y no detiene la app.
 fn open_target(objetivo: &str) -> Result<(), String> {
     if objetivo.starts_with("http://") || objetivo.starts_with("https://") {
-        return std::process::Command::new("open").arg(objetivo).spawn().map(|_| ()).map_err(|e| format!("no pude abrir el enlace: {e}"));
+        return lanzar_y_olvidar(std::process::Command::new("open").arg(objetivo)).map_err(|e| format!("no pude abrir el enlace: {e}"));
     }
     let ruta = std::path::Path::new(objetivo);
     let meta = std::fs::metadata(ruta).map_err(|_| format!("no existe: {objetivo}"))?;
@@ -3760,7 +3822,7 @@ fn open_target(objetivo: &str) -> Result<(), String> {
     if comando == "revelar" {
         cmd.arg("-R");
     }
-    cmd.arg(ruta).spawn().map(|_| ()).map_err(|e| format!("no pude abrir {objetivo}: {e}"))
+    lanzar_y_olvidar(cmd.arg(ruta)).map_err(|e| format!("no pude abrir {objetivo}: {e}"))
 }
 
 /// Qué hace Cmd+clic con una ruta: abrir un documento conocido, o mostrarla en el Finder (sin ejecutarla).
@@ -5690,6 +5752,10 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             Some(id) => select(app, id),
             None => Task::none(),
         },
+        Message::EntradaCaida => {
+            app.entrada_caida = Some(std::time::Instant::now());
+            Task::none()
+        }
         Message::Echo => match app.selected {
             // B7: el eco pide solo la pantalla del enfocado; ni el sondeo de los demás paneles ni el redimensionado.
             Some(id) if !app.loading => {
@@ -5829,38 +5895,39 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::TeamRequested(source) => match source {
+        Message::TeamRequested(source) => {
+            let key = focus_key(app);
+            let cwd = cwd_de_equipo(app, source, key.as_deref());
+            // La raíz del repo es un `git` (sincrónico): se busca fuera de la interfaz, y la confirmación llega después.
+            Task::perform(
+                async move { tokio::task::spawn_blocking(move || repo_root(&cwd)).await.map_err(|e| e.to_string()) },
+                move |r| Message::TeamRootFound(source, key.clone(), r.unwrap_or_default()),
+            )
+        }
+        Message::TeamRootFound(source, key, root) => match source {
             TeamSource::Preset(i) => {
                 let Some((_, team)) = team::presets().into_iter().nth(i) else { return Task::none() };
-                let cwd = focus_context(app).1.unwrap_or_else(home_dir);
-                let key = focus_key(app);
-                // review-15 M5: también un integrado se confirma antes de lanzar nada (crea agentes y ramas).
-                let root = repo_root(&cwd);
                 let fp = format!("preset:{i}");
+                // review-15 M5: también un integrado se confirma antes de lanzar nada (crea agentes y ramas).
                 app.team_pending = Some(TeamPending { key, root, team, fp, preset: true });
                 Task::none()
             }
-            TeamSource::Repo => {
-                let key = focus_key(app);
-                let cwd = key.as_deref().and_then(|k| app.explicit.get(k).cloned()).or_else(|| focus_context(app).1).unwrap_or_else(home_dir);
-                let root = repo_root(&cwd);
-                match read_team(&root) {
-                    Err(e) => {
-                        app.error = Some(e);
+            TeamSource::Repo => match read_team(&root) {
+                Err(e) => {
+                    app.error = Some(e);
+                    Task::none()
+                }
+                Ok((text, team)) => {
+                    let fp = team::fingerprint(&text);
+                    if team::trusted(&app.team_trust, &root, &fp) {
+                        launch_team(app, key, root, team)
+                    } else {
+                        // La primera vez (o si cambió): el equipo se muestra y no se lanza nada hasta confirmar.
+                        app.team_pending = Some(TeamPending { key, root, team, fp, preset: false });
                         Task::none()
                     }
-                    Ok((text, team)) => {
-                        let fp = team::fingerprint(&text);
-                        if team::trusted(&app.team_trust, &root, &fp) {
-                            launch_team(app, key, root, team)
-                        } else {
-                            // La primera vez (o si cambió): el equipo se muestra y no se lanza nada hasta confirmar.
-                            app.team_pending = Some(TeamPending { key, root, team, fp, preset: false });
-                            Task::none()
-                        }
-                    }
                 }
-            }
+            },
         },
         Message::TeamConfirm => {
             let Some(p) = app.team_pending.take() else { return Task::none() };
@@ -6571,7 +6638,7 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
         }
         Message::MostrarEnFinder(ruta) => {
             app.menu = None;
-            let _ = std::process::Command::new("open").arg("-R").arg(&ruta).spawn();
+            let _ = lanzar_y_olvidar(std::process::Command::new("open").arg("-R").arg(&ruta));
             Task::none()
         }
         Message::BarraClicProyecto(nombre, id) => {
@@ -9096,7 +9163,7 @@ mod tests {
         app.panes = vec![p];
         app.layouts.sync_nombrado(&pane_nombres(&app));
         app.selected = Some(1);
-        let _ = update(&mut app, Message::TeamRequested(TeamSource::Repo));
+        let _ = pedir_equipo(&mut app, TeamSource::Repo);
         assert!(app.team_pending.is_some(), "la primera vez se pide confirmación");
         assert!(app.explicit.is_empty(), "sin confirmar, no se crea nada");
         let _ = update(&mut app, Message::TeamConfirm);
@@ -9108,9 +9175,16 @@ mod tests {
         assert!(app.inflight.contains(&"jefe".to_string()) && app.inflight.contains(&"codex".to_string()));
         // Segunda vez, mismo archivo: ya es de confianza y no pide nada.
         app.inflight.clear();
-        let _ = update(&mut app, Message::TeamRequested(TeamSource::Repo));
+        let _ = pedir_equipo(&mut app, TeamSource::Repo);
         assert!(app.team_pending.is_none(), "un equipo de confianza se lanza directo");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Lo que hace `Message::TeamRequested` tras buscar la raíz: los tests no ejecutan la tarea, la resuelven aquí.
+    fn pedir_equipo(app: &mut App, source: TeamSource) -> Task<Message> {
+        let key = focus_key(app);
+        let root = repo_root(&cwd_de_equipo(app, source, key.as_deref()));
+        update(app, Message::TeamRootFound(source, key, root))
     }
 
     /// Un resultado de lanzamiento arma el layout del equipo: el manager a la izquierda y el foco en él.
@@ -9236,7 +9310,7 @@ mod tests {
         app.panes = vec![p];
         app.layouts.sync_nombrado(&pane_nombres(&app));
         app.selected = Some(1);
-        let _ = update(&mut app, Message::TeamRequested(TeamSource::Preset(0)));
+        let _ = pedir_equipo(&mut app, TeamSource::Preset(0));
         assert!(app.team_pending.as_ref().is_some_and(|t| t.preset), "un integrado pide confirmación");
         assert!(app.explicit.is_empty(), "sin confirmar, no lanza nada");
         let _ = update(&mut app, Message::TeamConfirm);

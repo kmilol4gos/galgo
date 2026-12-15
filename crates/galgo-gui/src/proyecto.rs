@@ -170,6 +170,10 @@ pub fn menu_lista(app: &App, m: Menu, sel: usize) -> Element<'static, Message> {
 /// Avisos del workspace que se ve en galgo, para la barra inferior: van en su propio sitio (no encima de la terminal)
 /// y no cambian el tamaño de la terminal al aparecer o irse.
 pub fn aviso(app: &App) -> Option<Element<'static, Message>> {
+    // La terminal no contestó a una tecla hace poco: se dice, sin tocar nada más (lo escrito no se reenvía solo).
+    if app.entrada_caida.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)) {
+        return Some(text("el daemon no contesta a lo que escribes; reintenta en un momento").size(theme::SMALL_SIZE).color(theme::bloqueado()).into());
+    }
     // Un nombre vacío o repetido mientras se renombra: la explicación va aquí (el campo solo cambia de color).
     if let Some(motivo) = app.aviso_edicion {
         return Some(text(motivo.to_string()).size(theme::SMALL_SIZE).color(theme::bloqueado()).into());

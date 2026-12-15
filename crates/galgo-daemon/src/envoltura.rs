@@ -20,6 +20,17 @@ pub fn zshenv() -> String {
         .to_string()
 }
 
+/// `.zprofile` / `.zlogin` de galgo: cargan los del usuario. Son de login (el panel arranca como `zsh -l`): sin ellos no
+/// corren `path_helper` de /etc/zprofile ni el `brew shellenv` de `~/.zprofile`, y el PATH sale distinto que en Terminal.
+pub fn de_usuario(nombre: &str) -> String {
+    format!(
+        "# galgo: archivo generado al arrancar el panel; no editar (se regenera).\n\
+         _galgo_usuario=\"${{GALGO_ZDOTDIR_USUARIO:-$HOME}}\"\n\
+         [[ -r \"$_galgo_usuario/{nombre}\" ]] && source \"$_galgo_usuario/{nombre}\"\n\
+         unset _galgo_usuario\n"
+    )
+}
+
 /// `.zshrc` de galgo: carga el del usuario, devuelve `ZDOTDIR` a su valor y define los envoltorios de claude, pi y opencode.
 pub fn zshrc(galgo: &str) -> String {
     let galgo = zsh_quote(galgo);
@@ -75,6 +86,8 @@ pub fn escribir(runtime: &Path, id: u32, galgo: &str) -> std::io::Result<PathBuf
     let dir = runtime.join("zdot").join(id.to_string());
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join(".zshenv"), zshenv())?;
+    std::fs::write(dir.join(".zprofile"), de_usuario(".zprofile"))?;
+    std::fs::write(dir.join(".zlogin"), de_usuario(".zlogin"))?;
     std::fs::write(dir.join(".zshrc"), zshrc(galgo))?;
     Ok(dir)
 }
@@ -120,6 +133,33 @@ mod tests {
         let dir = escribir(&base, 7, "/g").unwrap();
         assert!(dir.ends_with("zdot/7"));
         assert!(std::fs::read_to_string(dir.join(".zshenv")).unwrap().contains("GALGO_ZDOTDIR_USUARIO"));
+        assert!(std::fs::read_to_string(dir.join(".zprofile")).unwrap().contains("source \"$_galgo_usuario/.zprofile\""));
+        assert!(std::fs::read_to_string(dir.join(".zlogin")).unwrap().contains("source \"$_galgo_usuario/.zlogin\""));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Un shell de login de galgo carga el PATH que pone el `.zprofile` del usuario (como en Terminal), y el de
+    /// `ZDOTDIR` del panel no lo pisa. Usa un HOME temporal: no toca el del usuario.
+    #[test]
+    fn el_zprofile_del_usuario_llega_al_shell_de_login() {
+        if !std::path::Path::new("/bin/zsh").exists() { return; }
+        let base = std::env::temp_dir().join(format!("galgo-zprof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".zprofile"), "export GALGO_PRUEBA_LOGIN=desde-zprofile\n").unwrap();
+        let dir = escribir(&base.join("rt"), 9, "/g").unwrap();
+        let out = std::process::Command::new("/bin/zsh")
+            .args(["-l", "-i", "-c", "echo $GALGO_PRUEBA_LOGIN"])
+            .env_clear()
+            .env("HOME", &home)
+            .env("ZDOTDIR", &dir)
+            .env("GALGO_ZDOTDIR_USUARIO", "")
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let texto = String::from_utf8_lossy(&out.stdout);
+        assert!(texto.contains("desde-zprofile"), "salida: {texto:?} / err: {:?}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -43,7 +43,8 @@ impl Agent {
     /// Comando que ejecuta el panel. El shell es el del usuario.
     pub fn command(self, shell: &str) -> Vec<String> {
         match self {
-            Agent::Shell => vec![shell.to_string()],
+            // Shell de login (`-l`), como Terminal o iTerm: carga el PATH del usuario (path_helper, brew shellenv, .zprofile).
+            Agent::Shell => vec![shell.to_string(), "-l".to_string()],
             other => vec![other.label().to_string()],
         }
     }
@@ -180,7 +181,7 @@ mod tests {
         assert_eq!(Agent::Codex.command_with("/bin/zsh", Some("gpt-5.5")), vec!["codex", "-m", "gpt-5.5"]);
         assert_eq!(Agent::Claude.command_with("/bin/zsh", None), vec!["claude"]);
         assert!(Agent::Shell.models().is_empty());
-        assert_eq!(Agent::Shell.command_with("/bin/zsh", Some("x")), vec!["/bin/zsh"]);
+        assert_eq!(Agent::Shell.command_with("/bin/zsh", Some("x")), vec!["/bin/zsh", "-l"]);
         // B6: opencode no acepta modelo en su comando principal; no se le pasa un flag inventado.
         assert_eq!(Agent::OpenCode.command_with("/bin/zsh", Some("x")), vec!["opencode"]);
     }
@@ -199,7 +200,7 @@ mod tests {
         match shell_request("shell", "/bin/zsh", "/Users/x/proyecto", None, 40, 140) {
             Request::Spawn { name, cmd, cwd, workspace, manager, .. } => {
                 assert_eq!(name, "shell");
-                assert_eq!(cmd, vec!["/bin/zsh"]);
+                assert_eq!(cmd, vec!["/bin/zsh", "-l"]);
                 assert_eq!(cwd.as_deref(), Some("/Users/x/proyecto"));
                 assert_eq!(workspace, None);
                 assert_eq!(manager, None);
@@ -215,7 +216,7 @@ mod tests {
         assert_eq!(Agent::Codex.command("/bin/zsh"), vec!["codex"]);
         assert_eq!(Agent::Pi.command("/bin/zsh"), vec!["pi"]);
         assert_eq!(Agent::OpenCode.command("/bin/zsh"), vec!["opencode"]);
-        assert_eq!(Agent::Shell.command("/bin/zsh"), vec!["/bin/zsh"]);
+        assert_eq!(Agent::Shell.command("/bin/zsh"), vec!["/bin/zsh", "-l"], "el shell del panel es de login");
         match spawn_request("claude-2", Agent::Claude.command("/bin/zsh"), "/x", Some("repo/main".into()), 40, 140) {
             Request::Spawn { name, cmd, workspace, .. } => {
                 assert_eq!(name, "claude-2");

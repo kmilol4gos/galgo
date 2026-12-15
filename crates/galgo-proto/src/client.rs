@@ -86,6 +86,102 @@ pub fn request(req: &Request) -> Result<Response> {
     Ok(serde_json::from_str(&reply)?)
 }
 
+/// Conexión reutilizada para muchas solicitudes seguidas en orden (las teclas de una ventana). Antes, cada tecla abría un
+/// socket nuevo y esperaba su respuesta sin plazo. El daemon atiende varias líneas por conexión, así que esto vale también
+/// con un daemon anterior.
+///
+/// Reglas: un fallo al escribir o un cierre antes de la primera respuesta reconecta y reintenta una vez (la solicitud no
+/// llegó). Un plazo vencido no se reintenta (el daemon puede haberla procesado) y cierra la conexión: su respuesta
+/// tardía no debe contestar a la solicitud siguiente.
+pub struct Persistente {
+    conn: Option<BufReader<UnixStream>>,
+    plazo: Duration,
+}
+
+impl Persistente {
+    pub fn nueva(plazo: Duration) -> Self {
+        Persistente { conn: None, plazo }
+    }
+
+    pub fn request(&mut self, req: &Request) -> Result<Response> {
+        let mut line = serde_json::to_string(req)?;
+        line.push('\n');
+        for intento in 0..2 {
+            if self.conn.is_none() {
+                let s = connect()?;
+                s.set_read_timeout(Some(self.plazo))?;
+                s.set_write_timeout(Some(self.plazo))?;
+                self.conn = Some(BufReader::new(s));
+            }
+            let conn = self.conn.as_mut().expect("conexión recién abierta");
+            if let Err(e) = conn.get_mut().write_all(line.as_bytes()) {
+                self.conn = None;
+                if intento == 0 {
+                    continue;
+                }
+                bail!("no pude escribir en el daemon: {e}");
+            }
+            let mut reply = String::new();
+            match conn.read_line(&mut reply) {
+                Ok(0) => {
+                    // El daemon cerró esta conexión (se reinició): la solicitud no tuvo respuesta, se reintenta una vez.
+                    self.conn = None;
+                    if intento == 0 {
+                        continue;
+                    }
+                    bail!("el daemon cerró la conexión sin responder");
+                }
+                Ok(_) => return Ok(serde_json::from_str(&reply)?),
+                Err(e) => {
+                    self.conn = None;
+                    bail!("el daemon no respondió en {} ms: {e}", self.plazo.as_millis());
+                }
+            }
+        }
+        bail!("el daemon no respondió")
+    }
+}
+
+#[cfg(test)]
+mod persistente_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// Un servidor de juguete que contesta cada línea con `ok` y cuenta las conexiones abiertas. Las solicitudes van
+    /// por la misma conexión: un cliente persistente no abre una por solicitud.
+    fn servidor(ruta: std::path::PathBuf, conexiones: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let l = UnixListener::bind(&ruta).unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                conexiones.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut w = s.try_clone().unwrap();
+                    for _linea in BufReader::new(s).lines().map_while(Result::ok) {
+                        let _ = w.write_all(b"{\"ok\":true,\"data\":null}\n");
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn varias_solicitudes_usan_una_sola_conexion() {
+        let dir = std::env::temp_dir().join(format!("galgo-persist-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ruta = dir.join("s.sock");
+        let _ = std::fs::remove_file(&ruta);
+        let n = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        servidor(ruta.clone(), std::sync::Arc::clone(&n));
+        std::env::set_var("GALGO_SOCKET", &ruta);
+        let mut c = Persistente::nueva(Duration::from_secs(2));
+        for _ in 0..20 {
+            assert!(c.request(&Request::Retirar).is_ok());
+        }
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1, "veinte solicitudes, una conexión");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 #[cfg(test)]
 mod ruta_tests {
     use super::ruta_galgod;
