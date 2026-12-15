@@ -34,6 +34,18 @@ orden() { echo "$*" >> "$T/ordenes"; }
 "$G" spawn alfa-agente --workspace alfa --cwd "$T/d/alfa" -- bash --norc >/dev/null
 "$G" spawn alfa-revision --workspace alfa --cwd "$T/d/alfa" -- bash --norc >/dev/null
 "$G" spawn beta-agente --workspace beta --cwd "$T/d/beta" -- bash --norc >/dev/null
+# Proyectos explícitos (píldora de proyecto): alfa y beta, con su carpeta.
+python3 - "$T" "$T/d" <<'PY'
+import json, sys
+t, d = sys.argv[1], sys.argv[2]
+ws = [
+  {"key": "alfa", "explicit": True, "folder": d + "/alfa", "active": 0,
+   "tabs": [{"focus": "alfa-agente", "tree": {"leaf": "alfa-agente"}, "orden": 0}, {"focus": "alfa-revision", "tree": {"leaf": "alfa-revision"}, "orden": 1}]},
+  {"key": "beta", "explicit": True, "folder": d + "/beta", "active": 0,
+   "tabs": [{"focus": "beta-agente", "tree": {"leaf": "beta-agente"}, "orden": 0}]},
+]
+json.dump({"workspaces": {"pestanas": 1, "workspaces": ws, "foco": "alfa-agente"}}, open(f"{t}/gui-prefs.json", "w"))
+PY
 sleep 2
 env GALGO_SOCKET="$T/g.sock" HOME="$T/h" GALGO_GUI_ORDENES="$T/ordenes" "$GUI" > "$T/gui.log" 2>&1 &
 P=$!
@@ -46,7 +58,7 @@ for tema in "" "catppuccin-latte"; do
   orden "texto revisión"; foto "panel-$sfx-escrito" 2
   orden "tecla enter"; sleep 2
   orden "renombrar-proyecto alfa"; foto "proyecto-$sfx-entrar" 2
-  orden "texto beta"; foto "proyecto-$sfx-repetido" 2
+  orden "texto beta"; sleep 1; orden "tecla enter"; foto "proyecto-$sfx-repetido" 2
   orden "tecla esc"; sleep 1
 done
 echo "listo: $SALIDA"

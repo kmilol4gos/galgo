@@ -32,9 +32,10 @@ pub fn validar_papel(nuevo: &str) -> Result<String, &'static str> {
     Ok(limpio)
 }
 
-/// Campo de edición: el texto con su cursor (o seleccionado, si `seleccion`), dentro de un borde de acento de alto
-/// fijo. El aviso (si lo hay) va a la derecha, en el mismo alto: la fila no cambia de tamaño. `dentro` avisa al
-/// entrar y salir del puntero, para que un clic fuera guarde y uno dentro no.
+/// Campo de edición: el texto con su cursor (o seleccionado, si `seleccion`), dentro de un borde de alto fijo. Con
+/// `aviso` (nombre vacío o repetido) el borde y el texto pasan al color de bloqueo; la explicación la da la barra
+/// (`proyecto::aviso`), porque dentro de la píldora no cabe sin partirse. `dentro` avisa al entrar y salir del
+/// puntero, para que un clic fuera guarde y uno dentro no.
 pub fn campo<'a, M: Clone + 'a>(
     texto: &str,
     tam: f32,
@@ -44,27 +45,27 @@ pub fn campo<'a, M: Clone + 'a>(
     dentro: M,
     fuera: M,
 ) -> Element<'a, M> {
-    let cursor = text("▏").size(tam).color(theme::acento());
+    let color = if aviso.is_some() { theme::bloqueado() } else { theme::texto() };
+    // Cursor: una barra fina dibujada (un glifo «▏» sale rayado según la fuente).
+    let cursor = container("").width(Length::Fixed(1.5)).height(Length::Fixed(tam * 1.2)).style(|_| container::Style { background: Some(Background::Color(theme::acento())), ..Default::default() });
     let cuerpo: Element<'a, M> = if seleccion && !texto.is_empty() {
-        container(text(texto.to_string()).size(tam).color(theme::texto()))
+        container(text(texto.to_string()).size(tam).color(color))
             .padding([0, 2])
             .style(|_| container::Style { background: Some(Background::Color(theme::seleccion())), ..Default::default() })
             .into()
     } else {
-        row![text(texto.to_string()).size(tam).color(theme::texto()).wrapping(iced::widget::text::Wrapping::None), cursor].align_y(Alignment::Center).into()
+        row![text(texto.to_string()).size(tam).color(color).wrapping(iced::widget::text::Wrapping::None), cursor].align_y(Alignment::Center).into()
     };
-    let mut fila = row![cuerpo].spacing(6).align_y(Alignment::Center).width(Length::Fill);
-    if let Some(a) = aviso {
-        fila = fila.push(text(a.to_string()).size((tam - 2.0).max(9.0)).color(theme::bloqueado()).wrapping(iced::widget::text::Wrapping::None));
-    }
+    let fila = row![cuerpo].spacing(6).align_y(Alignment::Center).width(Length::Fill);
+    let borde = if aviso.is_some() { theme::bloqueado() } else { theme::acento() };
     let caja = container(fila)
         .padding([0, 6])
         .height(Length::Fixed(alto))
         .width(Length::Fill)
         .align_y(iced::alignment::Vertical::Center)
-        .style(|_| container::Style {
+        .style(move |_| container::Style {
             background: Some(Background::Color(theme::fondo())),
-            border: Border { color: theme::acento(), width: 1.0, radius: 5.0.into() },
+            border: Border { color: borde, width: 1.0, radius: 5.0.into() },
             ..Default::default()
         });
     mouse_area(caja).on_enter(dentro).on_exit(fuera).into()
