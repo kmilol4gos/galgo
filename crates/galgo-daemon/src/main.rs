@@ -12,6 +12,7 @@ mod terminales;
 mod propuestas;
 mod reanudar;
 mod retomar;
+mod sesiones;
 mod usage;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -203,8 +204,11 @@ struct Retomable {
     session_id: String,
     argv: Vec<String>,
     orquestado: bool,
-    /// claude | pi | opencode.
+    /// claude | codex | pi | opencode.
     agente: String,
+    /// El id lo fijó galgo al lanzar (`--session-id`, Claude y PI): si el agente no llegó a escribir nada, se abre con el
+    /// mismo id y no se pierde nada.
+    fijada: bool,
 }
 
 struct Pane {
@@ -286,6 +290,16 @@ struct Pane {
     session_agente: Option<String>,
     /// Sesión que se puede retomar tras un reinicio (ver `Retomable`).
     retomable: Option<Retomable>,
+    /// El id de sesión lo fijó galgo al lanzar (`--session-id`): ver `Retomable::fijada`. Se guarda.
+    sesion_fijada: bool,
+    /// El id de sesión lo dio el propio agente (hook, extensión, plugin): manda sobre lo que se deduce de sus ficheros.
+    /// Solo en memoria.
+    sesion_por_hook: bool,
+    /// Proceso del agente al que corresponde `session_id` (detectada por sus ficheros). Solo en memoria.
+    agente_pid: Option<i32>,
+    /// Por qué no se pudo retomar solo tras el reinicio (sin sesión conocida, o ya no está). Lo muestra la GUI en el
+    /// fantasma, con «Abrir nuevo» y «Elegir sesión…». Solo en memoria.
+    motivo_sin_sesion: Option<String>,
     /// Su agente sigue en marcha: visto en primer plano hace menos de `AGENTE_VIGENTE` (lo muestrea `tick`). Se guarda;
     /// tras un reinicio solo se reanudan solos los que lo tenían (no los que la persona cerró).
     agente_en_marcha: bool,
@@ -421,6 +435,17 @@ impl Pane {
         self.prompt_libre.load(Ordering::SeqCst)
     }
 
+    /// La shell del panel espera una orden, para escribir la de retomar: su prompt (de cualquier forma: `%`, `$`, `❯`,
+    /// `usuario@host dir %`…) con el cursor detrás y nada escrito, y la persona sin teclear hace poco. `prompt_libre`
+    /// solo vale para el prompt de un agente (un `>` solo): con él, una shell con `%` nunca se retomaba.
+    fn shell_libre_para_retomar(&self) -> bool {
+        if self.ultima_entrada.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return false;
+        }
+        let sc = self.screen.lock().unwrap_or_else(|e| e.into_inner());
+        self.linea_de_prompt_libre() || linea_de_shell_libre(sc.screen())
+    }
+
     /// Compuerta única para entregar trabajo del daemon (una tarea o un resultado): hooks, sin estar caído, turno
     /// terminado con su gracia, sin teclear hace poco, en el mismo proceso que terminó el turno y con el prompt libre.
     fn libre_para_entrega(&self, ahora: Instant) -> bool {
@@ -520,6 +545,10 @@ impl Pane {
             claude_argv: None,
             session_agente: None,
             retomable: None,
+            sesion_fijada: false,
+            sesion_por_hook: false,
+            agente_pid: None,
+            motivo_sin_sesion: None,
             agente_en_marcha: false,
             agente_visto: None,
             hooked: false,
@@ -612,6 +641,8 @@ const TOPE_POR_PAR_HORA: usize = 20;
 
 #[derive(Default)]
 struct State {
+    /// Cómo va (o fue) la reanudación tras el último arranque del daemon. Solo en memoria; lo muestra la GUI.
+    resumen_reanudar: Option<reanudar::Resumen>,
     /// Propuestas de agentes (solo en memoria: no sobreviven un reinicio). Ver `propuestas.rs`.
     propuestas: Vec<propuestas::Propuesta>,
     next_propuesta: u64,
@@ -805,6 +836,37 @@ fn archivos_cambiados(cwd: &str) -> Vec<String> {
 }
 
 impl State {
+    /// Anota la sesión que el agente de un panel tiene en uso. `por_hook`: la dio el propio agente (hook, extensión,
+    /// plugin), y manda sobre lo deducido de sus ficheros. Cambiar de agente olvida la orden y la sesión del anterior.
+    /// Devuelve si cambió algo (y entonces se guarda).
+    fn anotar_sesion(&mut self, id: u32, agente: sesiones::Agente, sesion: &str, por_hook: bool) -> bool {
+        if !sesiones::id_valido(agente, sesion) {
+            return false;
+        }
+        let Some(p) = self.panes.get_mut(&id) else { return false };
+        let mismo_agente = p.session_agente.as_deref() == Some(agente.nombre());
+        if !por_hook && mismo_agente && p.sesion_por_hook {
+            return false;
+        }
+        if !mismo_agente {
+            p.session_agente = Some(agente.nombre().into());
+            p.sesion_por_hook = false;
+            p.sesion_fijada = false;
+            if p.claude_argv.as_deref().and_then(sesiones::agente_de_argv).map(|(a, _)| a) != Some(agente) {
+                p.claude_argv = None;
+            }
+        }
+        p.sesion_por_hook |= por_hook;
+        if p.session_id.as_deref() == Some(sesion) {
+            return !mismo_agente;
+        }
+        // Otra sesión (`/clear`, `/new`, `/resume`): ya no es la que fijó galgo al lanzar.
+        p.session_id = Some(sesion.to_string());
+        p.sesion_fijada = false;
+        self.touch();
+        true
+    }
+
     /// Un panel espera a sus subtareas si tiene tareas delegadas abiertas en destinos que sí pueden recibirlas (vivos y
     /// con hooks). Una subtarea que nunca llegará (destino sin hooks o muerto) no cuenta: de esa sí hay que avisar.
     /// Un resultado sin confirmar de una subtarea que ESTE panel delegó también cuenta, pero solo si el panel la va a
@@ -1536,6 +1598,10 @@ impl State {
         pane.retomable = g.retomable.clone();
         pane.session_id = g.session_id.clone();
         pane.claude_argv = g.claude_argv.clone();
+        // Sin esto el agente se perdía al retomar y, en el siguiente reinicio, un PI o un OpenCode se buscaban como Claude.
+        pane.session_agente = g.session_agente.clone();
+        pane.sesion_fijada = g.sesion_fijada;
+        pane.motivo_sin_sesion = g.motivo_sin_sesion.clone();
         pane.creado_por_propuesta |= g.creado_por_propuesta;
         let mut inherited = 0;
         if inherit {
@@ -1629,6 +1695,8 @@ impl State {
             frenado: self.vueltas_de(&p.workspace) >= tope_vueltas(),
             resultado_pendiente: p.inbox.iter().find(|m| !m.acked).map(|m| format!("{} {}: {}", m.from_name, verb(m.kind), m.summary)),
             retomable: p.retomable.is_some(),
+            retomar_agente: p.retomable.as_ref().map(|r| r.agente.clone()),
+            retomar_motivo: p.retomable.as_ref().and(p.motivo_sin_sesion.clone()),
             resuelto_para_agente: p.orquestador
                 && p.status == Status::Done
                 && self
@@ -1643,33 +1711,50 @@ impl State {
     }
 }
 
-/// Qué escribir al retomar: la sesión guardada si existe (`sesion`), o un agente nuevo en la misma carpeta con aviso.
+/// Qué escribir al retomar: la orden, la sesión que abre (si la hay) y si queda fijada por galgo.
 struct PlanRetoma {
     argv: Vec<String>,
     orquestado: bool,
+    agente: String,
     sesion: Option<String>,
-    aviso: Option<String>,
+    fijada: bool,
 }
 
-/// Decide la orden de retoma (sin tocar nada). `existe`: la sesión guardada se encontró en su agente.
-fn plan_de_retoma(nombre: &str, guardado: Option<Retomable>, argv_claude: Option<Vec<String>>, nueva: bool, existe: bool) -> Result<PlanRetoma> {
-    const SIN_SESION: &str = "sesión anterior no disponible: se abrió un agente nuevo en la misma carpeta";
-    match (guardado, nueva) {
-        (Some(r), false) if !r.session_id.is_empty() && existe => {
-            let argv = retomar::argv_retomar_agente(&r.agente, &r.argv, &r.session_id).map_err(|e| anyhow!(e))?;
-            Ok(PlanRetoma { argv, orquestado: r.orquestado, sesion: Some(r.session_id), aviso: None })
+/// Lo que se retoma: la sesión elegida o la guardada, si sigue en disco (`existe`). Si no está y galgo la había fijado al
+/// lanzar (Claude o PI que no llegaron a escribir nada), se abre con el mismo id: no se pierde nada. En otro caso es un
+/// error «sin sesión para retomar»: antes se abría en silencio un agente nuevo vacío con el mismo nombre, y la persona
+/// creía haber recuperado su sesión. Con `nueva`, un agente nuevo con los mismos argumentos (Claude y PI con id fijado).
+fn plan_de_retoma(nombre: &str, guardado: Option<Retomable>, argv_claude: Option<Vec<String>>, nueva: bool, elegida: Option<String>, existe: bool) -> Result<PlanRetoma> {
+    use sesiones::Agente;
+    let r = match guardado {
+        Some(r) => r,
+        None => {
+            let argv = argv_claude.ok_or_else(|| anyhow!("{nombre} no tiene un agente que retomar"))?;
+            let agente = sesiones::agente_de_argv(&argv).map(|(a, _)| a.nombre().to_string()).ok_or_else(|| anyhow!("{nombre} no tiene un agente que retomar"))?;
+            Retomable { session_id: String::new(), argv, orquestado: true, agente, fijada: false }
         }
-        // Sin id, o con una sesión que ya no está: un agente nuevo en la misma carpeta, con aviso (nunca una shell muda).
-        (Some(r), false) => Ok(PlanRetoma { argv: r.argv, orquestado: false, sesion: None, aviso: Some(SIN_SESION.into()) }),
-        (None, false) => bail!("{nombre} no tiene una sesión conocida: puedes abrir una nueva"),
-        (r, true) => {
-            let argv = match r {
-                Some(r) => r.argv,
-                None => argv_claude.ok_or_else(|| anyhow!("no hay argumentos guardados para {nombre}"))?,
-            };
-            Ok(PlanRetoma { argv, orquestado: true, sesion: None, aviso: None })
-        }
+    };
+    let a = Agente::de(&r.agente).ok_or_else(|| anyhow!("agente desconocido: {}", r.agente))?;
+    if nueva {
+        let limpio = sesiones::sin_sesion(a, &r.argv);
+        // Claude y PI aceptan el id desde el arranque: así se sabe su sesión aunque no lleguen a avisar.
+        return Ok(match a {
+            Agente::Claude | Agente::Pi => {
+                let id = retomar::uuid_nuevo();
+                let argv = sesiones::orden_retomar(a, &limpio, &id, false).map_err(|e| anyhow!(e))?;
+                PlanRetoma { argv, orquestado: r.orquestado, agente: r.agente, sesion: Some(id), fijada: true }
+            }
+            _ => PlanRetoma { argv: limpio, orquestado: r.orquestado, agente: r.agente, sesion: None, fijada: false },
+        });
     }
+    let elegida_por_persona = elegida.is_some();
+    let id = elegida.or_else(|| Some(r.session_id.clone()).filter(|s| !s.is_empty())).ok_or_else(|| anyhow!("{nombre}: sin sesión para retomar (no se supo qué sesión de {} tenía)", r.agente))?;
+    let fijada = !elegida_por_persona && r.fijada && !existe;
+    if !existe && !fijada {
+        bail!("{nombre}: sin sesión para retomar (la sesión {id} de {} ya no está)", r.agente);
+    }
+    let argv = sesiones::orden_retomar(a, &r.argv, &id, existe).map_err(|e| anyhow!("{nombre}: {e}"))?;
+    Ok(PlanRetoma { argv, orquestado: r.orquestado, agente: r.agente, sesion: Some(id), fijada })
 }
 
 struct Daemon {
@@ -2171,6 +2256,24 @@ fn prompt_libre_de(s: &vt100::Screen) -> bool {
     })
 }
 
+/// Caracteres con los que acaba el prompt de una shell (zsh, bash, fish, starship, oh-my-zsh…).
+const FINALES_DE_SHELL: [char; 8] = ['%', '$', '#', '>', '❯', '›', '➜', 'λ'];
+
+/// La línea del cursor es el prompt de una shell sin nada escrito: cursor visible, nada tras él y lo de antes acaba en
+/// un carácter de prompt.
+fn linea_de_shell_libre(s: &vt100::Screen) -> bool {
+    if s.hide_cursor() {
+        return false;
+    }
+    let (fila, col) = s.cursor_position();
+    let (_, cols) = s.size();
+    let antes = s.contents_between(fila, 0, fila, col);
+    if !antes.trim_end().chars().last().is_some_and(|c| FINALES_DE_SHELL.contains(&c)) {
+        return false;
+    }
+    (col..cols.get()).all(|c| s.cell(fila, c).is_none_or(|celda| celda.contents().trim().is_empty() || celda.dim()))
+}
+
 /// Una ruta de ejecutable es la de un agente conocido (`…/claude/versions/2.0.50`, `…/bin/codex`).
 fn es_agente_ruta(ruta: &str) -> bool {
     ruta.split('/').any(|c| c == "claude" || c == "codex")
@@ -2625,6 +2728,10 @@ impl Daemon {
             claude_argv: None,
             session_agente: None,
             retomable: None,
+            sesion_fijada: false,
+            sesion_por_hook: false,
+            agente_pid: None,
+            motivo_sin_sesion: None,
             agente_en_marcha: false,
             agente_visto: None,
             hooked: false,
@@ -3097,6 +3204,7 @@ impl Daemon {
             | Request::Resize { pane, .. }
             | Request::Watch { pane, .. }
             | Request::Kill { pane, .. }
+            | Request::SesionesRecientes { pane }
             | Request::Worktree { pane, .. } => alcance(pane)?,
             Request::SetWorkspace { panes, .. } => {
                 for pane in panes {
@@ -3145,15 +3253,12 @@ impl Daemon {
                         (cwd, workspace)
                     }
                 };
-                // PI y OpenCode: su sesión se fija al arrancar (`--session-id` / `--session`) y se retoma con la misma orden.
+                // PI: su sesión se fija al arrancar (`--session-id`) y se conoce desde el principio. OpenCode no: ignora el id
+                // que se le da con `--session` y crea el suyo, así que su sesión la avisa su plugin (o se lee de su base).
                 let (cmd, sesion_fijada) = match retomar::programa_base(&cmd) {
                     "pi" => {
                         let (c, id) = retomar::argv_con_id_pi(&cmd);
                         (c, Some((id, "pi")))
-                    }
-                    "opencode" => {
-                        let (c, id) = retomar::argv_con_id_opencode(&cmd);
-                        (c, Some((id, "opencode")))
                     }
                     _ => (cmd, None),
                 };
@@ -3172,7 +3277,8 @@ impl Daemon {
                     if let Some((sid, agente)) = sesion_fijada {
                         p.session_id = Some(sid);
                         p.session_agente = Some(agente.into());
-                        p.claude_argv = Some(argv_guardado.clone());
+                        p.sesion_fijada = true;
+                        p.claude_argv = Some(retomar::sin_id_pi(&argv_guardado));
                     }
                 }
                 st.touch();
@@ -3625,12 +3731,10 @@ impl Daemon {
                             }
                         }
                     }
-                    // El id de sesión de Claude llega con su hook: se guarda para poder retomarla.
-                    if let Some(s) = source.as_ref().filter(|s| s.agent == "claude").and_then(|s| s.session_id.clone()) {
-                        if let Some(p) = st.panes.get_mut(&id) {
-                            p.session_id = Some(s);
-                            p.session_agente = Some("claude".into());
-                        }
+                    // El id de la sesión en uso llega con cada hook (Claude, Codex, PI, OpenCode), también tras `/clear`,
+                    // `/new` o `/resume`: se guarda en cuanto se conoce para poder retomarla. Antes solo el de Claude.
+                    if let Some((a, s)) = source.as_ref().and_then(|s| Some((sesiones::Agente::de(&s.agent)?, s.session_id.clone()?))) {
+                        st.anotar_sesion(id, a, &s, true);
                     }
                     if let Some(t) = texto_hook {
                         let p = st.panes.get_mut(&id).unwrap();
@@ -3729,7 +3833,7 @@ impl Daemon {
                 Box::pin(self.handle(None, Request::Send { pane: creador.to_string(), text: texto, enter: true })).await?;
                 Ok(json!({ "escrito": true }))
             }
-            Request::Retomar { pane, nueva } => {
+            Request::Retomar { pane, nueva, sesion } => {
                 // 1) Datos del panel y terminal libre, bajo el candado.
                 let (id, nombre, cwd, guardado, argv_claude) = {
                     let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3739,34 +3843,26 @@ impl Daemon {
                         bail!("el panel {} no tiene una terminal viva", p.name);
                     }
                     // Con la terminal ocupada no se escribe nada: algo corre, o la persona está escribiendo.
-                    if !retomar::terminal_libre(p.fg_pid(), p.pid, p.linea_de_prompt_libre()) {
+                    if !retomar::terminal_libre(p.fg_pid(), p.pid, p.shell_libre_para_retomar()) {
                         bail!("la terminal de {} está ocupada: hay algo corriendo o escribiendo; no se escribe nada", p.name);
                     }
                     (id, p.name.clone(), p.cwd_vivo(), p.retomable.clone(), p.claude_argv.clone())
                 };
-                // 2) ¿Se puede reanudar la sesión guardada? (archivos y CLI fuera del candado). Si no, se abre una nueva
-                //    en la misma carpeta y se avisa: nunca queda una shell muda.
-                let existe = match guardado.as_ref().filter(|r| !r.session_id.is_empty() && !nueva) {
-                    None => false,
-                    Some(r) => match r.agente.as_str() {
-                        "claude" => {
-                            retomar::sesion_valida(&r.session_id) && retomar::carpeta_de_claude().is_some_and(|c| retomar::sesion_existe(&c, &r.session_id))
-                        }
-                        "pi" => {
-                            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-                            cwd.as_deref().is_some_and(|c| retomar::sesion_pi_existe(&home, c, &r.session_id))
-                        }
-                        _ => {
-                            let (dir, sid) = (cwd.clone().unwrap_or_default(), r.session_id.clone());
-                            tokio::task::spawn_blocking(move || retomar::sesiones_opencode(&dir).contains(&sid)).await.unwrap_or(false)
-                        }
-                    },
+                // 2) ¿Sigue la sesión en disco? (ficheros y base de datos del agente, fuera del candado).
+                let elegida = sesion.filter(|s| !s.is_empty());
+                let candidata = elegida.clone().or_else(|| guardado.as_ref().map(|r| r.session_id.clone()).filter(|s| !s.is_empty()));
+                let agente_guardado = guardado.as_ref().map(|r| r.agente.clone());
+                let existe = match (candidata, agente_guardado.as_deref().and_then(sesiones::Agente::de)) {
+                    (Some(sid), Some(a)) if !nueva => {
+                        let dir = cwd.clone();
+                        tokio::task::spawn_blocking(move || sesiones::existe(&sesiones::Raices::del_entorno(), a, &sid, dir.as_deref())).await.unwrap_or(false)
+                    }
+                    _ => false,
                 };
                 let guardado_habia = guardado.is_some();
-                let plan = plan_de_retoma(&nombre, guardado, argv_claude, nueva, existe)?;
-                let (argv, orquestado, sesion, aviso) = (plan.argv, plan.orquestado, plan.sesion, plan.aviso);
+                let plan = plan_de_retoma(&nombre, guardado, argv_claude, nueva, elegida, existe)?;
                 // 3) Escribir la orden, si la terminal sigue libre.
-                let orden = retomar::orden_de_shell(&argv);
+                let orden = retomar::orden_de_shell(&plan.argv);
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if !st.panes.contains_key(&id) {
                     bail!("el panel {nombre} ya no existe");
@@ -3777,23 +3873,56 @@ impl Daemon {
                 if guardado_habia && p.retomable.is_none() {
                     bail!("{nombre} ya se está retomando");
                 }
-                if !retomar::terminal_libre(p.fg_pid(), p.pid, p.linea_de_prompt_libre()) {
+                if !retomar::terminal_libre(p.fg_pid(), p.pid, p.shell_libre_para_retomar()) {
                     bail!("la terminal de {nombre} está ocupada: hay algo corriendo o escribiendo; no se escribe nada");
                 }
                 let input = p.input.clone();
                 input.try_send(orden.into_bytes()).map_err(|_| anyhow!("no pude escribir en la terminal"))?;
-                // Escrita la orden: la sesión queda consumida y el panel vuelve a ser el agente (orquestado si lo era).
-                let agente = p.retomable.as_ref().map(|r| r.agente.clone()).unwrap_or_else(|| "claude".into());
+                // Escrita la orden: el panel vuelve a ser el agente (orquestado si lo era), con su sesión y su orden.
+                let a = sesiones::Agente::de(&plan.agente);
                 p.retomable = None;
-                p.orquestador = orquestado;
+                p.orquestador = plan.orquestado;
                 p.agente_visto = Some(Instant::now());
                 p.agente_en_marcha = true;
-                if sesion.is_some() {
-                    p.session_agente = Some(agente);
+                p.session_agente = Some(plan.agente.clone());
+                p.session_id = plan.sesion.clone();
+                p.sesion_fijada = plan.fijada;
+                p.sesion_por_hook = false;
+                if let Some(a) = a {
+                    p.claude_argv = Some(sesiones::sin_sesion(a, &plan.argv));
                 }
+                st.touch();
+                drop(st);
+                self.mark_dirty();
                 self.notify.notify_waiters();
-                Ok(json!({ "id": id, "sesion": sesion, "aviso": aviso }))
+                Ok(json!({ "id": id, "sesion": plan.sesion, "agente": plan.agente, "nueva": nueva }))
             }
+            Request::SesionesRecientes { pane } => {
+                let (agente, cwd, de_otros) = {
+                    let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = st.resolve(&pane)?;
+                    let p = &st.panes[&id];
+                    let agente = p.retomable.as_ref().map(|r| r.agente.clone()).or_else(|| p.session_agente.clone());
+                    // Las sesiones en uso en otros paneles no se ofrecen: dos agentes en la misma sesión se pisan.
+                    let de_otros: Vec<String> = st.panes.values().filter(|o| o.id != id && !o.ghost && !o.exited).filter_map(|o| o.session_id.clone()).collect();
+                    (agente, p.cwd_vivo(), de_otros)
+                };
+                let a = agente.as_deref().and_then(sesiones::Agente::de).ok_or_else(|| anyhow!("{pane} no tiene un agente conocido"))?;
+                let cwd = cwd.ok_or_else(|| anyhow!("{pane} no tiene carpeta"))?;
+                let mut lista = tokio::task::spawn_blocking(move || sesiones::recientes(&sesiones::Raices::del_entorno(), a, &cwd, 20)).await?;
+                lista.retain(|s| !de_otros.contains(&s.id));
+                Ok(json!({ "agente": a.nombre(), "sesiones": lista }))
+            }
+            Request::SesionAgente { agente, sesion } => {
+                let id = sender.ok_or_else(|| anyhow!("solo el agente de un panel avisa de su sesión"))?;
+                let a = sesiones::Agente::de(&agente).ok_or_else(|| anyhow!("agente desconocido: {agente}"))?;
+                let cambio = self.state.lock().unwrap_or_else(|e| e.into_inner()).anotar_sesion(id, a, &sesion, true);
+                if cambio {
+                    self.mark_dirty();
+                }
+                Ok(json!({ "anotada": cambio }))
+            }
+            Request::ResumenReanudar => Ok(serde_json::to_value(&self.state.lock().unwrap_or_else(|e| e.into_inner()).resumen_reanudar)?),
             Request::RecogerUrgentes => {
                 let id = sender.ok_or_else(|| anyhow!("solo un panel de galgo recoge sus mensajes: esta llamada no viene de ninguno"))?;
                 let texto = self.state.lock().unwrap_or_else(|e| e.into_inner()).urgentes_para_pull(id);
@@ -4342,15 +4471,11 @@ impl Daemon {
                     (cmd, false, None)
                 }
             };
-            // PI, OpenCode y Claude fijan su sesión al arrancar (`--session-id` / `--session`).
+            // PI y Claude fijan su sesión al arrancar (`--session-id`). OpenCode no acepta un id elegido: lo avisa su plugin.
             let (argv, sesion_fijada) = match programa.as_str() {
                 "pi" => {
                     let (c, id) = retomar::argv_con_id_pi(&argv);
                     (c, Some((id, "pi")))
-                }
-                "opencode" => {
-                    let (c, id) = retomar::argv_con_id_opencode(&argv);
-                    (c, Some((id, "opencode")))
                 }
                 "claude" => {
                     let (c, id) = retomar::argv_con_id_claude(&argv);
@@ -4372,10 +4497,15 @@ impl Daemon {
                             if let Some((sid, agente)) = &sesion_fijada {
                                 p.session_id = Some(sid.clone());
                                 p.session_agente = Some(agente.to_string());
-                                // Claude se retoma con `claude_argv` (sin `--session-id`); PI y OpenCode, con su orden.
+                                p.sesion_fijada = true;
+                                // Lo guardado es la orden sin el id: al retomar se añade el que esté en uso.
                                 if *agente != "claude" {
-                                    p.claude_argv = Some(argv_guardado.clone());
+                                    p.claude_argv = Some(retomar::sin_id_pi(&argv_guardado));
                                 }
+                            }
+                            if programa == "opencode" {
+                                p.session_agente = Some("opencode".into());
+                                p.claude_argv = Some(argv_guardado.clone());
                             }
                         }
                     }
@@ -4600,7 +4730,99 @@ impl Daemon {
 /// los procesos reciben la señal casi a la vez) sigue contando como en marcha al guardar.
 const AGENTE_VIGENTE: Duration = Duration::from_secs(20);
 
+/// Una captura de sesiones a la vez (cada una corre en su hilo).
+static CAPTURANDO: AtomicBool = AtomicBool::new(false);
+
 impl Daemon {
+    /// Captura la sesión en uso de cada agente vivo, se haya lanzado como se haya lanzado (por galgo o escrito a mano en
+    /// la shell): qué agente corre, con qué orden (la línea exacta de su proceso, si galgo no la tiene) y, si el agente no
+    /// la avisó por un hook, qué sesión tiene según sus ficheros (ver sesiones.rs). Corre fuera del hilo de peticiones.
+    fn capturar_sesiones(&self) {
+        if CAPTURANDO.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let raices = sesiones::Raices::del_entorno();
+        // 1) Bajo el candado, solo lo barato: qué paneles viven y su proceso en primer plano.
+        let vivos: Vec<(u32, Option<u32>, Option<i32>, Option<String>)> = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.panes.values().filter(|p| !p.ghost && !p.exited).map(|p| (p.id, p.pid, p.fg_pid(), p.cwd.clone())).collect()
+        };
+        // 2) Fuera: el agente de cada panel (procesos) y, si hace falta, su sesión (ficheros). En orden de arranque: con dos
+        // agentes iguales en la misma carpeta, cada uno se empareja con la sesión que nació después de él.
+        let mut agentes: Vec<_> = vivos
+            .into_iter()
+            .filter_map(|(id, pid, fg, cwd_decl)| {
+                let (apid, agente, argv) = sesiones::agente_del_panel(pid, fg)?;
+                let desde = sesiones::inicio_de_pid(apid).unwrap_or_else(std::time::SystemTime::now);
+                Some((desde, id, apid, agente, argv, cwd_decl))
+            })
+            .collect();
+        agentes.sort_by_key(|a| (a.0, a.1));
+        let mut asignadas: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
+        let mut hallado = Vec::new();
+        for (desde, id, apid, agente, argv, cwd_decl) in agentes {
+            let (por_hook, tiene_argv, actual, ocupados) = {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(p) = st.panes.get(&id) else { continue };
+                let mismo = p.session_agente.as_deref() == Some(agente.nombre());
+                // La anotada vale para este mismo proceso; un proceso nuevo (salió y volvió a entrar) se empareja de nuevo.
+                let actual = p.session_id.clone().filter(|_| mismo && p.agente_pid == Some(apid));
+                let ocupados: Vec<String> = st
+                    .panes
+                    .values()
+                    .filter(|o| o.id != id)
+                    .filter_map(|o| asignadas.get(&o.id).cloned().or_else(|| o.session_id.clone()))
+                    .collect();
+                (mismo && p.sesion_por_hook, mismo && p.claude_argv.is_some(), actual, ocupados)
+            };
+            let cwd = cwd::cwd_de_pid(apid).or(cwd_decl);
+            let sesion = if por_hook {
+                None
+            } else {
+                cwd.as_deref().and_then(|c| sesiones::detectar(&raices, agente, Some(apid), c, desde, actual.as_deref(), &argv, &ocupados))
+            };
+            if let Some(s) = &sesion {
+                asignadas.insert(id, s.clone());
+            }
+            // La línea del proceso, sin lo que elige la sesión y sin argumentos vacíos (PI reescribe su título).
+            let argv: Vec<String> = argv.into_iter().filter(|a| !a.trim().is_empty()).collect();
+            hallado.push((id, apid, agente, (!tiene_argv).then(|| sesiones::sin_sesion(agente, &argv)), sesion));
+        }
+        // 3) Se anota lo hallado.
+        let mut cambio = false;
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for (id, apid, agente, argv, sesion) in hallado {
+                let Some(p) = st.panes.get_mut(&id) else { continue };
+                p.agente_pid = Some(apid);
+                if p.session_agente.as_deref() != Some(agente.nombre()) {
+                    p.session_agente = Some(agente.nombre().into());
+                    p.session_id = None;
+                    p.sesion_fijada = false;
+                    p.sesion_por_hook = false;
+                    p.claude_argv = None;
+                    p.agente_visto = Some(Instant::now());
+                    p.agente_en_marcha = true;
+                    cambio = true;
+                }
+                if let Some(argv) = argv.filter(|_| p.claude_argv.is_none()) {
+                    p.claude_argv = Some(argv);
+                    cambio = true;
+                }
+                if let Some(s) = sesion {
+                    cambio |= st.anotar_sesion(id, agente, &s, false);
+                }
+            }
+            if cambio {
+                st.touch();
+            }
+        }
+        if cambio {
+            self.mark_dirty();
+        }
+        CAPTURANDO.store(false, Ordering::SeqCst);
+    }
+
     /// Muestreo de los paneles con sesión: ¿su agente sigue en primer plano? Un solo `ps` para todos. Si cambia la marca
     /// de alguno, se guarda.
     fn muestrear_agentes(&self) {
@@ -4609,7 +4831,7 @@ impl Daemon {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut vistos = Vec::new();
             let mut dudosos = Vec::new();
-            for p in st.panes.values().filter(|p| !p.ghost && p.session_id.is_some()) {
+            for p in st.panes.values().filter(|p| !p.ghost && (p.session_id.is_some() || p.session_agente.is_some())) {
                 if p.exited {
                     continue;
                 }
@@ -4629,7 +4851,7 @@ impl Daemon {
         let ahora = Instant::now();
         let mut cambio = false;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        for p in st.panes.values_mut().filter(|p| !p.ghost && p.session_id.is_some()) {
+        for p in st.panes.values_mut().filter(|p| !p.ghost && (p.session_id.is_some() || p.session_agente.is_some())) {
             if vistos.contains(&p.id) {
                 p.agente_visto = Some(ahora);
             }
@@ -5090,20 +5312,25 @@ async fn main() -> Result<()> {
     let d = Arc::clone(&daemon);
     tokio::spawn(async move {
         let mut t = tokio::time::interval(Duration::from_secs(2));
+        let mut vuelta: u64 = 0;
         loop {
             t.tick().await;
             d.tick();
+            // Cada 6 s, la sesión en uso de cada agente (procesos y ficheros, en su hilo).
+            vuelta += 1;
+            if vuelta % 3 == 0 {
+                let d = Arc::clone(&d);
+                std::thread::spawn(move || d.capturar_sesiones());
+            }
         }
     });
 
-    // Tras un reinicio, los agentes con sesión vuelven solos (ver reanudar.rs). Lo que no tiene id se avisa.
+    // Tras un reinicio (o `galgo stop`, una actualización, una caída), los agentes que estaban en marcha vuelven solos
+    // con su sesión (ver reanudar.rs). Los que no tienen una que retomar quedan como fantasmas con su motivo.
     {
-        let (listos, sin_id) = reanudar::pendientes(&daemon.state.lock().unwrap_or_else(|e| e.into_inner()));
-        for nombre in sin_id {
-            eprintln!("galgod: {nombre} tenía un agente sin id de sesión: no se reanuda solo; retómalo a mano");
-        }
-        if !listos.is_empty() {
-            tokio::spawn(reanudar::reanudar_tras_reinicio(Arc::clone(&daemon), listos));
+        let lista = reanudar::pendientes(&daemon.state.lock().unwrap_or_else(|e| e.into_inner()));
+        if !lista.is_empty() {
+            tokio::spawn(reanudar::reanudar_tras_reinicio(Arc::clone(&daemon), lista));
         }
     }
 
@@ -6640,6 +6867,25 @@ mod orquestador_tests {
         assert!(!prompt_libre_de(p.screen()), "texto a medias");
     }
 
+    /// Retomar escribe en una shell con su prompt de siempre (`%`, `$`, `usuario@host dir %`, `➜  dir`), no solo con `>`;
+    /// con algo escrito detrás del cursor, o el cursor oculto, no.
+    #[test]
+    fn la_shell_libre_para_retomar_acepta_los_prompts_de_shell() {
+        use std::num::NonZeroU16;
+        let mut p = vt100::Parser::new(NonZeroU16::new(4).unwrap(), NonZeroU16::new(60).unwrap(), 0);
+        for prompt in ["% ", "$ ", "camilo@mac trabajo % ", "➜  nexo git:(main) ➜ ", "bash-5.2# "] {
+            p.process(format!("\x1b[2K\x1b[1;1H{prompt}").as_bytes());
+            assert!(linea_de_shell_libre(p.screen()), "{prompt:?}");
+            assert!(!prompt_libre_de(p.screen()) || prompt.trim() == ">", "el de los agentes sigue siendo estricto");
+        }
+        p.process(b"\x1b[2K\x1b[1;1H% git sta");
+        assert!(!linea_de_shell_libre(p.screen()), "algo escrito");
+        p.process(b"\x1b[2K\x1b[1;1H% \x1b[?25l");
+        assert!(!linea_de_shell_libre(p.screen()), "cursor oculto");
+        p.process(b"\x1b[?25h\x1b[2K\x1b[1;1H");
+        assert!(!linea_de_shell_libre(p.screen()), "línea vacía");
+    }
+
     /// Los símbolos de texto (`⏺`) ocupan una celda en el parser, como la GUI los dibuja; un emoji de verdad, dos. La
     /// copia de vt100 y la de galgo-proto deben coincidir.
     #[test]
@@ -7860,6 +8106,10 @@ mod crear_equipo_tests {
         let r = rt();
         let dir = std::env::temp_dir().join(format!("galgo-claude-a-mano-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("falso")).unwrap();
+        // Los agentes «pi» que crea esta prueba son el PI real (si está instalado): sus sesiones van a una carpeta de la
+        // prueba, no a ~/.pi de la persona (antes dejaba allí una carpeta por ejecución).
+        std::fs::create_dir_all(dir.join("pi-sesiones")).unwrap();
+        std::env::set_var("PI_CODING_AGENT_SESSION_DIR", dir.join("pi-sesiones"));
         let stub = dir.join("claude");
         // Un ejecutable que se queda en primer plano y en ps sale como «claude»: un enlace a sleep (macOS mata una copia de
         // un binario del sistema por su firma de código; el enlace ejecuta el original con el nombre «claude»).
@@ -8005,33 +8255,47 @@ mod retomar_tests {
             argv: vec!["claude".into(), "--settings".into(), "{}".into()],
             orquestado: true,
             agente: "claude".into(),
+            fijada: false,
         });
         let d = daemon_con(st);
-        let err = r.block_on(d.handle(None, Request::Retomar { pane: "1".into(), nueva: false })).unwrap_err().to_string();
+        let err = r.block_on(d.handle(None, Request::Retomar { pane: "1".into(), nueva: false, sesion: None })).unwrap_err().to_string();
         assert!(err.contains("ocupada"), "{err}");
         assert!(d.state.lock().unwrap_or_else(|e| e.into_inner()).panes[&1].retomable.is_some(), "la sesión sigue guardada");
     }
 
-    /// Sin sesión que se encuentre, el plan abre un agente nuevo con el mismo comando y avisa (no una shell muda).
+    /// Sin sesión que se encuentre, no hay plan: «sin sesión para retomar» (antes se abría en silencio un agente nuevo y
+    /// vacío con el mismo nombre). Con `nueva`, sí: los mismos argumentos, sin la sesión vieja.
     #[test]
-    fn sin_sesion_el_plan_abre_uno_nuevo_con_aviso() {
-        let guardado = Retomable { session_id: "ses_viejo".into(), argv: vec!["opencode".into(), "--log-level".into(), "info".into()], orquestado: true, agente: "opencode".into() };
-        let plan = plan_de_retoma("rev", Some(guardado.clone()), None, false, false).unwrap();
-        assert_eq!(plan.argv, guardado.argv, "el mismo comando, sin --session");
-        assert!(plan.sesion.is_none());
-        assert!(plan.aviso.as_deref().is_some_and(|a| a.contains("sesión anterior no disponible")));
-        let sin_id = Retomable { session_id: String::new(), argv: vec!["pi".into()], orquestado: false, agente: "pi".into() };
-        assert!(plan_de_retoma("pi", Some(sin_id), None, false, false).unwrap().aviso.is_some(), "sin id, también avisa");
+    fn sin_sesion_no_se_abre_una_vacia_en_silencio() {
+        let guardado = Retomable { session_id: "ses_viejo".into(), argv: vec!["opencode".into(), "--log-level".into(), "info".into()], orquestado: true, agente: "opencode".into(), fijada: false };
+        let err = plan_de_retoma("rev", Some(guardado.clone()), None, false, None, false).err().unwrap().to_string();
+        assert!(err.contains("sin sesión para retomar") && err.contains("ya no está"), "{err}");
+        let sin_id = Retomable { session_id: String::new(), argv: vec!["pi".into()], orquestado: false, agente: "pi".into(), fijada: false };
+        let err = plan_de_retoma("pi", Some(sin_id), None, false, None, false).err().unwrap().to_string();
+        assert!(err.contains("no se supo qué sesión de pi"), "{err}");
+        let nueva = plan_de_retoma("rev", Some(guardado), None, true, None, false).unwrap();
+        assert_eq!(nueva.argv, vec!["opencode", "--log-level", "info"]);
+        assert!(nueva.sesion.is_none());
     }
 
-    /// Con la sesión encontrada, el plan la reanuda y no avisa.
+    /// Con la sesión encontrada, se reanuda con la orden de su agente; una elegida por la persona manda sobre la guardada.
+    /// La que galgo fijó y el agente no llegó a escribir se abre con el mismo id.
     #[test]
-    fn con_sesion_encontrada_el_plan_la_reanuda() {
-        let guardado = Retomable { session_id: "ses_vivo".into(), argv: vec!["opencode".into()], orquestado: true, agente: "opencode".into() };
-        let plan = plan_de_retoma("rev", Some(guardado), None, false, true).unwrap();
+    fn con_sesion_encontrada_se_reanuda_la_de_su_agente() {
+        let guardado = Retomable { session_id: "ses_vivo".into(), argv: vec!["opencode".into()], orquestado: true, agente: "opencode".into(), fijada: false };
+        let plan = plan_de_retoma("rev", Some(guardado.clone()), None, false, None, true).unwrap();
         assert_eq!(plan.argv, vec!["opencode", "--session", "ses_vivo"]);
         assert_eq!(plan.sesion.as_deref(), Some("ses_vivo"));
-        assert!(plan.aviso.is_none() && plan.orquestado);
+        assert!(plan.orquestado);
+        let elegida = plan_de_retoma("rev", Some(guardado), None, false, Some("ses_otra".into()), true).unwrap();
+        assert_eq!(elegida.sesion.as_deref(), Some("ses_otra"));
+        let id = "0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab";
+        let codex = Retomable { session_id: id.into(), argv: vec!["codex".into(), "-m".into(), "gpt".into()], orquestado: false, agente: "codex".into(), fijada: false };
+        assert_eq!(plan_de_retoma("c", Some(codex), None, false, None, true).unwrap().argv, vec!["codex", "resume", id, "-m", "gpt"]);
+        let fijada = Retomable { session_id: id.into(), argv: vec!["claude".into()], orquestado: false, agente: "claude".into(), fijada: true };
+        let plan = plan_de_retoma("c", Some(fijada), None, false, None, false).unwrap();
+        assert_eq!(plan.argv, vec!["claude", "--session-id", id]);
+        assert!(plan.fijada);
     }
 
     /// Retomar solo lo pide la persona: un panel no puede.
@@ -8041,7 +8305,7 @@ mod retomar_tests {
         let mut st = State { epoch: 0, ..State::default() };
         let _x = vivo(&mut st, 1, "revisor", true, Status::Idle);
         let d = daemon_con(st);
-        let err = r.block_on(d.handle(Some(1), Request::Retomar { pane: "1".into(), nueva: true })).unwrap_err().to_string();
+        let err = r.block_on(d.handle(Some(1), Request::Retomar { pane: "1".into(), nueva: true, sesion: None })).unwrap_err().to_string();
         assert!(err.contains("solo la persona"), "{err}");
     }
 }

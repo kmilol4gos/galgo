@@ -135,6 +135,9 @@ pub fn ejecutar(linea: &str) -> Task<Message> {
         "menu-mas" => Task::done(Message::AbrirMenu(Menu::Mas)),
         "menu-galgo" => Task::done(Message::AbrirMenu(Menu::Galgo(resto.trim().parse().unwrap_or(1)))),
         "galgo" => Task::done(Message::GalgoPulsada(resto.trim().parse().unwrap_or(1))),
+        // Retomar tras un reinicio: «Elegir sesión…» de un panel y el detalle del aviso «Se retomaron N de M».
+        "elegir-sesion" => Task::done(Message::ElegirSesion(Some(resto.trim().to_string()))),
+        "detalle-reanudar" => Task::done(Message::DetalleResumen),
         "cerrar-galgo" => Task::done(Message::CerrarGalgo(resto.trim().parse().unwrap_or(1))),
         "renombrar-galgo" => Task::done(Message::RenombrarGalgo(resto.trim().parse().unwrap_or(1))),
         "mover-ws" => match resto.trim().rsplit_once(' ') {

@@ -63,17 +63,34 @@ está armada, el daemon no pega en su terminal; sin espera (entre un turno y el 
 
 ## Retomar tras reiniciar
 
-Si el daemon se reinicia, un panel de Claude vuelve como shell en su sitio (su carpeta y su proyecto) y, si tenía una
-sesión conocida, aparece el aviso «aquí había un claude · {nombre}» con **Retomar** y **Nueva**.
+Tras `galgo stop`, una actualización del daemon, una caída o un reinicio del Mac (launchd lo vuelve a levantar), cada
+panel cuyo agente seguía en marcha vuelve **solo** con **su** sesión: el daemon abre una shell en su sitio (su carpeta, su
+proyecto, su manager) y escribe la orden de retomar de su agente con los mismos argumentos de antes (modelo, modo, la
+integración de galgo). Cerrar la GUI (⌘Q) no toca nada: el daemon y los agentes siguen.
 
-- **Nada se lanza solo.** Retomar (botón, ⌘⇧R o la paleta: «Retomar todos los agentes de este proyecto») escribe
-  `claude --resume <id>` con los mismos argumentos de galgo que tenía, en la terminal de ese panel.
-- Solo si la terminal está libre: sin nada corriendo y con la línea de prompt vacía. Si no, no se escribe nada.
-- El id de sesión se valida como UUID estricto antes de llegar a la shell. Si la sesión ya no existe en Claude, se dice
-  por qué y se ofrece **Nueva**.
-- Solo Claude: PI y otros agentes no se retoman.
-- **Límite**: la línea libre se reconoce por un prompt de una sola marca (`>`, `❯` o `›`) delante del cursor. Un prompt
-  largo (como el de por defecto de macOS, `usuario@equipo carpeta %`) no cuenta, y entonces no se escribe.
+| Agente | Orden | De dónde sale el id |
+|---|---|---|
+| Claude | `claude --resume <id>` (o `--session-id <id>` si galgo lo fijó y Claude no llegó a escribir) | hook `SessionStart`; sin hooks, `~/.claude/sessions/<pid>.json` |
+| Codex | `codex resume <id> …` | hooks; sin ellos, el rollout de `~/.codex/sessions` de esa carpeta |
+| PI | `pi … --session-id <id>` | la extensión de galgo (`sessionId`); sin ella, `~/.pi/agent/sessions` |
+| OpenCode | `opencode … --session <id>` | el plugin de galgo (`{"type":"sesion"}`); sin él, `opencode.db` |
+
+- **Cualquier forma de lanzarlo.** Lanzado por galgo, por un equipo o escrito a mano en una shell: el daemon mira cada
+  6 s qué agente corre en cada panel (`sesiones.rs`), guarda su línea de órdenes y anota su sesión. Lo que dice el propio
+  agente (hook, extensión, plugin) manda sobre lo que se deduce de sus ficheros. Con dos agentes iguales en la misma
+  carpeta, cada proceso se empareja con la sesión que nació después de que él arrancara; un `/new` o `/resume` dentro
+  del agente cambia la anotada. OpenCode no acepta un id elegido al arrancar: galgo ya no le inventa uno.
+- **Límite**: sin aviso del agente (hooks, extensión o plugin sin instalar), dos agentes iguales lanzados en el mismo
+  instante en la misma carpeta pueden quedar cruzados: el orden de creación de sus sesiones no es fiable a esa escala.
+- **Nunca una sesión vacía en silencio.** Si no se supo qué sesión tenía, o ya no está en disco, el panel no se relanza:
+  queda «sin sesión para retomar» con **Abrir nuevo** y **Elegir sesión…** (las recientes de ese agente en esa carpeta).
+- **Aviso.** La GUI muestra «Se retomaron 14 de 15 sesiones» con el detalle de las que no y por qué
+  (`ResumenReanudar`); también queda en galgod.log.
+- Un agente que la persona cerró antes del reinicio no vuelve solo: queda su aviso «aquí había un …» con **Retomar**,
+  **Elegir sesión…** y **Nueva** (botón, ⌘⇧R o la paleta: «Retomar todos los agentes de este proyecto»).
+- Solo se escribe con la terminal libre: la shell en primer plano, el cursor tras su prompt (de cualquier forma: `%`,
+  `$`, `❯`, `usuario@equipo carpeta %`…) sin nada escrito y la persona sin teclear hace 2 s. Si no, no se escribe nada.
+- El id se valida (UUID estricto; en OpenCode, `ses_` y alfanuméricos) antes de llegar a la shell.
 
 ## PI
 

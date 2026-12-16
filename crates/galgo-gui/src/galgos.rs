@@ -216,7 +216,7 @@ mod tests {
     use super::*;
 
     fn panel(id: u32, ws: Option<&str>) -> PaneInfo {
-        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: format!("p{id}"), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: ws.map(str::to_string), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false }
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: format!("p{id}"), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: ws.map(str::to_string), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None }
     }
 
     fn app_con(paneles: Vec<PaneInfo>, ws: &[&str]) -> App {

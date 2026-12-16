@@ -529,6 +529,12 @@ struct App {
     git_pedido: std::collections::HashMap<String, std::time::Instant>,
     /// Retomas automáticas pedidas y sin respuesta: no se pide otra mientras tanto.
     retomas_en_vuelo: std::collections::HashSet<String>,
+    /// Resumen de la última reanudación del daemon tras reiniciar (`ResumenReanudar`) y la época que la persona ya cerró.
+    resumen_reanudar: Option<serde_json::Value>,
+    resumen_cerrado: u64,
+    resumen_detalle: bool,
+    /// «Elegir sesión…»: el panel y sus sesiones recientes (None mientras se leen).
+    elegir_sesion: Option<(String, Option<Result<Vec<serde_json::Value>, String>>)>,
     /// La pastilla del equipo muestra el texto de las instrucciones de cada agente creado.
     equipo_instrucciones_abiertas: bool,
     /// Agentes recién creados por un equipo (ids) y cuándo empezó el resalte de 2 s.
@@ -1140,8 +1146,17 @@ enum Message {
     QuienMove(isize),
     QuienPick(usize),
     QuienScroll(f32, f32),
-    /// Retomar la sesión de Claude de un panel (nueva = abrir una sesión nueva con los mismos argumentos).
+    /// Retomar la sesión del agente de un panel (nueva = abrir uno nuevo con los mismos argumentos).
     Retomar(String, bool),
+    /// Retomar una sesión elegida de la lista de recientes (panel, id).
+    RetomarSesion(String, String),
+    /// «Elegir sesión…»: pide las sesiones recientes del agente del panel en su carpeta; con None, cierra la lista.
+    ElegirSesion(Option<String>),
+    SesionesLeidas(String, Result<serde_json::Value, String>),
+    ResumenLeido(Result<serde_json::Value, String>),
+    /// Cierra el aviso «Se retomaron N de M sesiones», o abre/cierra su detalle.
+    CerrarResumen,
+    DetalleResumen,
     /// Retoma el panel enfocado (⌘⇧R) o todos los retomables del proyecto enfocado (paleta).
     RetomarFocused,
     RetomarProyecto,
@@ -1387,7 +1402,7 @@ fn recortar(texto: &str, max: usize) -> String {
     }
 }
 
-/// Un panel que murió con el daemon pero tiene una sesión de Claude que retomar: vuelve con una shell en su sitio.
+/// Un panel que murió con el daemon pero tiene una sesión de agente que retomar: vuelve con una shell en su sitio.
 fn fantasma_retomable(p: &PaneInfo) -> bool {
     p.status == Status::Exited && p.retomable
 }
@@ -5481,6 +5496,8 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             let equipos = send_request(Request::EquiposNuevos, Message::EquiposLeidos);
             let vueltas = send_request(Request::Vueltas, Message::VueltasLeidas);
             retomas.push(load_panes());
+            // Cómo fue la reanudación tras reiniciar el daemon: «Se retomaron N de M sesiones».
+            retomas.push(send_request(Request::ResumenReanudar, Message::ResumenLeido));
             // Rama y cambios de cada carpeta de proyecto, cada 10 s como mucho, en un hilo de trabajo (no bloquea la interfaz).
             let ahora = std::time::Instant::now();
             let carpetas: std::collections::BTreeSet<String> = app.panes.iter().filter_map(|p| p.cwd.clone()).collect();
@@ -5794,24 +5811,64 @@ fn update_inner(app: &mut App, message: Message) -> Task<Message> {
             app.quien_scroll = (y, alto);
             Task::none()
         }
-        Message::Retomar(nombre, nueva) => retomar_ui::pedir(nombre, nueva),
+        Message::Retomar(nombre, nueva) => {
+            app.elegir_sesion = None;
+            retomar_ui::pedir(app, nombre, nueva, None)
+        }
+        Message::RetomarSesion(nombre, sesion) => {
+            app.elegir_sesion = None;
+            retomar_ui::pedir(app, nombre, false, Some(sesion))
+        }
+        Message::ElegirSesion(None) => {
+            app.elegir_sesion = None;
+            Task::none()
+        }
+        Message::ElegirSesion(Some(nombre)) => {
+            app.elegir_sesion = Some((nombre.clone(), None));
+            let para = nombre.clone();
+            Task::perform(
+                async move { tokio::task::spawn_blocking(move || request(Request::SesionesRecientes { pane: nombre })).await.map_err(|e| e.to_string()).and_then(|r| r) },
+                move |r| Message::SesionesLeidas(para.clone(), r),
+            )
+        }
+        Message::SesionesLeidas(nombre, r) => {
+            if app.elegir_sesion.as_ref().is_some_and(|(n, _)| *n == nombre) {
+                let lista = r.map(|v| v["sesiones"].as_array().cloned().unwrap_or_default());
+                app.elegir_sesion = Some((nombre, Some(lista)));
+            }
+            Task::none()
+        }
+        Message::ResumenLeido(r) => {
+            if let Ok(v) = r {
+                app.resumen_reanudar = Some(v).filter(|v| !v.is_null());
+            }
+            Task::none()
+        }
+        Message::CerrarResumen => {
+            app.resumen_cerrado = app.resumen_reanudar.as_ref().and_then(|v| v["epoca"].as_u64()).unwrap_or(0);
+            app.resumen_detalle = false;
+            Task::none()
+        }
+        Message::DetalleResumen => {
+            app.resumen_detalle = !app.resumen_detalle;
+            Task::none()
+        }
         Message::RetomarFocused => {
             match app.selected.and_then(|id| app.panes.iter().find(|p| p.id == id)).filter(|p| p.retomable) {
-                Some(p) => retomar_ui::pedir(p.name.clone(), false),
+                Some(p) => {
+                    let n = p.name.clone();
+                    retomar_ui::pedir(app, n, false, None)
+                }
                 None => Task::none(),
             }
         }
         Message::RetomarProyecto => {
             let Some(key) = proyecto::activa(app) else { return Task::none() };
             let nombres: Vec<String> = proyecto::paneles_de(app, &key).into_iter().filter(|p| p.retomable).map(|p| p.name.clone()).collect();
-            Task::batch(nombres.into_iter().map(|n| retomar_ui::pedir(n, false)))
+            Task::batch(nombres.into_iter().map(|n| retomar_ui::pedir(app, n, false, None)).collect::<Vec<_>>())
         }
-        Message::Retomado(nombre, Ok(v)) => {
+        Message::Retomado(nombre, Ok(_)) => {
             app.retomas_en_vuelo.remove(&nombre);
-            // Sin sesión que reanudar, el daemon abrió uno nuevo en la misma carpeta y lo dice: «sesión anterior no disponible».
-            if let Some(aviso) = v["aviso"].as_str() {
-                app.error = Some(format!("{nombre}: {aviso}"));
-            }
             load_panes()
         }
         Message::Retomado(nombre, Err(e)) => {
@@ -8125,6 +8182,11 @@ fn view_medida(app: &App) -> Element<'_, Message> {
             (None, None) => chrome::layout_view(app),
         };
         let area = chrome::con_oferta(app, area);
+        // Tras reiniciar el daemon: «Se retomaron N de M sesiones», con el detalle de las que no.
+        let area: Element<'_, Message> = match retomar_ui::resumen(app) {
+            Some(aviso) => column![aviso, area].into(),
+            None => area,
+        };
         let mut col = column![container(area).width(Length::Fill).height(Length::Fill).style(theme::surface(theme::fondo()))];
         if marco().status {
             col = col.push(chrome::status_bar(app));
@@ -8784,7 +8846,7 @@ mod tests {
             estado_desde: None,
             texto: None,
             resuelto_para_agente: false,
-            retomable: false,
+            retomable: false, retomar_agente: None, retomar_motivo: None,
         }
     }
 
@@ -11148,7 +11210,7 @@ mod render {
     use iced_runtime::user_interface::{Cache, UserInterface};
 
     fn pane_info(id: u32, name: &str, status: Status) -> PaneInfo {
-        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: name.into(), status, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false }
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: name.into(), status, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None }
     }
 
     fn snap(lines: &[&str], cols: u16) -> Snapshot {
@@ -11560,7 +11622,7 @@ mod lanzador_tests {
             estado_desde: None,
             texto: None,
             resuelto_para_agente: false,
-            retomable: false,
+            retomable: false, retomar_agente: None, retomar_motivo: None,
         };
         let mut app = App { panes: vec![uno], window: (1100.0, 700.0), ..Default::default() };
         let _ = update(&mut app, Message::LauncherModel("claude".into(), "opus".into()));
@@ -11621,7 +11683,7 @@ mod atencion_tests {
     /// M1 (review-14): un resultado sin leer se distingue en la fila del agente; un Done ya visto no.
     #[test]
     fn r14_fila_muestra_la_insignia_de_sin_leer() {
-        let mut working = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "codex".into(), status: Status::Working, manager: None, cmd: vec!["codex".into()], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
+        let mut working = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "codex".into(), status: Status::Working, manager: None, cmd: vec!["codex".into()], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None };
         let mut app = App::default();
         app.attention.observe(&[working.clone()], None);
         working.status = Status::Done;
@@ -11663,7 +11725,7 @@ mod arrastre_tests {
     /// M3 (review-14): arrastrar la barra no cambia el panel, la vista ni las capas.
     #[test]
     fn r14_arrastrar_la_barra_no_toca_el_estado() {
-        let p = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "p".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
+        let p = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "p".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None };
         let mut app = App { window: (1100.0, 700.0), panes: vec![p], selected: Some(1), ..Default::default() };
         let _ = update(&mut app, Message::DragWindow);
         assert_eq!(app.selected, Some(1));
@@ -11710,7 +11772,7 @@ mod capas_tests {
     /// no maximiza el panel de detrás.
     #[test]
     fn r14_atajos_no_actuan_bajo_las_capas() {
-        let mut uno = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "a".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some("w".into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
+        let mut uno = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "a".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some("w".into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None };
         let dos = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 2, name: "b".into(), ..uno.clone() };
         uno.id = 1;
         let mut app = App { panes: vec![uno, dos], selected: Some(1), window: (1100.0, 700.0), ..Default::default() };
@@ -11898,7 +11960,7 @@ mod r14_b_tests {
     use super::*;
 
     fn pane(id: u32, ws: &str) -> PaneInfo {
-        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: format!("p{id}"), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(ws.into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false }
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: format!("p{id}"), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(ws.into()), cwd: None, programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None }
     }
 
     /// B4 (review-14): elegir un workspace por clave lleva a su panel aunque cambie el orden de la lista.
@@ -12057,7 +12119,7 @@ mod nuevo_proyecto_flujo_tests {
 
     /// Una terminal del proyecto, con su carpeta actual (lo que daría el daemon al listar).
     fn terminal(id: u32, nombre: &str, proyecto: &str, cwd: &str) -> PaneInfo {
-        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: nombre.into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(proyecto.into()), cwd: Some(cwd.into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false }
+        PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id, name: nombre.into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: Some(proyecto.into()), cwd: Some(cwd.into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None }
     }
 
     fn crear(app: &mut App, nombre: &str) {

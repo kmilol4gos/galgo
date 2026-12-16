@@ -18,6 +18,14 @@ pub fn enviar_estado(value: &Value) -> i32 {
     0
 }
 
+/// La sesión que la TUI tiene en uso (la que se retoma tras reiniciar): la avisa el plugin al cambiar de sesión.
+pub fn enviar_sesion(value: &Value) -> i32 {
+    if let Some(id) = texto(value, "sessionID") {
+        let _ = galgo_proto::client::request(&galgo_proto::Request::SesionAgente { agente: "opencode".into(), sesion: id });
+    }
+    0
+}
+
 /// Encargos cancelados que el plugin debe retirar de su cola, por stdout como JSON (`[1,2]`). Cada uno sale una vez.
 pub fn retirar() -> i32 {
     let Ok(resp) = galgo_proto::client::request(&galgo_proto::Request::Retirar) else { return 0 };

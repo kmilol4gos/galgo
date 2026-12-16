@@ -66,12 +66,29 @@ export default {
     };
     const esHija = (id) => Boolean(api.data.session.get(id)?.parentID);
 
-    // La sesión «galgo»: donde van los encargos. Se crea una vez.
+    // La sesión en uso se avisa a galgo cada vez que cambia: es la que se retoma tras reiniciar (`opencode --session`).
+    // OpenCode no acepta un id elegido al arrancar (crea el suyo), así que solo él puede decir cuál es.
+    let sesionAvisada;
+    const avisarSesion = (id) => {
+      if (typeof id === "string" && id && id !== sesionAvisada) {
+        sesionAvisada = id;
+        enviar({ type: "sesion", sessionID: id });
+      }
+    };
+
+    // La sesión «galgo»: donde van los encargos. Si la TUI abrió una sesión (galgo la retomó con `--session`), es esa;
+    // si no, se crea una vez.
     let sesionGalgo;
     const sesionDestino = async () => {
       if (!sesionGalgo) {
-        const creada = await api.client.session.create({ title: "galgo" });
-        sesionGalgo = creada?.data?.id ?? creada?.id;
+        const ruta = api.ui.router.current();
+        if (ruta?.type === "session" && typeof ruta.sessionID === "string") {
+          sesionGalgo = raiz(ruta.sessionID);
+        } else {
+          const creada = await api.client.session.create({ title: "galgo" });
+          sesionGalgo = creada?.data?.id ?? creada?.id;
+        }
+        avisarSesion(sesionGalgo);
       }
       return sesionGalgo;
     };
@@ -95,6 +112,7 @@ export default {
       const ruta = api.ui.router.current();
       if (ruta?.type === "session" && typeof ruta.sessionID === "string") {
         vistaOcupada = Boolean(sesionGalgo) && raiz(ruta.sessionID) !== sesionGalgo;
+        avisarSesion(raiz(ruta.sessionID));
       } else {
         vistaOcupada = false;
         if (sesionGalgo && navegarPendiente) {
@@ -124,14 +142,14 @@ export default {
       if (data == null) return;
       switch (event.type) {
         case "session.execution.started":
-          if (!esHija(data.sessionID)) { ultimoTexto.delete(data.sessionID); enviar({ type: "execution_started" }); }
+          if (!esHija(data.sessionID)) { ultimoTexto.delete(data.sessionID); avisarSesion(data.sessionID); enviar({ type: "execution_started", sessionID: data.sessionID }); }
           break;
         case "session.text.ended":
           if (!esHija(data.sessionID) && typeof data.text === "string") ultimoTexto.set(data.sessionID, data.text);
           break;
         case "session.execution.succeeded":
           if (!esHija(data.sessionID)) {
-            enviar({ type: "execution_succeeded", summary: ultimoTexto.get(data.sessionID) ?? "" });
+            enviar({ type: "execution_succeeded", summary: ultimoTexto.get(data.sessionID) ?? "", sessionID: data.sessionID });
           }
           break;
         case "session.execution.failed":
@@ -226,7 +244,8 @@ export default {
     mcpTimer.unref?.();
     enviar({ type: "ready" });
     void refrescarMcp();
-    void sesionDestino().catch(() => {});
+    // Un momento para que la TUI abra la sesión pedida con `--session` (al retomar): así se adopta en lugar de crear otra.
+    setTimeout(() => { void sesionDestino().catch(() => {}); }, 1500).unref?.();
     api.lifecycle?.onDispose?.(() => {
       disposed = true;
       clearInterval(timer);

@@ -208,6 +208,7 @@ pub fn run_hook(agent: Agent) -> i32 {
     if matches!(agent, Agent::OpenCode) {
         match payload.get("type").and_then(Value::as_str) {
             Some("estado") => return crate::opencode::enviar_estado(&payload),
+            Some("sesion") => return crate::opencode::enviar_sesion(&payload),
             Some("retirar") => return crate::opencode::retirar(),
             _ => {}
         }

@@ -99,9 +99,12 @@ pub struct SavedPane {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_argv: Option<Vec<String>>,
-    /// Agente de la sesión (claude | pi | opencode). Ausente: Claude (estados anteriores).
+    /// Agente de la sesión (claude | codex | pi | opencode). Ausente (estados anteriores): el de su orden guardada.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_agente: Option<String>,
+    /// El id lo fijó galgo al lanzar (`--session-id`): ver `Retomable::fijada`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sesion_fijada: bool,
     /// El panel tenía proceso al guardar. Al restaurar, su manager recibe el aviso de que ya no existe.
     pub alive: bool,
     /// Su agente seguía en marcha (en primer plano hace poco) al guardar: tras un reinicio se reanuda solo. Uno que la
@@ -109,6 +112,35 @@ pub struct SavedPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agente_en_marcha: Option<bool>,
     pub inbox: Vec<SavedMsg>,
+}
+
+/// Qué se retoma de un panel guardado: (agente, id de sesión —vacío si no se supo—, orden del agente).
+///
+/// El agente es el que se guardó; si falta (estados anteriores, o una retoma que abrió una sesión nueva y lo perdía), el de
+/// su orden. Antes se suponía Claude, y un PI o un OpenCode se buscaban como sesiones de Claude: nunca existían y se abría
+/// uno nuevo vacío en cada reinicio. Sin orden guardada (un agente escrito a mano en la shell, de antes de capturarla), la
+/// del agente sin argumentos.
+pub fn retomable_guardado(
+    agente: &Option<String>,
+    sesion: &Option<String>,
+    argv: &Option<Vec<String>>,
+    cmd: &[String],
+) -> (Option<String>, Option<(String, String, Vec<String>)>) {
+    use crate::sesiones::{agente_de_argv, Agente};
+    let de_argv = argv.as_deref().and_then(agente_de_argv).map(|(a, _)| a);
+    let de_cmd = agente_de_argv(cmd).map(|(a, _)| a);
+    let a = agente.as_deref().and_then(Agente::de).or(de_argv).or(de_cmd);
+    let Some(a) = a else { return (None, None) };
+    // Hay algo que retomar: una sesión, una orden, un panel lanzado como ese agente o un agente que se vio correr en él
+    // (sin id: queda «sin sesión para retomar», con su botón; nunca se abre uno vacío solo).
+    let orden = argv
+        .clone()
+        .filter(|v| de_argv == Some(a) && !v.is_empty())
+        .or_else(|| (de_cmd == Some(a)).then(|| cmd.to_vec()))
+        .unwrap_or_else(|| vec![a.nombre().to_string()]);
+    let orden = crate::sesiones::sin_sesion(a, &orden);
+    let id = sesion.clone().filter(|s| crate::sesiones::id_valido(a, s)).unwrap_or_default();
+    (Some(a.nombre().into()), Some((a.nombre().into(), id, orden)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,7 +320,7 @@ pub fn snapshot(st: &State) -> Saved {
         .panes
         .values()
         // Un panel con sesión de Claude se guarda aunque su proceso haya muerto: es lo que se retoma tras reiniciar.
-        .filter(|p| !p.ghost || p.inbox.iter().any(|m| !m.acked) || (p.session_id.is_some() && p.claude_argv.is_some()))
+        .filter(|p| !p.ghost || p.inbox.iter().any(|m| !m.acked) || p.session_id.is_some())
         .map(|p| p.id)
         .collect();
     loop {
@@ -359,8 +391,9 @@ pub fn snapshot(st: &State) -> Saved {
                 session_id: p.session_id.clone(),
                 claude_argv: p.claude_argv.clone(),
                 session_agente: p.session_agente.clone(),
+                sesion_fijada: p.sesion_fijada,
                 alive: !p.ghost && !p.exited,
-                agente_en_marcha: p.session_id.is_some().then_some(p.agente_en_marcha),
+                agente_en_marcha: (p.session_id.is_some() || p.session_agente.is_some()).then_some(p.agente_en_marcha),
                 inbox: p
                     .inbox
                     .iter()
@@ -439,7 +472,7 @@ pub fn restore(st: &mut State, saved: Saved) {
     for sp in saved.panes {
         // B5: un panel que vuelve como fantasma no se anuncia como perdido; solo se avisa de los que se descartan.
         // Un panel con sesión de Claude vuelve igual: su sesión se puede retomar (no es un panel perdido).
-        let con_sesion = sp.session_id.is_some() && sp.claude_argv.is_some();
+        let con_sesion = sp.session_id.is_some();
         if sp.alive && !necesario.contains(&sp.id) && !con_sesion {
             lost.push((sp.id, sp.name.clone(), sp.manager));
             continue;
@@ -469,17 +502,12 @@ pub fn restore(st: &mut State, saved: Saved) {
         pane.creado_por_propuesta = sp.creado_por_propuesta;
         pane.session_id = sp.session_id.clone();
         pane.claude_argv = sp.claude_argv.clone();
-        // Tras un reinicio la shell no es el agente: no queda orquestada. Si había una sesión de Claude, queda para retomar.
-        // Sin id guardado, pero el panel era un agente: se retoma abriendo uno nuevo en su carpeta (aviso en la barra).
-        let agente = sp.session_agente.clone().unwrap_or_else(|| "claude".to_string());
-        pane.session_agente = sp.session_agente.clone();
-        pane.retomable = match (sp.session_id.clone(), sp.claude_argv.clone()) {
-            (Some(session_id), Some(argv)) => Some(crate::Retomable { session_id, argv, orquestado: sp.orquestador, agente }),
-            _ => match crate::retomar::programa_base(&cmd_guardado) {
-                "claude" | "pi" | "opencode" => Some(crate::Retomable { session_id: String::new(), argv: cmd_guardado.clone(), orquestado: false, agente: crate::retomar::programa_base(&cmd_guardado).to_string() }),
-                _ => None,
-            },
-        };
+        pane.sesion_fijada = sp.sesion_fijada;
+        // Tras un reinicio la shell no es el agente: no queda orquestada. Lo que se retoma: el agente que se conoce (o, en
+        // estados anteriores, el de su orden), su sesión y su orden.
+        let (agente, retomable) = retomable_guardado(&sp.session_agente, &sp.session_id, &sp.claude_argv, &cmd_guardado);
+        pane.session_agente = agente.or(sp.session_agente.clone());
+        pane.retomable = retomable.map(|(agente, session_id, argv)| crate::Retomable { session_id, argv, orquestado: sp.orquestador, agente, fijada: sp.sesion_fijada });
         pane.orquestador = false;
         pane.agente_en_marcha = pane.retomable.is_some() && sp.agente_en_marcha.unwrap_or(sp.alive);
         st.panes.insert(sp.id, pane);
@@ -564,6 +592,7 @@ mod tests {
                     session_id: None,
                     claude_argv: None,
                 session_agente: None,
+                sesion_fijada: false,
                     agente_en_marcha: None,
                     inbox: vec![SavedMsg { id: (1 << 32) | 1, from: 1, from_name: "mgr".into(), kind: "done".into(), summary: "previo".into(), created_unix: unix_now(), cuerpo: None, ref_id: None, de_galgo: false }],
                 },
@@ -580,6 +609,7 @@ mod tests {
                     session_id: None,
                     claude_argv: None,
                 session_agente: None,
+                sesion_fijada: false,
                     agente_en_marcha: None,
                     inbox: vec![SavedMsg { id: (2 << 32) | 4, from: 2, from_name: "w".into(), kind: "done".into(), summary: "hecho".into(), created_unix: unix_now(), cuerpo: None, ref_id: None, de_galgo: false }],
                 },
@@ -783,7 +813,7 @@ mod marca_persistente_tests {
     /// «Creado por propuesta» sobrevive al guardado; un estado anterior (sin el campo) se carga como no creado.
     #[test]
     fn la_marca_de_creado_por_propuesta_se_guarda() {
-        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![], session_agente: None, agente_en_marcha: None };
+        let con = SavedPane { id: 1, name: "rev".into(), cmd: vec!["claude".into()], manager: None, workspace: None, cwd: None, orquestador: true, creado_por_propuesta: true, session_id: Some("0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab".into()), claude_argv: Some(vec!["claude".into(), "--settings".into(), "{\"x\": 1}".into()]), alive: true, inbox: vec![], session_agente: None, sesion_fijada: false, agente_en_marcha: None };
         let json = serde_json::to_string(&con).unwrap();
         assert!(json.contains("creado_por_propuesta"));
         let vuelta: SavedPane = serde_json::from_str(&json).unwrap();
@@ -832,5 +862,41 @@ mod preguntas_persistidas_tests {
         assert!(!m.de_galgo && m.cuerpo.is_none() && m.ref_id.is_none());
         let j = serde_json::to_string(&SavedMsg { de_galgo: true, ..m }).unwrap();
         assert!(j.contains("\"de_galgo\":true") && !j.contains("cuerpo"), "{j}");
+    }
+}
+
+#[cfg(test)]
+mod retomable_tests {
+    use super::retomable_guardado;
+
+    fn v(x: &[&str]) -> Vec<String> {
+        x.iter().map(|s| s.to_string()).collect()
+    }
+
+    const U: &str = "0f8c3a1e-2b4d-4c5e-9a7f-1234567890ab";
+
+    /// Lo que se guarda para retomar, por agente y por cómo se lanzó. El agente nunca se supone «claude».
+    #[test]
+    fn lo_que_se_guarda_para_retomar_cada_agente() {
+        // Lanzado por galgo (cmd del panel), sin aviso de sesión: OpenCode con su envoltorio `env …`, sin el id inventado.
+        let cmd = v(&["env", "OPENCODE_CONFIG_DIR=/x", "opencode", "--standalone", "--session", "ses_inventado"]);
+        let (agente, r) = retomable_guardado(&None, &None, &None, &cmd);
+        assert_eq!(agente.as_deref(), Some("opencode"), "antes se suponía claude y nunca se encontraba");
+        let (a, id, orden) = r.unwrap();
+        assert_eq!((a.as_str(), id.as_str()), ("opencode", ""));
+        assert_eq!(orden, v(&["env", "OPENCODE_CONFIG_DIR=/x", "opencode", "--standalone"]));
+        // Escrito a mano en una shell: el argv del proceso, con su sesión.
+        let (_, r) = retomable_guardado(&Some("codex".into()), &Some(U.into()), &Some(v(&["codex", "resume", U, "-m", "o3"])), &v(&["/bin/zsh", "-l"]));
+        assert_eq!(r.unwrap(), ("codex".to_string(), U.to_string(), v(&["codex", "-m", "o3"])));
+        // PI con id fijado por galgo: la orden sin el id (se añade al retomar).
+        let (_, r) = retomable_guardado(&Some("pi".into()), &Some(U.into()), &Some(v(&["pi", "--model", "x", "--session-id", U])), &v(&["/bin/zsh"]));
+        assert_eq!(r.unwrap().2, v(&["pi", "--model", "x"]));
+        // Un agente visto sin argv ni id (estado de una versión anterior): queda retomable sin id, para elegir sesión.
+        let (_, r) = retomable_guardado(&Some("claude".into()), &None, &None, &v(&["/bin/zsh", "-l"]));
+        assert_eq!(r.unwrap(), ("claude".to_string(), String::new(), v(&["claude"])));
+        // Una shell sin agente: nada que retomar. Un id que no vale para ese agente se descarta.
+        assert_eq!(retomable_guardado(&None, &None, &None, &v(&["/bin/zsh", "-l"])), (None, None));
+        let (_, r) = retomable_guardado(&Some("claude".into()), &Some("ses_no_es_uuid".into()), &None, &v(&["claude"]));
+        assert_eq!(r.unwrap().1, "");
     }
 }

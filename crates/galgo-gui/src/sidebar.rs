@@ -148,7 +148,7 @@ mod tests {
             estado_desde: None,
             texto: None,
             resuelto_para_agente: false,
-            retomable: false,
+            retomable: false, retomar_agente: None, retomar_motivo: None,
         }
     }
 
@@ -256,7 +256,7 @@ mod carpeta_tests {
     /// persona no creó (el que el daemon deduce de git) tampoco hace proyecto.
     #[test]
     fn sin_proyecto_todo_va_a_terminales_y_un_cd_no_mueve() {
-        let mut p = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false };
+        let mut p = PaneInfo { mcp_sin_sesion: vec![], propietario: None, huerfana: false, id: 1, name: "shell".into(), status: Status::Idle, manager: None, cmd: vec![], unacked: 0, oldest_unacked_secs: None, orphan: false, waiting_on: None, waiting_secs: None, workspace: None, cwd: Some("/Users/x".into()), programa: None, titulo_osc: None, usage: None, title: None, agent: false, hooked: false, frenado: false, resultado_pendiente: None, estado_desde: None, texto: None, resuelto_para_agente: false, retomable: false, retomar_agente: None, retomar_motivo: None };
         let ninguno = |_: &str| false;
         assert_eq!(tree(std::slice::from_ref(&p), &ninguno)[0].name, TERMINALES);
         p.cwd = Some("/Users/x/nexo".into());

@@ -142,7 +142,7 @@ mod tests {
             estado_desde: None,
             texto: None,
             resuelto_para_agente: false,
-            retomable: false,
+            retomable: false, retomar_agente: None, retomar_motivo: None,
         }
     }
 

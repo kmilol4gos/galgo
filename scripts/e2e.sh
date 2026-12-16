@@ -2112,6 +2112,127 @@ for p in jefe165 quieto165 imprime165 permiso165 herramientas165; do galgo kill 
 GALGO_SOCKET="$TMP/c165/g.sock" galgo stop >/dev/null 2>&1; unset GALGO_ATASCO_SECS GALGO_ATASCO_REPETIR_SECS
 export GALGO_SOCKET="$TMP/galgo.sock"
 
+echo "166. reanudar: claude, codex, pi y opencode vuelven con SU sesión tras galgo stop y tras un kill -9 del daemon; lanzados por galgo o a mano; sin sesión, nada se abre en silencio"
+# Agentes falsos con el formato de sesión de cada uno (en el HOME de la prueba): registran cada arranque y su id.
+[ -f "$HOME/.zshrc" ] || echo "PROMPT='%# '" > "$HOME/.zshrc" # zsh sin configuración: sin asistente de primera vez y con un prompt que galgo reconoce como libre
+C166="$TMP/c166"; mkdir -p "$C166/bin" "$C166/log" "$C166/trabajo"; chmod 700 "$C166"
+W166=$(cd "$C166/trabajo" && pwd -P)
+cat > "$C166/agente" <<'FAKE_EOF'
+#!/bin/sh
+a=$(basename "$0"); n="${GALGO_PANE_NAME:-x}"; LOG="$(dirname "$0")/../log"
+uuid() { uuidgen | tr 'A-Z' 'a-z'; }
+cwd=$(pwd -P); id=""; prev=""
+for x in "$@"; do case "$a:$prev" in claude:--resume|claude:--session-id|pi:--session-id|opencode:--session) id=$x ;; esac; prev=$x; done
+case "$a" in
+  claude)
+    [ -n "$id" ] || id=$(uuid)
+    d="$HOME/.claude/projects/$(printf '%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$d" "$HOME/.claude/sessions"
+    echo '{"type":"user","message":{"role":"user","content":"hola"}}' >> "$d/$id.jsonl"
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s"}' $$ "$id" "$cwd" > "$HOME/.claude/sessions/$$.json" ;;
+  codex)
+    [ "$1" = resume ] && id=$2
+    [ -n "$id" ] || id=$(uuid)
+    f=$(ls "$HOME"/.codex/sessions/*/*/*/rollout-*-"$id".jsonl 2>/dev/null | head -1)
+    if [ -z "$f" ]; then
+      dd="$HOME/.codex/sessions/$(date +%Y/%m/%d)"; mkdir -p "$dd"; f="$dd/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$id.jsonl"
+      printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$id" "$cwd" > "$f"
+    fi
+    echo '{"type":"response_item"}' >> "$f" ;;
+  pi)
+    [ -n "$id" ] || id=$(uuid)
+    d="$HOME/.pi/agent/sessions/--$(printf '%s' "$cwd" | sed 's#^/##; s#/#-#g')--"; mkdir -p "$d"
+    f=$(ls "$d"/*_"$id".jsonl 2>/dev/null | head -1); [ -n "$f" ] || f="$d/$(date -u +%Y-%m-%dT%H-%M-%S-000Z)_$id.jsonl"
+    echo '{"type":"message"}' >> "$f" ;;
+  opencode)
+    # Como el real: no acepta un id inventado; sin --session crea el suyo.
+    [ -n "$id" ] || id="ses_$(uuid | tr -d - | cut -c1-26)"
+    db="$HOME/.local/share/opencode/opencode.db"; mkdir -p "$(dirname "$db")"
+    ms=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') # como el real, en milisegundos
+    sqlite3 -cmd ".timeout 5000" "$db" "create table if not exists session(id text primary key, directory text, title text, parent_id text, time_updated integer, time_created integer); create table if not exists session_v2(id text primary key, directory text, title text, parent_id text, time_updated integer, time_created integer); insert into session values('$id','$cwd','prueba',null,$ms,$ms) on conflict(id) do update set time_updated=excluded.time_updated;" ;;
+esac
+echo "$a $id | $*" >> "$LOG/$n.log"
+while IFS= read -r l; do :; done
+FAKE_EOF
+chmod +x "$C166/agente"
+for a in claude codex pi opencode; do ln -sf "$C166/agente" "$C166/bin/$a"; done
+export GALGO_SOCKET="$C166/g.sock"
+# Daemon propio con los falsos primero en el PATH (nunca los agentes reales; las órdenes de retomar llevan la ruta
+# completa del falso). Su zsh es el del HOME de la prueba, sin configuración de la persona.
+d166() { SHELL=/bin/zsh PATH="$C166/bin:$PATH" galgo "$@"; }
+id166() { sed -n 's/^[a-z]* \([^ ]*\) |.*/\1/p' "$C166/log/$1.log" | sed -n "${2}p"; }
+arranques166() { [ -f "$C166/log/$1.log" ] && wc -l < "$C166/log/$1.log" | tr -d ' ' || echo 0; }
+for a in claude codex pi opencode; do d166 spawn "g$a" --cwd "$W166" -- "$C166/bin/$a" >/dev/null; done
+d166 spawn manopi --cwd "$W166" -- /bin/sh >/dev/null
+d166 spawn manocodex --cwd "$W166" -- /bin/sh >/dev/null
+sleep 1
+galgo send manopi "pi --model x" >/dev/null
+galgo send manocodex "codex -m o3" >/dev/null
+# El daemon mira los agentes cada 6 s: se espera a que todos tengan su sesión anotada en el estado guardado.
+ESTADO166="$C166/g.state.json"
+ok=0; for i in $(seq 1 80); do
+  python3 - "$ESTADO166" <<'PY' && { ok=1; break; }
+import json,sys
+try: ps={p["name"]:p for p in json.load(open(sys.argv[1]))["panes"]}
+except Exception: sys.exit(1)
+sys.exit(0 if all(ps.get(n,{}).get("session_id") for n in ["gclaude","gcodex","gpi","gopencode","manopi","manocodex"]) else 1)
+PY
+  sleep 0.5; done
+[ $ok = 1 ]; check "las seis sesiones (cuatro lanzadas por galgo, dos escritas a mano) quedan anotadas" $?
+for n in gclaude gcodex gpi gopencode manopi manocodex; do eval "ID_$n=\$(id166 $n 1)"; done
+python3 - "$ESTADO166" "$ID_gopencode" "$ID_manocodex" <<'PY'; check "el id es el que usa cada agente (OpenCode: el suyo; Codex a mano: el de su rollout)" $?
+import json,sys
+ps={p["name"]:p for p in json.load(open(sys.argv[1]))["panes"]}
+sys.exit(0 if ps["gopencode"]["session_id"]==sys.argv[2] and ps["manocodex"]["session_id"]==sys.argv[3] else 1)
+PY
+d166 stop >/dev/null 2>&1; sleep 1
+d166 ls >/dev/null 2>&1
+espera_segundo166() {
+  for i in $(seq 1 120); do
+    listos=0; for n in gclaude gcodex gpi gopencode manopi manocodex; do [ "$(arranques166 $n)" -ge "$1" ] && listos=$((listos+1)); done
+    [ $listos = 6 ] && return 0; sleep 0.25
+  done; return 1
+}
+espera_segundo166 2; check "tras galgo stop, los seis vuelven a arrancar solos" $?
+r=0; for n in gclaude gcodex gpi gopencode manopi manocodex; do
+  eval "esperado=\$ID_$n"; [ "$(id166 $n 2)" = "$esperado" ] || { echo "  ($n: $(sed -n 2p "$C166/log/$n.log") ≠ $esperado)"; r=1; }
+done; check "… cada uno con SU sesión (mismo id)" $r
+grep -q "^claude .* | --resume $ID_gclaude" "$C166/log/gclaude.log" && grep -q "^codex .* | resume $ID_manocodex -m o3" "$C166/log/manocodex.log" && grep -q "^pi .* | --model x --session-id $ID_manopi" "$C166/log/manopi.log" && grep -q "^opencode .* | --session $ID_gopencode" "$C166/log/gopencode.log"
+check "… con la orden de su agente y sus argumentos (claude --resume, codex resume, pi --session-id, opencode --session)" $?
+python3 - <<'PY'; check "ResumenReanudar: 6 de 6, sin fallos" $?
+import json,os,socket,sys
+s=socket.socket(socket.AF_UNIX); s.connect(os.environ["GALGO_SOCKET"])
+s.sendall(b'{"op":"resumen_reanudar"}\n'); r=b""
+while not r.endswith(b"\n"): r+=s.recv(65536)
+v=json.loads(r); d=v.get("data",v)
+sys.exit(0 if d.get("total")==6 and d.get("retomadas")==6 and not d.get("fallos") else 1)
+PY
+# Caída: kill -9 del daemon (solo el de esta prueba, por su socket). launchd lo relanzaría; aquí, el siguiente galgo.
+sleep 7 # que se guarde el estado tras retomar (cada pocos segundos)
+pid166=$(lsof -t "$C166/g.sock" 2>/dev/null | head -1)
+[ -n "$pid166" ] && kill -9 "$pid166" || echo "  (no encontré el pid del daemon de prueba)"; sleep 1
+d166 ls >/dev/null 2>&1
+espera_segundo166 3; check "tras un kill -9 del daemon, los seis vuelven otra vez" $?
+r=0; for n in gclaude gcodex gpi gopencode manopi manocodex; do eval "esperado=\$ID_$n"; [ "$(id166 $n 3)" = "$esperado" ] || r=1; done
+check "… otra vez con su sesión" $r
+# Sin sesión: la de OpenCode se borra de su base; tras reiniciar, ese panel no se relanza y lo dice.
+sqlite3 "$HOME/.local/share/opencode/opencode.db" "delete from session where id='$ID_gopencode'"
+sleep 7; d166 stop >/dev/null 2>&1; sleep 1; d166 ls >/dev/null 2>&1
+espera_quinto() { for i in $(seq 1 80); do [ "$(arranques166 gclaude)" -ge 4 ] && return 0; sleep 0.25; done; return 1; }
+espera_quinto; sleep 2
+[ "$(arranques166 gopencode)" = 3 ]; check "OpenCode sin su sesión no se relanza vacío en silencio" $?
+galgo ls --json | python3 -c 'import json,sys
+p=[p for p in json.load(sys.stdin) if p["name"]=="gopencode"][0]
+sys.exit(0 if p.get("retomable") and "sin sesión para retomar" in (p.get("retomar_motivo") or "") and p.get("retomar_agente")=="opencode" else 1)'
+check "… queda «sin sesión para retomar» (retomable, con su motivo) para Abrir nuevo o Elegir sesión" $?
+# El plugin de OpenCode avisa de la sesión en uso (`{"type":"sesion"}` por `galgo hook opencode`): queda anotada.
+d166 spawn ochook --cwd "$W166" -- /bin/sh >/dev/null; sleep 1
+hook_en ochook opencode <<<'{"type":"sesion","sessionID":"ses_0a1b2c3d4e5f60718293a4b5c6"}' >/dev/null
+ok=0; for i in $(seq 1 40); do grep -q '"ses_0a1b2c3d4e5f60718293a4b5c6"' "$ESTADO166" && { ok=1; break; }; sleep 0.25; done
+[ $ok = 1 ]; check "la sesión que avisa el plugin de OpenCode queda anotada en su panel" $?
+for n in gclaude gcodex gpi gopencode manopi manocodex ochook; do galgo kill "$n" --remove --descartar >/dev/null 2>&1; done
+d166 stop >/dev/null 2>&1
+export GALGO_SOCKET="$TMP/galgo.sock"
+
 HOME="$HOME_REAL" "$ROOT/scripts/comprobar-huerfanos.sh" "$TMP" >"$TMP/huerfanos" 2>&1
 rc=$?
 check "no queda ningún galgod de esta corrida ($(tail -1 "$TMP/huerfanos"))" "$rc"

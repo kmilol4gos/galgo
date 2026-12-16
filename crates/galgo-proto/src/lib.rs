@@ -275,9 +275,22 @@ pub enum Request {
     Recoger,
     /// Lo que un agente de pull debe leer aunque esté ocupado (preguntas, respuestas, mensajes): entra en su turno en curso.
     RecogerUrgentes,
-    /// Retoma la sesión de Claude de un panel (tras un reinicio). Solo la persona (GUI); con `nueva`, abre una nueva con
-    /// los mismos argumentos. Escribe la orden en la shell solo si la terminal está libre.
-    Retomar { pane: String, nueva: bool },
+    /// Retoma la sesión del agente de un panel (Claude, Codex, PI u OpenCode) tras un reinicio. Solo la persona (GUI) y
+    /// el propio daemon al reanudar. Con `nueva`, abre un agente nuevo con los mismos argumentos; con `sesion`, retoma esa
+    /// (elegida de `SesionesRecientes`) en lugar de la guardada. Escribe la orden en la shell solo si la terminal está
+    /// libre. Sin sesión que retomar es un error: nunca se abre en silencio una sesión vacía con el mismo nombre.
+    Retomar {
+        pane: String,
+        nueva: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sesion: Option<String>,
+    },
+    /// Las sesiones recientes del agente de un panel en su carpeta (para «Elegir sesión…»): `[{id, titulo, cuando}]`.
+    SesionesRecientes { pane: String },
+    /// La sesión que el agente del panel que llama tiene en uso (la avisa el plugin de OpenCode al cambiar de sesión).
+    SesionAgente { agente: String, sesion: String },
+    /// Cómo fue la última reanudación tras reiniciar el daemon: `{epoca, en_curso, total, retomadas, fallos: [{nombre, motivo}]}`.
+    ResumenReanudar,
     /// La persona aprueba o rechaza una propuesta. Al aprobar, `resumen` es la huella de lo que mostró (ver `PropuestaInfo`):
     /// si no coincide con lo que el daemon tiene, no se crea nada.
     DecidirPropuesta {
@@ -853,6 +866,12 @@ pub struct PaneInfo {
     /// Hay una sesión de Claude que se puede retomar en este panel (tras un reinicio del daemon). Nada se lanza solo.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retomable: bool,
+    /// Agente que se retoma en este panel (claude, codex, pi u opencode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retomar_agente: Option<String>,
+    /// Por qué no se retomó solo tras el reinicio: «sin sesión para retomar…». La GUI ofrece abrir uno nuevo o elegir sesión.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retomar_motivo: Option<String>,
     /// Orquestado, terminó tras cerrar una tarea que le delegó otro agente: su resultado ya va a ese agente, no pide a la
     /// persona. Ausente en daemons anteriores (false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -958,7 +977,7 @@ mod tests_grupos {
             estado_desde: None,
             texto: None,
             resuelto_para_agente: false,
-            retomable: false,
+            retomable: false, retomar_agente: None, retomar_motivo: None,
         }
     }
 

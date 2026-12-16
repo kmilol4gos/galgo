@@ -351,7 +351,7 @@ pub fn origen(app: &App, key: &str) -> (f32, f32) {
 fn terminal<'a>(app: &'a App) -> Element<'a, Message> {
     let Some(id) = app.selected else { return chrome::vacio_terminal() };
     if let Some(p) = app.panes.iter().find(|p| p.id == id).filter(|p| p.status == Status::Exited) {
-        return chrome::fantasma_view(p);
+        return chrome::fantasma_view(app, p);
     }
     match shown(app) {
         Some(snap) => {

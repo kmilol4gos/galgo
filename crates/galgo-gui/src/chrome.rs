@@ -714,7 +714,7 @@ fn leaf_view(app: &App, id: u32, split: bool) -> Element<'_, Message> {
     };
     // Un panel terminado no tiene pantalla: su cuerpo explica qué pasó y cómo cerrarlo (sin parecer un fallo).
     let inner: Element<'_, Message> = if let Some(p) = app.panes.iter().find(|p| p.id == id).filter(|p| p.status == Status::Exited) {
-        fantasma_view(p)
+        fantasma_view(app, p)
     } else if focused {
         match shown(app) {
             // Con `lazy`, el árbol de la pantalla solo se reconstruye cuando cambia lo que se muestra (y en cada fase del cursor).
@@ -817,7 +817,11 @@ fn sep<'a>() -> Element<'a, Message> {
 }
 
 /// Cuerpo de un panel terminado: una o dos líneas con el estilo de la terminal (texto plano, sin tarjetas).
-pub fn fantasma_view(p: &PaneInfo) -> Element<'_, Message> {
+/// Con una sesión que retomar, también sus botones: «Retomar», o sin sesión, «Abrir nuevo» y «Elegir sesión…».
+pub fn fantasma_view<'a>(app: &'a App, p: &'a PaneInfo) -> Element<'a, Message> {
+    if p.retomable {
+        return crate::retomar_ui::fantasma(app, p);
+    }
     let (titulo, detalle) = texto_fantasma(p);
     container(column![text(titulo).size(theme::BODY_SIZE).color(theme::texto()), text(detalle).size(theme::BODY_SIZE).color(theme::texto_suave())].spacing(6))
         .padding([14, 16])
