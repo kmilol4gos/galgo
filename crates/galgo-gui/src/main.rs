@@ -8365,11 +8365,11 @@ fn es_reinicio(restaurado: bool, hay_paneles: bool, antes: Option<(u64, u64)>, a
     restaurado && hay_paneles && antes.is_some() && ahora.is_some() && antes != ahora
 }
 
-/// Modo de presentación que se deja pasar por `ICED_PRESENT_MODE`. Solo `vsync` y `fifo`: wgpu los soporta en cualquier
-/// superficie. Otros (`fifo_relaxed`, `mailbox`, `immediate`…) no siempre existen y, si faltan, wgpu aborta la GUI al
-/// configurar la superficie; sin ellos, iced usa su modo por defecto (vsync).
+/// Modo de presentación que se deja pasar por `ICED_PRESENT_MODE`: `vsync`, `fifo` e `immediate` (este Mac lo soporta;
+/// solo para medir). `mailbox` y `fifo_relaxed` no: si faltan, wgpu aborta la GUI al configurar la superficie. Sin
+/// valor válido, iced usa su modo por defecto (vsync).
 fn presentacion_segura(valor: &str) -> bool {
-    matches!(valor.trim().to_ascii_lowercase().as_str(), "vsync" | "fifo")
+    matches!(valor.trim().to_ascii_lowercase().as_str(), "vsync" | "fifo" | "immediate")
 }
 
 /// Quita un `ICED_PRESENT_MODE` que no es seguro antes de que iced cree la ventana (ver `presentacion_segura`).
@@ -12775,9 +12775,9 @@ mod presentacion_tests {
     fn solo_los_modos_que_wgpu_garantiza_pasan() {
         assert!(presentacion_segura("fifo"));
         assert!(presentacion_segura(" VSYNC "));
+        assert!(presentacion_segura("immediate"));
         assert!(!presentacion_segura("fifo_relaxed"), "puede no existir en la superficie y abortar");
-        assert!(!presentacion_segura("mailbox"));
-        assert!(!presentacion_segura("immediate"));
+        assert!(!presentacion_segura("mailbox"), "puede no existir en la superficie y abortar");
     }
 }
 
